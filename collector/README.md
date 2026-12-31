@@ -21,12 +21,24 @@ Data without a current template counts under `missing_template` until the export
 
 An exporter that always sends the same sequence number or export time gives no evidence of a restart. Its old templates stay in use until replaced or expired. An exporter that interleaves several sequence counters in one domain and port would look like it restarts repeatedly, seen as persistent `missing_template` counts. Check both during the gateway pilot. Also check for recurring missing-template spikes over multiple refresh cycles. The 90-minute active lifetime and 30-minute idle expiry are pilot defaults pending that evidence.
 
+## Record boundaries
+
+GoFlow2 v2.2.7 fills a record that runs past the end of its set with whatever bytes are left, and can read padding as another record. The collector therefore finds the whole records in each set first and passes only those bytes to the decoder. Valid records are decoded exactly as before.
+
+- A data set must be one or more whole records, then at most zero padding shorter than the shortest possible record. A variable-length field counts as one byte there.
+- A template set must be one or more whole template records, then at most zero padding shorter than a template with one field: 7 bytes, or 9 for options templates. Template IDs below 256, and options templates whose scope count is zero or above the field count, are malformed. More zero padding than allowed reads as template ID 0, so it is refused too.
+- Anything else makes the whole message `invalid`. None of its records, templates or restart evidence is kept, including sets before the bad one.
+- A set without a known template cannot be checked. The message counts in `missing_template`, unless another set proves it `invalid`.
+
+An exporter that pads with nonzero bytes breaks RFC 7011 and shows up as `invalid`, because its padding cannot be told from a truncated record. Records cut to a length that still reads as whole records plus zero padding cannot be detected.
+
 ## Checks
 
 ```sh
 go vet ./...
 go test -race -count=1 ./...
 go test -run '^$' -fuzz FuzzReceive -fuzztime 60s ./collector
+go test -run '^$' -bench Receive ./collector
 ```
 
 `FLOWWATCH_STRESS=100000 go test -count=1 -v -run TestStress ./collector` runs a longer stress test and reports the peak live heap. To run it under the Compose memory limit on a Linux Docker host:

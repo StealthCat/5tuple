@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"net/netip"
 	"time"
 
@@ -44,38 +43,70 @@ func (c *collector) receive(p []byte, from netip.AddrPort, now time.Time) {
 		s.Rejected++
 		return
 	}
-	if !framed(p) {
+	if !framed(p) || !c.decode(p, from.Port(), now) {
 		s.Invalid++
-		return
 	}
+}
+
+// decode counts a framed message. If any part of it is malformed it reports
+// false, and neither the window nor the template state has changed.
+func (c *collector) decode(p []byte, port uint16, now time.Time) bool {
 	be := binary.BigEndian
-	key := streamKey{from.Port(), be.Uint32(p[12:])}
-	templates := c.templates.begin(key, be.Uint32(p[8:]), be.Uint32(p[4:]), now)
-	var pkt nf.IPFIXPacket
-	err := nf.DecodeMessageIPFIX(bytes.NewBuffer(p[2:]), templates, &pkt)
-	if errors.Is(err, nf.ErrorTemplateNotFound) {
+	domain := be.Uint32(p[12:])
+	templates := c.templates.begin(streamKey{port, domain}, be.Uint32(p[8:]), be.Uint32(p[4:]), now)
+	s := c.window
+	missing := false
+	for p = p[16:]; len(p) > 0; {
+		id, end := be.Uint16(p), int(be.Uint16(p[2:]))
+		body := p[4:end]
+		var n int
+		var ok bool
+		if id < 256 {
+			n, ok = templateRecords(body, id == 3)
+		} else {
+			template, err := templates.GetTemplate(10, domain, id)
+			if err != nil {
+				missing = true
+				p = p[end:]
+				continue
+			}
+			n, ok = dataRecords(body, template)
+		}
+		if !ok {
+			return false
+		}
+		// The set header still includes any padding. The decoder reads up to
+		// the end of the buffer.
+		set, err := nf.DecodeMessageCommonFlowSet(bytes.NewBuffer(p[:4+n]), templates, domain, 10)
+		if err != nil {
+			return false
+		}
+		s.count(set)
+		p = p[end:]
+	}
+	if missing {
 		s.Missing++
-	} else if err != nil {
-		s.Invalid++
-		return
 	}
 	templates.commit()
-	for _, set := range pkt.FlowSets {
-		switch fs := set.(type) {
-		case nf.TemplateFlowSet:
-			s.Templates += uint64(len(fs.Records))
-		case nf.IPFIXOptionsTemplateFlowSet:
-			s.Templates += uint64(len(fs.Records))
-		case nf.DataFlowSet:
-			for _, r := range fs.Records {
-				s.Records++
-				s.observe(r.Values, false)
-			}
-		case nf.OptionsDataFlowSet:
-			for _, r := range fs.Records {
-				s.Options++
-				s.observe(r.OptionsValues, true)
-			}
+	c.window = s
+	return true
+}
+
+func (s *summary) count(set any) {
+	switch fs := set.(type) {
+	case nf.TemplateFlowSet:
+		s.Templates += uint64(len(fs.Records))
+	case nf.IPFIXOptionsTemplateFlowSet:
+		s.Templates += uint64(len(fs.Records))
+	case nf.DataFlowSet:
+		for _, r := range fs.Records {
+			s.Records++
+			s.observe(r.Values, false)
+		}
+	case nf.OptionsDataFlowSet:
+		for _, r := range fs.Records {
+			s.Options++
+			s.observe(r.OptionsValues, true)
 		}
 	}
 }
