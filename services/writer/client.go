@@ -1,0 +1,138 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+)
+
+// client speaks ClickHouse's HTTP interface.
+type client struct {
+	url, user, password string
+	http                *http.Client
+}
+
+// dbError never carries the server's message, which can quote rows and filters.
+type dbError struct {
+	status int
+	code   string // ClickHouse exception code
+}
+
+func (e *dbError) Error() string {
+	return fmt.Sprintf("ClickHouse refused the request (HTTP %d, code %s)", e.status, e.code)
+}
+
+// retryable reports whether the same request may succeed later. Anything but a
+// refusal by the server, such as a lost connection, may.
+func retryable(err error) bool {
+	var e *dbError
+	if !errors.As(err, &e) {
+		return true
+	}
+	switch e.code {
+	case "159", "164", "202", "209", "210", "241", "242", "243", "252", "319", "425", "439", "999":
+		// Timeouts, read-only, busy, network, memory, disk space, too many parts.
+		return true
+	}
+	return e.status == http.StatusBadGateway || e.status == http.StatusServiceUnavailable || e.status == http.StatusTooManyRequests
+}
+
+func newClient(rawURL, user, password string) (*client, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || u.User != nil {
+		return nil, errors.New("FLOWWATCH_CLICKHOUSE_URL must be a URL without credentials")
+	}
+	ip := net.ParseIP(u.Hostname())
+	local := u.Hostname() == "localhost" || ip != nil && ip.IsLoopback()
+	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
+		return nil, errors.New("FLOWWATCH_CLICKHOUSE_URL must use https unless the host is loopback")
+	}
+	if user == "" {
+		return nil, errors.New("FLOWWATCH_CLICKHOUSE_USER is required")
+	}
+	return &client{url: strings.TrimSuffix(u.String(), "/") + "/", user: user, password: password, http: &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+func clientFromEnv() (*client, error) {
+	var password string
+	if path := os.Getenv("FLOWWATCH_CLICKHOUSE_PASSWORD_FILE"); path != "" {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.New("cannot read FLOWWATCH_CLICKHOUSE_PASSWORD_FILE")
+		}
+		password = strings.TrimSpace(string(b))
+	}
+	return newClient(os.Getenv("FLOWWATCH_CLICKHOUSE_URL"), os.Getenv("FLOWWATCH_CLICKHOUSE_USER"), password)
+}
+
+type params map[string]any
+
+// do runs one statement. Values travel as parameters, never inside the SQL.
+func (c *client) do(ctx context.Context, sql string, p params, body []byte) ([]byte, error) {
+	v := url.Values{"wait_end_of_query": {"1"}}
+	for name, value := range p {
+		v.Set("param_"+name, fmt.Sprint(value))
+	}
+	payload := []byte(sql)
+	if body != nil {
+		v.Set("query", sql)
+		payload = body
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"?"+v.Encode(), bytes.NewReader(payload))
+	if err != nil {
+		return nil, errors.New("cannot build request")
+	}
+	req.Header.Set("X-ClickHouse-User", c.user)
+	req.Header.Set("X-ClickHouse-Key", c.password)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, errors.New("cannot reach ClickHouse")
+	}
+	defer res.Body.Close()
+	out, err := io.ReadAll(res.Body)
+	if err != nil {
+		return nil, errors.New("connection to ClickHouse was lost")
+	}
+	if code := res.Header.Get("X-ClickHouse-Exception-Code"); res.StatusCode != http.StatusOK || code != "" {
+		return nil, &dbError{res.StatusCode, code}
+	}
+	return out, nil
+}
+
+func (c *client) exec(ctx context.Context, sql string, p params) error {
+	_, err := c.do(ctx, sql, p, nil)
+	return err
+}
+
+// query decodes one T per row.
+func query[T any](ctx context.Context, c *client, sql string, p params) ([]T, error) {
+	out, err := c.do(ctx, sql+"\nFORMAT JSONEachRow SETTINGS output_format_json_quote_64bit_integers = 0", p, nil)
+	if err != nil {
+		return nil, err
+	}
+	var rows []T
+	d := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var row T
+		if err := d.Decode(&row); err == io.EOF {
+			return rows, nil
+		} else if err != nil {
+			return nil, errors.New("unexpected reply from ClickHouse")
+		}
+		rows = append(rows, row)
+	}
+}
+
+func dateTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") }
+func millis(t time.Time) string   { return t.UTC().Format("2006-01-02 15:04:05.000") }

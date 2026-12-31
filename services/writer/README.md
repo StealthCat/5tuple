@@ -1,0 +1,88 @@
+# flowwatch-store
+
+Stores [flow v1](../../contracts/flow-v1/README.md) events in [ClickHouse](../../storage/clickhouse/README.md), deletes them on time and keeps hourly and daily totals.
+
+It is not connected to anything yet. The collector does not produce flow v1, and no image or Compose service includes this program.
+
+## Off by default
+
+`write` stores nothing unless all of these hold:
+
+1. `FLOWWATCH_FLOW_OUTPUT=on` and `FLOWWATCH_DETAIL_STORAGE=on`. Otherwise it exits without contacting the database.
+2. Someone ran `enable` with all three limits.
+3. `maintain` finished a run in the last 5 minutes.
+
+The last two are checked again before every batch.
+
+## Use
+
+Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` and `FLOWWATCH_CLICKHOUSE_PASSWORD_FILE`. The URL must use `https` unless it is loopback. Run each command as a user with the [matching role](../../storage/clickhouse/README.md#accounts).
+
+| Command | Role | What it does |
+|---|---|---|
+| `migrate` | administrator | Creates or updates the schema. Safe to repeat |
+| `enable -raw-hours 24 -hourly-days 30 -daily-days 30` | policy | Turns storage on, or changes the limits |
+| `maintain` | maintenance | Deletes expired data and updates totals every 10 seconds. Run exactly one |
+| `write` | writer | Stores flow v1 JSON Lines from standard input |
+| `reconcile` | maintenance | Compares totals between tiers; exits 1 if they differ. Stop the writer and run `maintain -once` first |
+| `disable` | policy | Hides all data at once, then deletes it. Repeat it if it fails |
+| `size` | none | [Estimates disk space](../../storage/clickhouse/README.md#sizing) |
+
+Turning storage on starts empty and refuses anything observed earlier, so old data cannot be replayed. Keep `maintain` running after `disable`: it also deletes a batch that was still on its way.
+
+## When things go wrong
+
+- **Database slow, full or down:** the writer retries with growing pauses of up to 10 seconds. An event that has waited 60 seconds is dropped. Retries are safe to repeat.
+- **Queue full:** after 50,000 events, new ones are dropped. `-block` slows the input down instead, for files.
+- **Database refuses a batch** for another reason: the writer counts it and exits.
+- **Writer stopped or crashed:** queued events are lost. Nothing is written to disk. A normal stop allows 5 seconds to finish.
+- **Late events:** accepted until 10 minutes before their hour expires.
+- **Clock differs from the database by more than 20 seconds:** maintenance refuses to run, so the writer stops too.
+
+The writer prints its totals to standard error every minute and at exit, with fixed names and never any input. `received` equals the sum of `written`, `capabilities_skipped`, `rejected_*` and `dropped_*` at exit. `maintain` reports `rows_expired_before_rollup` if events expired before they were counted. Replays count as `written`, because the writer cannot read events.
+
+## Check
+
+```bash
+go vet ./... && go test -race -count=1 ./...
+```
+
+With Docker, this also tests against disposable ClickHouse containers on loopback. It takes about 80 seconds:
+
+```bash
+FLOWWATCH_INTEGRATION=1 go test -count=1 -v ./...
+```
+
+Add `FLOWWATCH_MEASURE=1` for row size and speed.
+
+## Results
+
+Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine. All data is synthetic.
+
+| Check | Result |
+|---|---|
+| Contract fixtures | All 11 valid lines and every rejected case handled as the contract says; 6 distinct flows stored from 7 |
+| Accuracy | 20,000 random flows with repeats match an independent sum in both tiers, beyond 64 bits and for each sampling state |
+| Replay, late arrival, restart | Totals unchanged by a full replay, new maintenance process and forced merges; a late event counts once; conflicts are listed and excluded |
+| Reconciliation | Tiers agree; a deliberately wrong total is found |
+| Expiry | Events present 6 minutes before their deadline and deleted 4 minutes before; totals outlive them; a straggler does not damage them |
+| Expiry without maintenance | Views hide data at the deadline; TTL alone deletes the row |
+| Withdrawal | Reads stop, a batch landing afterwards is deleted, and old events are refused after turning storage on again |
+| Files | Gone from disk about 60 seconds after deletion |
+| Database killed during writing | All 20,000 events stored and counted once after a restart |
+| Disk full | Events refused, retried and counted as dropped; totals and deletion still work; writing resumes when space returns |
+| Migrations | Same schema and grants after stopping behind each of 40 statements and running again |
+| Access | Each role is denied everything outside its job |
+| Logs | A marker address is in no log or text file, even after a failing query that names it |
+| Size and speed | 57 bytes per event; about 13,000 events per second for one writer; 0.6 seconds to total 500,000 events |
+
+## Not tested
+
+- Waiting out a real 24 hours or 30 days. Tests move the program's clock; view and TTL tests use the real clock with a deadline seconds away.
+- Power loss, damaged files, TLS, replicas, several writers and long runs at high rates.
+- Real records, which may be larger or compress differently.
+
+## Known limits
+
+- If a replay key arrives twice with different observation *hours*, the conflict is only known while both hours are stored. After the first hour is deleted, the second delivery can be counted as its own event.
+- "First" delivery follows the writer's clock. If the clock is set back between two runs, a later conflicting delivery can win.

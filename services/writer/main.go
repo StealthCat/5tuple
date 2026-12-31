@@ -1,0 +1,186 @@
+// Command flowwatch-store keeps optional detailed history in ClickHouse. It is off
+// until two switches and a retention policy are set. See README.md.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/StealthCat/FlowWatch/storage/clickhouse"
+)
+
+const usage = `usage: flowwatch-store COMMAND
+  migrate     create or update the schema
+  enable      turn storage on, or change retention: -raw-hours N -hourly-days N -daily-days N
+  disable     block reads and delete all stored data
+  write       store flow v1 JSON Lines from standard input
+  maintain    enforce expiry and update rollups until stopped, or once with -once
+  reconcile   compare totals between tiers
+  size        estimate disk space: -records-per-second N, and the retention flags of enable`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func report(kind string, v any) {
+	b, _ := json.Marshal(map[string]any{"time": time.Now().UTC().Format(time.RFC3339), kind: v})
+	fmt.Fprintln(os.Stderr, string(b))
+}
+
+func run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	var p policy
+	var once, block bool
+	var s sizing
+	switch args[0] {
+	case "size":
+		flags.Float64Var(&s.RecordsPerSecond, "records-per-second", 0, "average observed flow records per second (required)")
+		flags.Float64Var(&s.PeakFactor, "peak-factor", 3, "peak rate divided by average rate")
+		flags.Float64Var(&s.RawBytes, "raw-bytes", 60, "bytes per stored event")
+		flags.Float64Var(&s.RollupBytes, "rollup-bytes", 200, "bytes per stored total")
+		flags.IntVar(&s.Series, "series", 25, "exporters x directions x sampling states with traffic")
+		fallthrough
+	case "enable":
+		flags.IntVar(&p.RawHours, "raw-hours", 0, "keep raw events for 2 to 24 hours (required)")
+		flags.IntVar(&p.HourlyDays, "hourly-days", 0, "keep hourly totals for 3 to 30 days (required)")
+		flags.IntVar(&p.DailyDays, "daily-days", 0, "keep daily totals for 3 to 30 days (required)")
+	case "maintain":
+		flags.BoolVar(&once, "once", false, "run once and exit")
+	case "write":
+		flags.BoolVar(&block, "block", false, "slow the input down instead of dropping events when the queue is full")
+	case "migrate", "disable", "reconcile":
+	default:
+		return errors.New(usage)
+	}
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if flags.NArg() > 0 {
+		return errors.New(usage)
+	}
+	if args[0] == "write" {
+		// Checked before anything touches the database.
+		for _, name := range []string{"FLOWWATCH_FLOW_OUTPUT", "FLOWWATCH_DETAIL_STORAGE"} {
+			if os.Getenv(name) != "on" {
+				return fmt.Errorf("detailed storage is off: %s is not \"on\"", name)
+			}
+		}
+	}
+	if args[0] == "size" {
+		s.policy = p
+		return s.print(os.Stdout)
+	}
+	db, err := clientFromEnv()
+	if err != nil {
+		return err
+	}
+	switch args[0] {
+	case "migrate":
+		migrations, err := readMigrations(clickhouse.Migrations)
+		if err != nil {
+			return err
+		}
+		applied, err := migrate(ctx, db, migrations)
+		report("migrated", applied)
+		return err
+	case "enable":
+		return enable(ctx, db, p, time.Now())
+	case "disable":
+		return disable(ctx, db, time.Now())
+	case "reconcile":
+		compared, bad, err := newMaintainer(db).reconcile(ctx)
+		if err != nil {
+			return err
+		}
+		report("reconciled", map[string]any{"compared": compared, "mismatches": bad})
+		if len(bad) > 0 {
+			return errors.New("totals differ between tiers")
+		}
+		return nil
+	case "maintain":
+		return maintainLoop(ctx, newMaintainer(db), once)
+	}
+	return write(ctx, db, block)
+}
+
+func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
+	for {
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		r, err := m.run(attempt)
+		cancel()
+		if once || err != nil || r != (maintenanceResult{}) && !r.Purged {
+			report("maintenance", r)
+		}
+		if once {
+			return err
+		}
+		if err != nil && ctx.Err() == nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+func write(ctx context.Context, db *client, block bool) error {
+	w, err := newWriter(db)
+	if err != nil {
+		return err
+	}
+	w.block = block
+	if _, err := w.permitted(ctx); err != nil {
+		return err
+	}
+	defer func() {
+		w.settle()
+		report("writer", w.metrics())
+	}()
+
+	reading, stopReading := context.WithCancel(ctx)
+	defer stopReading()
+	read := make(chan error, 1)
+	go func() { read <- w.read(reading, os.Stdin) }()
+
+	// After a stop signal, what is queued gets five seconds to be written.
+	sending, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- w.run(sending) }()
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-done:
+			stopReading()
+			if err != nil {
+				return err
+			}
+			return <-read
+		case <-ctx.Done():
+			close(w.stop)
+			time.AfterFunc(5*time.Second, cancel)
+			<-done
+			return nil
+		case <-tick.C:
+			report("writer", w.metrics())
+		}
+	}
+}
