@@ -29,19 +29,14 @@ type summary struct {
 	Octets     uint64    `json:"octets"`
 }
 
-type session struct {
-	templates nf.NetFlowTemplateSystem
-	last      time.Time
-}
-
 type collector struct {
 	exporter netip.Addr
-	sessions map[uint16]session
+	store    store
 	window   summary
 }
 
-// The listener and exporter IPs are fixed. GoFlow2 keys by observation
-// domain and template ID within each UDP source port's transport session.
+// The listener and exporter IPs are fixed. Templates are kept apart by UDP
+// source port and observation domain, see store.
 func (c *collector) receive(p []byte, from netip.AddrPort, now time.Time) {
 	s := &c.window
 	s.Datagrams++
@@ -53,26 +48,16 @@ func (c *collector) receive(p []byte, from netip.AddrPort, now time.Time) {
 		s.Invalid++
 		return
 	}
-	if c.sessions == nil {
-		c.sessions = make(map[uint16]session)
-	}
-	state := c.sessions[from.Port()]
-	if state.templates == nil || now.Sub(state.last) > 30*time.Minute {
-		if len(c.sessions) >= 16 {
-			clear(c.sessions)
-		}
-		state.templates = nf.CreateTemplateSystem()
-	}
-	state.last = now
-	c.sessions[from.Port()] = state
+	msg := c.store.begin(p, from.Port(), now)
 	var pkt nf.IPFIXPacket
-	err := nf.DecodeMessageIPFIX(bytes.NewBuffer(p[2:]), state.templates, &pkt)
+	err := nf.DecodeMessageIPFIX(bytes.NewBuffer(p[2:]), msg, &pkt)
 	if errors.Is(err, nf.ErrorTemplateNotFound) {
 		s.Missing++
 	} else if err != nil {
 		s.Invalid++
 		return
 	}
+	msg.commit()
 	for _, set := range pkt.FlowSets {
 		switch fs := set.(type) {
 		case nf.TemplateFlowSet:
