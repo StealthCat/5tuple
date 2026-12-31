@@ -159,6 +159,12 @@ jobs:
               TestContractCases TestDuplicatesConflictsAndSources TestExpiry
               TestLongerRetentionRevivesNothing TestFullDisk TestUnattendedCleanup
               TestCleanupExample
+          - module: integrations/identity
+            required: >-
+              TestLeaseReassignment TestStaleAndAmbiguousNames TestDualStack
+              TestUnavailableSources TestCacheAndLimits TestNothingIsKeptTooLong
+              TestOffByDefault TestReassignedDuringLookup TestExpiredDuringLookup
+              TestDNSQueriesStayLocal TestSourcesMustBePrivate TestTechnitium
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
