@@ -35,6 +35,8 @@ type streamKey struct {
 type stream struct {
 	templates map[uint16]*storedTemplate
 	seen      time.Time
+	resetAt   time.Time // keep a short export-time fence across a detected reset
+	resetTime uint32
 	used      uint64
 	sequence  uint32
 	exported  uint32
@@ -66,7 +68,7 @@ func (s *templateStore) expire(now time.Time) {
 				delete(st.templates, id)
 			}
 		}
-		if len(st.templates) == 0 || now.Sub(st.seen) > streamIdle {
+		if (len(st.templates) == 0 && now.Sub(st.resetAt) > maxLate*time.Second) || now.Sub(st.seen) > streamIdle {
 			delete(s.streams, key)
 		}
 	}
@@ -80,6 +82,11 @@ func (s *templateStore) begin(key streamKey, sequence, exported uint32, now time
 	if st == nil || now.Sub(st.seen) > streamIdle {
 		return m
 	}
+	// A delayed pre-restart announcement can have a larger sequence number.
+	if !st.resetAt.IsZero() && now.Sub(st.resetAt) <= maxLate*time.Second && exported < st.resetTime && st.resetTime-exported <= maxLate {
+		m.late = true
+		return m
+	}
 	if sequence == st.sequence && exported < st.exported && st.exported-exported <= maxLate {
 		// Template-only messages can have the same sequence number.
 		m.late = true
@@ -89,6 +96,7 @@ func (s *templateStore) begin(key streamKey, sequence, exported uint32, now time
 			m.late = true
 		} else {
 			// The exporter restarted. Its template IDs may now mean something else.
+			m.reset = true
 			return m
 		}
 	}
@@ -107,6 +115,7 @@ type messageTemplates struct {
 	sequence uint32
 	exported uint32
 	late     bool
+	reset    bool
 	touched  []*storedTemplate
 	now      time.Time
 	added    map[uint16]any // a nil record makes the ID unknown
@@ -159,6 +168,9 @@ func (m *messageTemplates) commit() {
 	if st == nil {
 		delete(s.streams, m.key)
 		st = &stream{templates: make(map[uint16]*storedTemplate)}
+		if m.reset {
+			st.resetAt, st.resetTime = m.now, m.exported
+		}
 	}
 	order := m.order
 	if len(order) > maxTemplates {
@@ -177,7 +189,7 @@ func (m *messageTemplates) commit() {
 		}
 		st.templates[id] = &storedTemplate{m.added[id], m.now, s.tick()}
 	}
-	if len(st.templates) == 0 {
+	if len(st.templates) == 0 && (st.resetAt.IsZero() || m.now.Sub(st.resetAt) > maxLate*time.Second) {
 		delete(s.streams, m.key)
 		return
 	}

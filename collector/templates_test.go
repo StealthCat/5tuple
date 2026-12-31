@@ -60,7 +60,7 @@ func (f *feed) bounded() {
 		f.Fatalf("%d streams", n)
 	}
 	for _, st := range f.templates.streams {
-		if n := len(st.templates); n == 0 || n > maxTemplates {
+		if n := len(st.templates); (n == 0 && st.resetAt.IsZero()) || n > maxTemplates {
 			f.Fatalf("%d templates in a stream", n)
 		}
 	}
@@ -375,4 +375,17 @@ func TestDelayedTemplateCannotReplaceNewerLayout(t *testing.T) {
 		f.decoded(f.send(1000, message(1, seq, 999, otherTemplate(256), value(256, 7))), 0)
 		f.decoded(f.send(1000, message(1, 11, 1001, value(256, 7))), 7)
 	}
+}
+
+func TestDelayedTemplateAfterRestart(t *testing.T) {
+	f := newFeed(t)
+	f.send(1000, message(1, 500, 100, octetTemplate(256)))
+	f.missing(f.send(1000, message(1, 0, 120, value(256, 7))))
+	f.templates.expire(f.now)
+	// A delayed announcement from before the reset cannot repopulate this stream.
+	f.send(1000, message(1, 501, 101, octetTemplate(256)))
+	f.missing(f.send(1000, message(1, 1, 121, value(256, 7))))
+	f.decoded(f.send(1000, message(1, 2, 122, otherTemplate(256), value(256, 7))), 0)
+	f.send(1000, message(1, 502, 102, octetTemplate(256)))
+	f.decoded(f.send(1000, message(1, 3, 123, value(256, 7))), 0)
 }
