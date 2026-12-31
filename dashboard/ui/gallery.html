@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowWatch component gallery</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="components.css">
+<script src="ui.js"></script>
+<script defer src="gallery.js"></script>
+</head>
+<body>
+<a class="fw-skip" href="#main">Skip to content</a>
+<header class="fw-header">
+  <div class="fw-header__bar">
+    <a class="fw-brand" href="#main"><img src="mark.svg" alt="">FlowWatch</a>
+    <nav class="fw-nav" aria-label="Gallery">
+      <a href="#actions" aria-current="true">Actions</a>
+      <a href="#forms">Forms</a>
+      <a href="#status">Status</a>
+      <a href="#data">Data</a>
+      <span aria-disabled="true">Unavailable</span>
+    </nav>
+  </div>
+</header>
+<main class="fw-main fw-stack" id="main" tabindex="-1">
+  <div class="fw-row fw-row--between" id="intro">
+    <div><h1>Component gallery</h1><p class="fw-muted">Every value and device here is synthetic.</p></div>
+    <div class="fw-row">
+      <div class="fw-field"><label for="theme">Theme</label>
+        <select class="fw-input" id="theme" data-fw-theme><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+    </div>
+  </div>
+
+  <section class="fw-card" id="actions" aria-labelledby="actions-h">
+    <h2 id="actions-h">Buttons</h2>
+    <div class="fw-row">
+      <button type="button" class="fw-button fw-button--primary">Primary</button>
+      <button type="button" class="fw-button">Secondary</button>
+      <button type="button" class="fw-button fw-button--quiet">Quiet<span data-fw-icon="arrow"></span></button>
+      <button type="button" class="fw-button fw-button--danger">Remove</button>
+      <button type="button" class="fw-button fw-button--icon" aria-label="Set time range"><span data-fw-icon="clock"></span></button>
+      <button type="button" class="fw-button" aria-pressed="true">Selected</button>
+    </div>
+    <h3>Disabled and loading</h3>
+    <div class="fw-row">
+      <button type="button" class="fw-button fw-button--primary" disabled>Disabled</button>
+      <button type="button" class="fw-button" disabled>Disabled</button>
+      <button type="button" class="fw-button fw-button--primary" aria-busy="true" aria-disabled="true">Loading…</button>
+      <button type="button" class="fw-button" id="busy"><span data-fw-icon="file"></span><span data-fw-label>Read file</span></button>
+      <span class="fw-muted" id="busy-status" role="status"></span>
+    </div>
+    <h3>Long text</h3>
+    <button type="button" class="fw-button">Compare the selected interval with the same interval on the previous day and keep every current filter</button>
+    <h3>Dialogs</h3>
+    <div class="fw-row">
+      <button type="button" class="fw-button" id="open-dialog" data-fw-open="dialog">Open dialog</button>
+      <button type="button" class="fw-button fw-button--danger" id="open-remove" data-fw-open="remove-dialog">Remove this button</button>
+    </div>
+  </section>
+
+  <section class="fw-card" id="forms" aria-labelledby="forms-h">
+    <h2 id="forms-h">Form controls</h2>
+    <form id="form" class="fw-stack" novalidate>
+      <div class="fw-grid">
+        <div class="fw-field"><label for="f-name">View name</label><input class="fw-input" id="f-name" autocomplete="off" aria-describedby="f-name-hint"><p class="fw-field__hint" id="f-name-hint">Required. Up to 40 characters.</p></div>
+        <div class="fw-field"><label for="f-range">Time range</label><select class="fw-input" id="f-range"><option>Last hour</option><option>Last 24 hours</option></select></div>
+        <div class="fw-field"><label for="f-bad">Window length in seconds</label><input class="fw-input" id="f-bad" inputmode="numeric" value="0"></div>
+        <div class="fw-field"><label for="f-off">Exporter</label><input class="fw-input" id="f-off" value="Set by the collector" disabled></div>
+        <div class="fw-field"><label for="f-long">Long value</label><input class="fw-input" id="f-long" value="workstation-with-an-unusually-long-hostname-that-never-breaks-naturally.example.invalid" readonly></div>
+        <div class="fw-field"><label for="f-note">Note</label><textarea class="fw-input" id="f-note" placeholder="What changed?"></textarea></div>
+      </div>
+      <fieldset class="fw-fieldset"><legend>Show</legend><div class="fw-row">
+        <label class="fw-check"><input type="checkbox" checked>Prior period</label>
+        <label class="fw-check"><input type="checkbox">Gaps only</label>
+        <label class="fw-check"><input type="checkbox" disabled>Devices (detail is off)</label>
+      </div></fieldset>
+      <div class="fw-row"><button class="fw-button fw-button--primary">Save view</button><span class="fw-muted" id="form-status" role="status"></span></div>
+    </form>
+  </section>
+
+  <section class="fw-card" id="status" aria-labelledby="status-h">
+    <h2 id="status-h">Badges and notices</h2>
+    <div class="fw-row">
+      <span class="fw-badge fw-good"><span data-fw-icon="check"></span>Healthy</span> <span class="fw-badge fw-warn"><span data-fw-icon="alert"></span>Partial data</span> <span class="fw-badge fw-bad"><span data-fw-icon="error"></span>Stopped</span> <span class="fw-badge "><span data-fw-icon="info"></span>Aggregate only</span>
+      <span class="fw-badge fw-warn"><span data-fw-icon="alert"></span>Templates missing for longer than expected after the exporter restarted</span>
+    </div>
+    <div class="fw-stack">
+      <div class="fw-notice "><span data-fw-icon="info"></span><p class="fw-notice__body"><strong>Aggregate only.</strong> Summary v1 has counts, not devices or flows.</p></div>
+      <div class="fw-notice fw-good"><span data-fw-icon="check"></span><p class="fw-notice__body"><strong>File read.</strong> 60 of 60 windows are usable.</p></div>
+      <div class="fw-notice fw-warn"><span data-fw-icon="alert"></span><p class="fw-notice__body"><strong>Partial data.</strong> Four windows are missing. Activity then is unknown, not zero.</p><button type="button" class="fw-button">Check collector</button></div>
+      <div class="fw-notice fw-bad"><span data-fw-icon="error"></span><p class="fw-notice__body"><strong>File not read.</strong> Every line was rejected in workstation-with-an-unusually-long-hostname-that-never-breaks-naturally.example.invalid.jsonl</p></div>
+    </div>
+  </section>
+
+  <div class="fw-grid" id="data">
+    <section class="fw-card" aria-labelledby="card-h">
+      <div class="fw-row fw-row--between"><h2 id="card-h">Decoded records</h2><ul class="fw-legend"><li>Observed</li><li class="fw-legend--prior">Prior hour</li></ul></div>
+      <p class="fw-total" data-count="1661100"></p>
+      <svg id="sample" viewBox="0 0 480 120" width="100%" height="120" preserveAspectRatio="none" role="img" aria-label="Synthetic sample: observed records rise to a peak, stop at a gap, then resume below the prior hour.">
+        <path class="fw-trace fw-trace--prior" d="M0 82 60 78 120 86 180 74 240 80 300 70 360 82 420 76 480 80"/>
+        <path class="fw-trace" d="M0 90 60 84 120 80 180 52 220 12 260 48 280 60M320 88 380 92 430 86 480 90"/>
+      </svg>
+      <p class="fw-muted">Solid is observed, dashed is prior. A break is missing data.</p>
+    </section>
+    <section class="fw-card" aria-labelledby="col-h">
+      <div class="fw-row fw-row--between"><h2 id="col-h">Collector</h2><span class="fw-badge fw-warn"><span data-fw-icon="alert"></span>Partial</span></div>
+      <div class="fw-strip" role="img" aria-label="44 of 48 windows received. Four in a row are missing."><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="fw-strip--lost"></i><i class="fw-strip--lost"></i><i class="fw-strip--lost"></i><i class="fw-strip--lost"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+      <p class="fw-muted">44 of 48 windows received</p>
+      <dl class="fw-metrics">
+        <div><dt>Last receipt</dt><dd data-time="1796133600000"></dd></div>
+        <div><dt>Peak</dt><dd data-rate="1284"></dd></div>
+        <div><dt>Octets reported</dt><dd data-bytes="532400"></dd></div>
+        <div><dt>Sampling</dt><dd data-count=""></dd></div>
+      </dl>
+    </section>
+    <section class="fw-card" aria-labelledby="load-h"><h2 id="load-h">Loading</h2><p class="fw-loading" role="status">Reading windows…</p></section>
+    <section class="fw-card fw-empty" aria-labelledby="empty-h"><h2 id="empty-h">No windows yet</h2><p>Open a summary file to begin.</p><button type="button" class="fw-button fw-button--primary">Open file</button></section>
+  </div>
+
+  <section class="fw-card" id="table" aria-labelledby="table-h">
+    <div class="fw-row fw-row--between"><h2 id="table-h">Table</h2><button type="button" class="fw-button" id="density" aria-pressed="false">Compact rows</button></div>
+    <div class="fw-table-wrap" tabindex="0" role="region" aria-labelledby="table-h">
+      <table class="fw-table"><thead><tr>
+        <th scope="col" aria-sort="none"><button type="button" class="fw-sort">Device</button></th><th scope="col">Address</th>
+        <th scope="col" class="fw-num" aria-sort="descending"><button type="button" class="fw-sort">Records</button></th><th scope="col" class="fw-num">Share</th><th scope="col">State</th>
+      </tr></thead><tbody><tr aria-selected='true'><th scope="row" class="fw-long">Studio Mac</th><td class="fw-long">192.0.2.14</td><td class="fw-num">633,802</td><td class="fw-num">38.2%</td><td><span class="fw-badge fw-good"><span data-fw-icon="check"></span>Fresh</span></td></tr><tr><th scope="row" class="fw-long">workstation-with-an-unusually-long-hostname-that-never-breaks-naturally.example.invalid</th><td class="fw-long">2001:db8:85a3:1234:5678:8a2e:370:7334</td><td class="fw-num">397,629</td><td class="fw-num">23.9%</td><td><span class="fw-badge fw-warn"><span data-fw-icon="alert"></span>Stale</span></td></tr><tr><th scope="row" class="fw-long">Living room TV</th><td class="fw-long">192.0.2.61</td><td class="fw-num">0</td><td class="fw-num">0%</td><td><span class="fw-badge "><span data-fw-icon="info"></span>Idle</span></td></tr><tr><th scope="row" class="fw-long">Guest laptop</th><td class="fw-long">192.0.2.98</td><td class="fw-num">Unknown</td><td class="fw-num">Not measurable</td><td><span class="fw-badge fw-bad"><span data-fw-icon="error"></span>No data</span></td></tr></tbody></table>
+    </div>
+    <p class="fw-muted">Invented rows. Summary v1 cannot identify devices.</p>
+  </section>
+</main>
+
+<dialog class="fw-dialog" id="dialog" aria-labelledby="dialog-h">
+  <div class="fw-row fw-row--between"><h2 id="dialog-h">Compare intervals</h2><button type="button" class="fw-button fw-button--icon" data-fw-close aria-label="Close"><span data-fw-icon="close"></span></button></div>
+  <div class="fw-field"><label for="d-range">Compare with</label><select class="fw-input" id="d-range"><option>Prior hour</option><option>Same hour yesterday</option></select></div>
+  <div class="fw-dialog__actions"><button type="button" class="fw-button" data-fw-close>Cancel</button><button type="button" class="fw-button fw-button--primary" data-fw-close>Compare</button></div>
+</dialog>
+<dialog class="fw-dialog" id="remove-dialog" aria-labelledby="remove-h" aria-describedby="remove-p">
+  <h2 id="remove-h">Remove the button?</h2><p id="remove-p">Focus moves to the page content, because the button that opened this will be gone.</p>
+  <div class="fw-dialog__actions"><button type="button" class="fw-button" data-fw-close>Keep</button><button type="button" class="fw-button fw-button--danger" id="confirm-remove">Remove</button></div>
+</dialog>
+</body>
+</html>
