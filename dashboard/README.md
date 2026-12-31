@@ -32,19 +32,39 @@ With a zero denominator, the dashboard says "Not measurable" or leaves the perce
 
 ## Tests
 
-From `dashboard/`, with Node 20 or later:
+Use Node 24 and run these commands from `dashboard/`. CI also runs the summary contract in a separate required step.
 
-```bash
+```sh
 npm test
-```
-
-This checks the parser and calculations using the script inside `index.html`. It covers the all-idle, truncated, fractional and unsupported-schema files in `tests/fixtures/`.
-
-With Playwright and Chromium available to Node, this drives the page over `file://` and rewrites `screenshots/`:
-
-```bash
+node --test ../contracts/summary-v1/dashboard.test.cjs
 npm run test:browser
 ```
+
+The browser command needs Playwright and Chromium. For a local install in a POSIX shell, use a disposable directory as in CI.
+
+```sh
+tools=$(mktemp -d)
+npm install --prefix "$tools" --ignore-scripts --no-audit --no-fund playwright@1.63.0
+"$tools/node_modules/.bin/playwright" install chromium
+export NODE_PATH="$tools/node_modules"
+npm run test:browser
+```
+
+On Windows, set `$env:NODE_PATH` to the equivalent absolute `node_modules` path in PowerShell. Use the Playwright executable in its `.bin` directory to install Chromium.
+
+| Component | Unit entry | Browser entry |
+| --- | --- | --- |
+| Viewer | tests/core.test.js | tests/browser.js |
+| Shared UI | ui/tests/ui.test.js | ui/tests/browser.js |
+| Shell | shell/tests/view.test.js | shell/tests/browser.js |
+| Table | Covered in browser | table/tests/browser.js |
+| Charts | charts/tests/model.test.js | charts/tests/browser.js |
+
+The runner prints each entry and stops on failure. Viewer and shared UI are mandatory. Incoming components are enabled as soon as their directory exists, even on the PR that adds them. Missing test files inside an included component fail the command. Remove the corresponding `incoming` flag in `tests/run.js` when a component lands so deleting the entire directory also fails CI.
+
+The viewer checks the documented summary example with LF and CRLF and rejects absent, empty and malformed examples. All browser suites use offline Chromium contexts with synthetic files. Run the package commands instead of invoking individual browser scripts directly. The runner copies the dashboard to a fresh temporary directory, excludes old PNGs, checks fresh output and removes the copy even after failure. Existing chart SVG baselines remain inputs.
+
+To intentionally refresh tracked PNGs after reviewing a visual change, run `npm run screenshots:update` with the same browser setup and inspect the Git diff. PNGs are copied back only after all suites pass. This command never updates SVG expectations.
 
 ## Screenshots
 

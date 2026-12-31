@@ -2,7 +2,8 @@
   "name": "flowwatch-dashboard",
   "private": true,
   "scripts": {
-    "test": "node --test tests/core.test.js ui/tests/ui.test.js",
-    "test:browser": "node tests/browser.js && node ui/tests/browser.js"
+    "test": "node tests/run.js unit",
+    "test:browser": "node tests/run.js browser",
+    "screenshots:update": "node tests/run.js browser --update"
   }
 }
