@@ -1,0 +1,10 @@
+[Unit]
+Description=Check that the FlowWatch history cleanup keeps up
+OnFailure=flowwatch-history-alert@%n.service
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=5min
+ExecStart=%h/flowwatch/flowwatch-history check -db %h/flowwatch/history.db -margin 3h

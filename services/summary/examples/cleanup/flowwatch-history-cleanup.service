@@ -1,0 +1,10 @@
+[Unit]
+Description=Delete FlowWatch history before its retention ends
+OnFailure=flowwatch-history-alert@%n.service
+
+[Service]
+Type=oneshot
+UMask=0077
+NoNewPrivileges=yes
+TimeoutStartSec=5min
+ExecStart=%h/flowwatch/flowwatch-history expire -db %h/flowwatch/history.db -lead 6h
