@@ -39,6 +39,7 @@ type stream struct {
 	used      uint64
 	sequence  uint32
 	exported  uint32
+	flow      *flowStream // nil unless the flow output is on
 }
 
 type storedTemplate struct {
@@ -139,6 +140,7 @@ type messageTemplates struct {
 	now      time.Time
 	added    map[uint16]any // a nil record makes the ID unknown
 	order    []uint16
+	flows    *flowMessage // nil unless the flow output is on
 }
 
 func (m *messageTemplates) AddTemplate(_ uint16, _ uint32, id uint16, record any) error {
@@ -153,6 +155,9 @@ func (m *messageTemplates) AddTemplate(_ uint16, _ uint32, id uint16, record any
 	}
 	m.added[id] = record
 	m.order = append(m.order, id)
+	if m.flows != nil {
+		m.flows.define(id, record)
+	}
 	return nil
 }
 
@@ -175,14 +180,23 @@ func (m *messageTemplates) GetTemplate(_ uint16, _ uint32, id uint16) (any, erro
 // commit keeps what a well-formed message taught us. Only messages carrying a
 // usable template create a stream, so other traffic cannot evict one.
 func (m *messageTemplates) commit() {
-	s, st := m.store, m.stream
+	st := m.store.commit(m)
+	if m.flows != nil {
+		m.flows.finish(st)
+	}
+}
+
+// commit returns the message's stream, which may not have been worth keeping.
+// It is nil for a late message.
+func (s *templateStore) commit(m *messageTemplates) *stream {
+	st := m.stream
 	// A reordered definition can describe data in that datagram but must
 	// never supersede the layout used by subsequent in-order data.
 	if m.late {
 		if m.reset {
 			s.invalidate(m.key, m.now)
 		}
-		return
+		return nil
 	}
 	for _, t := range m.touched {
 		t.used = s.tick()
@@ -213,12 +227,12 @@ func (m *messageTemplates) commit() {
 	}
 	if len(st.templates) == 0 && (st.resetAt.IsZero() || m.now.Sub(st.resetAt) > reorderSeconds*time.Second) {
 		delete(s.streams, m.key)
-		return
+		return st
 	}
 	st.seen, st.used = m.now, s.tick()
 	st.sequence, st.exported = m.sequence, m.exported
 	if m.stream != nil {
-		return
+		return st
 	}
 	if len(s.streams) >= maxStreams {
 		evict(s.streams, func(st *stream) uint64 { return st.used })
@@ -227,6 +241,7 @@ func (m *messageTemplates) commit() {
 		s.streams = make(map[streamKey]*stream)
 	}
 	s.streams[m.key] = st
+	return st
 }
 
 // invalidate forgets a stream's templates but not its place in the sequence,

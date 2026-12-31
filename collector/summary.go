@@ -32,6 +32,7 @@ type collector struct {
 	exporter  netip.Addr
 	templates templateStore
 	window    summary
+	flows     *flowOutput // nil unless the optional flow output is on
 }
 
 // The listener and exporter IPs are fixed, so template state is keyed by UDP
@@ -54,9 +55,15 @@ func (c *collector) decode(p []byte, port uint16, now time.Time) bool {
 	be := binary.BigEndian
 	domain := be.Uint32(p[12:])
 	templates := c.templates.begin(streamKey{port, domain}, be.Uint32(p[8:]), be.Uint32(p[4:]), now)
+	if c.flows != nil {
+		templates.flows = &flowMessage{out: c.flows, view: templates, events: c.flows.scratch}
+		defer templates.flows.release()
+	}
 	s := c.window
 	missing := false
+	index := -1
 	for p = p[16:]; len(p) > 0; {
+		index++
 		id, end := be.Uint16(p), int(be.Uint16(p[2:]))
 		body := p[4:end]
 		var n int
@@ -82,6 +89,9 @@ func (c *collector) decode(p []byte, port uint16, now time.Time) bool {
 			return false
 		}
 		s.count(set)
+		if templates.flows != nil {
+			templates.flows.observe(set, index, id)
+		}
 		p = p[end:]
 	}
 	if missing {

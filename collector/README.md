@@ -42,14 +42,101 @@ GoFlow2 v2.2.7 fills a record that runs past the end of its set with whatever by
 
 An exporter that pads with nonzero bytes breaks RFC 7011 and shows up as `invalid`, because its padding cannot be told from a truncated record. Records cut to a length that still reads as whole records plus zero padding cannot be detected.
 
+## Optional flow records
+
+Off by default. Summary v1 on stdout is the only output, and it is the same whether this is on, off or failing.
+
+When enabled, the collector also sends one [flow v1](../contracts/flow-v1/README.md) JSON line per flow record, plus a line whenever a template is installed, replaced or gains sampling evidence. These rows hold addresses, ports and times. Use synthetic traffic until the [privacy policy](../docs/architecture/privacy.md) conditions are met: owner approval, a reviewed field list and a writer that enforces expiry. The collector cannot check those.
+
+| Variable | Value |
+| --- | --- |
+| `FLOWWATCH_FLOW_OUTPUT` | `on`. Unset or `off` disables |
+| `FLOWWATCH_DETAIL_STORAGE` | `on`. Unset or `off` disables |
+| `FLOWWATCH_DETAIL_RETENTION` | `1m` to `24h`. Counted from the flow's end, else its start, else the export time. Rows that reach it are not sent, nor are those more than 5 minutes ahead |
+| `FLOWWATCH_FLOW_EXPORTER_ID` | 32 random lowercase hex digits. Do not derive it from an address or name |
+| `FLOWWATCH_FLOW_SOCKET` | Absolute path of the writer's Unix stream socket |
+
+All five are required. With only some of them the output stays off, stderr names the setting and summaries continue. The socket must give other users no access, and its directory must not be writable by them. Symbolic links and network addresses are refused. `compose.yaml` does not set any of this up yet, and there is no receiver for the socket yet either.
+
+### When the sink is slow or missing
+
+The receive loop only copies rows into a queue in memory. It never waits for the sink, and nothing is written to disk.
+
+- **Full:** the queue holds 65,536 rows and takes about 28 MB. New rows are dropped when it is full.
+- **Old:** each row has a deadline, 55 seconds after receipt or when its retention ends, whichever is first. No part of a row is handed over after that, even in a write that was already blocked. The queue is cleared of such rows once a second. Both kinds count as `lost_aged`.
+- **Retry:** the collector reconnects after 0.1 seconds, doubling to at most 5. A write that makes no progress for 2 seconds closes the connection. Only rows not yet handed over are sent again.
+- **Reconnect or lost template rows:** each template is announced again at its next refresh.
+- **Stop:** queued rows are discarded at once and nothing is replayed, because stopping is also how detail is turned off. A blocked write can delay exit by up to 2 seconds.
+
+A row counts as sent once the socket accepts it. If the writer dies before reading it, the row is lost and not counted as lost. A writer must ignore an unfinished last line.
+
+Every interval, stderr gets one line of totals since start, without row contents: `queued`, `produced`, `sent`, `lost_full`, `lost_aged`, `lost_shutdown`, `skipped_unmapped` (no field flow v1 knows), `skipped_uncertain` (a delayed record that may predate its template), `skipped_time`, `write_failures` and `connect_failures`. `produced` always equals sent plus lost plus queued.
+
+### What the receiver must do
+
+1. Run as its own user, in a group shared with the collector (65532 in the image).
+2. Own the socket's directory, mode `0750`. The collector's container can mount it read-only.
+3. Set the umask before creating the socket, so that it starts as `0660`. Remove a socket left by a crash first.
+4. Accept a new connection after each one ends, and ignore an unfinished last line.
+5. Count the 60-second memory limit from `received_utc`, not from arrival. The collector may already have held the row for most of it.
+6. Check retention again. A row can expire in the socket's buffer after the collector has handed it over.
+
+### Container check
+
+`TestContainer` runs the built image with the user, read-only root, dropped capabilities, `no-new-privileges`, 256 MB and 64-process limits of `compose.yaml`. A synthetic exporter shares the collector's loopback. A synthetic receiver runs as another user and shares only the socket's directory. No container has any other network. It needs Docker and root, takes about 15 seconds and is skipped unless an image is named:
+
+```sh
+docker build -t flowwatch-check .
+sudo env CGO_ENABLED=0 FLOWWATCH_IMAGE=flowwatch-check go test -count=1 -v -run TestContainer ./collector
+```
+
+Repeated runs on 2026-12-31 with Docker 29.10.2 on Linux gave the same results, apart from the ranges shown:
+
+| Case | Result |
+| --- | --- |
+| Default, one switch, no retention | 1,000 records counted each time, no connection to the waiting receiver |
+| Normal delivery | 5,000 records and 1 template row arrived once, all valid flow v1. The collector wrote no files |
+| Receiver hangs | All 100,000 records counted in summaries. 65,555 rows held, 33,502 dropped as full, 60 to 63 MB of memory |
+| Receiver resumes | All 66,499 rows counted as sent had arrived, none twice, over 3 connections with 1 unfinished line |
+| Collector stopped while the receiver hangs | Exit within 0.1 s, 9,575 rows discarded and counted |
+| Receiver killed while reading slowly | All 6,000 records counted in summaries. Just under 300 rows were counted as sent but never read. None arrived twice |
+| Collector restarted with rows queued | 1,000 rows discarded, none replayed, new session |
+| Socket `0666`, socket `0600` or directory `0700` of another user, directory `0777` | Refused, and rows stayed queued |
+| Directory `0750` with socket `0660` | Connected |
+
+The collector's logs held no addresses, exporter ID or socket path in any case.
+
+Not covered: Compose itself, host networking, rootless Docker, user namespaces, SELinux or AppArmor rules, and a real gateway. Deadlines are tested only outside the container.
+
+### Sessions, revisions and sampling
+
+- A session ID lasts as long as the collector remembers a stream. Restart, idle expiry, eviction and withdrawal of a stream's last template all start a new one, with revisions from 1. So does tracking more than 1,024 template IDs in one stream.
+- A delayed message that may come from before an exporter restart produces no rows.
+- Sampling from options data is used when every scope field matches the record, the domain or the template. It becomes `unknown` when two scopes disagree, the options template was replaced or expired, the record is delayed, or the flow ended before the values were first seen. Up to 64 scopes are kept per stream.
+- Scopes narrower than a template, such as a selector ID, are applied to records but not announced in template rows.
+- Records with both IPv4 and IPv6 addresses are resolved only when field 60 names the version and the other pair is all zeros.
+
+### Cost
+
+Synthetic datagrams of 25 records with 13 fields each, on a shared 4-core 2.3 GHz virtual machine. This excludes the kernel and is no capacity figure.
+
+| | Time per datagram | Allocated |
+| --- | --- | --- |
+| Off | 13 µs | 17.8 kB |
+| On, receive path | 17 µs | 17.9 kB |
+| On, including delivery to a sink that reads | 36 µs | 18.8 kB |
+
 ## Checks
 
 ```sh
 go vet ./...
 go test -race -count=1 ./...
 go test -run '^$' -fuzz FuzzReceive -fuzztime 60s ./collector
-go test -run '^$' -bench Receive ./collector
+go test -run '^$' -fuzz FuzzFlowRows -fuzztime 60s ./collector
+go test -run '^$' -bench . ./collector
 ```
+
+`TestRowsMatchContract` passes about 6,000 synthetic rows to the flow v1 checker, which downloads its schema library on first use. `-short` skips it.
 
 `FLOWWATCH_STRESS=100000 go test -count=1 -v -run TestStress ./collector` runs a longer stress test and reports the peak live heap. To run it under the Compose memory limit on a Linux Docker host:
 
