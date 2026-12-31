@@ -369,7 +369,7 @@ func TestExpiredAndFutureObservations(t *testing.T) {
 	f := newFlowFeed(t)
 	f.out.retention = time.Hour
 	at := func(d time.Duration) []byte { return set(256, be(4, uint64(f.now.Add(d).Unix()))) }
-	rows := f.give(1, 1, 0, set(2, words(256, 1, 151, 4)), at(-time.Hour), at(-time.Hour-time.Second), at(maxFuture), at(maxFuture+time.Second))
+	rows := f.give(1, 1, 0, set(2, words(256, 1, 151, 4)), at(-time.Hour+time.Second), at(-time.Hour), at(maxFuture), at(maxFuture+time.Second))
 	if len(rows) != 3 || f.out.counts.untimely.Load() != 2 {
 		t.Fatal(rows)
 	}
@@ -533,7 +533,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 func rowsAt(now time.Time, n int) []event {
 	events := make([]event, n)
 	for i := range events {
-		events[i] = event{sequence: uint32(i), received: now, template: 256, revision: 1, exported: uint32(now.Unix())}
+		events[i] = event{sequence: uint32(i), received: now, expires: now.Add(flowMaxAge), template: 256, revision: 1, exported: uint32(now.Unix())}
 		events[i].flow.n[fProtocol] = number{6, observed}
 	}
 	return events
@@ -646,7 +646,7 @@ func TestFullQueueDropsNewestAndNeverBlocks(t *testing.T) {
 	for range 20 {
 		o.push(rowsAt(start, flowQueue/10), "", 0)
 	}
-	extra := []event{{capabilities: &capabilities{}, received: start}}
+	extra := []event{{capabilities: &capabilities{}, received: start, expires: start.Add(flowMaxAge)}}
 	o.push(extra, "", 0)
 	if n := o.counts.full.Load(); o.queued() != flowQueue || n != uint64(20*(flowQueue/10)-flowQueue+1) {
 		t.Fatal(o.queued(), n)
@@ -691,13 +691,160 @@ func TestQueuedRowsAge(t *testing.T) {
 	now := time.Now()
 	o.push(rowsAt(now.Add(-flowMaxAge-time.Second), 1000), "", 0)
 	o.push(rowsAt(now, 10), "", 0)
+	// Behind more rows than one batch, so only the regular check can find it.
+	deep := rowsAt(now, flowBatch+1)
+	deep[flowBatch].expires = now.Add(100 * time.Millisecond)
+	o.push(deep, "", 0)
 	go o.run(time.Second)
-	eventually(t, "old rows to go", func() bool { return o.counts.aged.Load() == 1000 })
+	eventually(t, "old rows to go", func() bool { return o.counts.aged.Load() == 1001 })
 	o.close()
-	if n := o.counts.stopped.Load(); n != 10 {
+	if n := o.counts.stopped.Load(); n != 10+flowBatch {
 		t.Fatal(n)
 	}
 	o.balanced(t)
+}
+
+// A flow is dropped at the end of its retention even if it was accepted before,
+// wherever it is in the queue.
+func TestRetentionEndsWhileSinkIsAway(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(socketDir(t), "s")
+	o := newFlowOutput(testExporter, path, time.Minute, io.Discard)
+	c, plain := collector{exporter: source.Addr(), flows: o}, collector{exporter: source.Addr()}
+	now := time.Now()
+	var body []byte
+	for _, age := range []time.Duration{10 * time.Second, 59 * time.Second, 5 * time.Second} {
+		body = append(body, be(8, uint64(now.Add(-age).UnixMilli()))...)
+	}
+	p := message(1, 7, uint32(now.Unix()), set(2, words(256, 1, 153, 8)), set(256, body))
+	plain.receive(bytes.Clone(p), source, now)
+	c.receive(p, source, now)
+	if c.window != plain.window || c.window.Records != 3 || o.queued() != 4 {
+		t.Fatal(c.window, o.queued())
+	}
+	go o.run(time.Second)
+	time.Sleep(2 * time.Second)
+	s := newSink(t, path)
+	conn, err := s.l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(conn)
+	var got []int
+	for range 3 {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v row
+		if err := json.Unmarshal(line, &v); err != nil {
+			t.Fatal(err)
+		}
+		if v.Kind == "flow" {
+			got = append(got, v.RecordIndex)
+		}
+	}
+	o.close()
+	if rest, _ := io.ReadAll(r); len(rest) > 0 || !reflect.DeepEqual(got, []int{0, 2}) || o.counts.aged.Load() != 1 || o.counts.sent.Load() != 3 {
+		t.Fatal(got, len(rest), o.counts.aged.Load(), o.counts.sent.Load())
+	}
+	o.balanced(t)
+}
+
+func TestDeadlinesInAnyOrder(t *testing.T) {
+	o := newFlowOutput(testExporter, "", time.Hour, io.Discard)
+	now := time.Now()
+	events := rowsAt(now, 6)
+	events[1].expires, events[4].expires = now.Add(time.Second), now.Add(time.Second)
+	events[4].capabilities = &capabilities{}
+	o.head = len(o.ring) - 3 // wraps
+	o.push(events, "", 0)
+	if o.purge(now.Add(time.Second - 1)); o.queued() != 6 {
+		t.Fatal("dropped early")
+	}
+	all := append([]event(nil), events...)
+	batch := o.unexpired(all, now.Add(time.Second))
+	if all[4] != (event{}) || all[5] != (event{}) {
+		t.Fatal("expired row still in the batch's memory")
+	}
+	aged, epoch := o.counts.aged.Load(), o.epoch.Load()
+	o.purge(now.Add(time.Second)) // exactly at the deadline
+	if aged != 2 || o.counts.aged.Load() != 4 || epoch != 1 || o.epoch.Load() != 2 {
+		t.Fatal(aged, o.counts.aged.Load(), epoch, o.epoch.Load())
+	}
+	for _, left := range [][]event{batch, o.pop(nil, 10)} {
+		var seen []uint32
+		for _, e := range left {
+			seen = append(seen, e.sequence)
+		}
+		if !reflect.DeepEqual(seen, []uint32{0, 2, 3, 5}) {
+			t.Fatal(seen)
+		}
+	}
+	for i := range o.ring {
+		if o.ring[i] != (event{}) {
+			t.Fatal("expired row still in memory")
+		}
+	}
+}
+
+// A blocked write must not offer a row after its deadline. net.Pipe has no
+// buffer, so the reader decides exactly how much is taken.
+func TestBlockedWriteStopsAtDeadline(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		extra int // bytes of the second line
+		ok    bool
+	}{"between lines": {0, true}, "inside a line": {10, false}} {
+		o := newFlowOutput(testExporter, "", time.Hour, io.Discard)
+		batch := rowsAt(time.Now(), 3)
+		batch[1].expires = time.Now().Add(150 * time.Millisecond)
+		first := len(batch[0].appendJSON(nil, testExporter))
+		var buf []byte
+		for i := range batch {
+			buf = batch[i].appendJSON(buf, testExporter)
+		}
+		client, server := net.Pipe()
+		read := make(chan int)
+		go func() {
+			io.ReadFull(server, make([]byte, first+c.extra))
+			time.Sleep(300 * time.Millisecond)
+			server.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+			more, _ := server.Read(make([]byte, 4096))
+			read <- more
+		}()
+		var since time.Time
+		start := time.Now()
+		lines, ok := o.write(client, buf, batch, &since)
+		if took := time.Since(start); lines != 1 || ok != c.ok || took > flowWriteTimeout/2 {
+			t.Errorf("%s: %d lines, ok=%v after %v", name, lines, ok, took)
+		}
+		if more := <-read; more != 0 {
+			t.Errorf("%s: %d bytes after the deadline", name, more)
+		}
+		client.Close()
+	}
+}
+
+// Rows that keep expiring must not hide a sink that takes nothing.
+func TestStuckSinkIsNoticedWhileRowsExpire(t *testing.T) {
+	t.Parallel()
+	o := newFlowOutput(testExporter, "", time.Hour, io.Discard)
+	client, _ := net.Pipe() // never read
+	defer client.Close()
+	var since time.Time
+	start := time.Now()
+	for ok := true; ok; {
+		batch := rowsAt(time.Now(), 1)
+		batch[0].expires = time.Now().Add(100 * time.Millisecond)
+		_, ok = o.write(client, batch[0].appendJSON(nil, testExporter), batch, &since)
+		if time.Since(start) > 2*flowWriteTimeout {
+			t.Fatal("still waiting")
+		}
+	}
+	if took := time.Since(start); took < flowWriteTimeout {
+		t.Fatal(took)
+	}
 }
 
 func TestSinkMustBePrivate(t *testing.T) {

@@ -447,6 +447,7 @@ type event struct {
 	sequence         uint32
 	exported         uint32
 	received         time.Time
+	expires          time.Time // must not be kept or sent from then on
 	template         uint16
 	revision         uint32
 	setIndex, record uint16

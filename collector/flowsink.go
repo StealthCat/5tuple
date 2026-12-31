@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -134,23 +135,53 @@ func (o *flowOutput) pop(batch []event, max int) []event {
 	return batch
 }
 
-// expire discards queued events that have waited too long. Receipt times rise
-// along the queue, so it can stop at the first young one.
-func (o *flowOutput) expire(now time.Time) {
-	for {
-		o.mu.Lock()
-		n := 0
-		var old []event
-		for n < min(o.count, flowBatch) && now.Sub(o.ring[(o.head+n)%len(o.ring)].received) > flowMaxAge {
-			n++
+// unexpired drops the events that have reached their deadline and clears their
+// slots. Deadlines follow observation times, so they come in any order.
+func (o *flowOutput) unexpired(events []event, now time.Time) []event {
+	kept, lost, epoch := 0, uint64(0), uint32(0)
+	for i := range events {
+		if now.Before(events[i].expires) {
+			if kept < i {
+				events[kept] = events[i]
+			}
+			kept++
+			continue
 		}
-		o.mu.Unlock()
-		if n == 0 {
-			return
+		lost++
+		if events[i].capabilities != nil {
+			epoch = 1
 		}
-		old = o.pop(old, n) // only this goroutine removes events
-		o.lose(old, &o.counts.aged)
 	}
+	clear(events[kept:])
+	o.counts.aged.Add(lost)
+	o.epoch.Add(epoch)
+	return events[:kept]
+}
+
+// purge applies deadlines to the whole queue.
+func (o *flowOutput) purge(now time.Time) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	n := len(o.ring)
+	at := func(i int) *event { return &o.ring[(o.head+i)%n] }
+	kept, epoch := 0, uint32(0)
+	for i := range o.count {
+		e := at(i)
+		if now.Before(e.expires) {
+			if kept < i {
+				*at(kept) = *e
+			}
+			kept++
+		} else if e.capabilities != nil {
+			epoch = 1
+		}
+	}
+	for i := kept; i < o.count; i++ {
+		*at(i) = event{}
+	}
+	o.counts.aged.Add(uint64(o.count - kept))
+	o.epoch.Add(epoch)
+	o.count = kept
 }
 
 func (o *flowOutput) queued() int {
@@ -178,6 +209,8 @@ func (o *flowOutput) run(interval time.Duration) {
 		lost     bool // a connection has failed before
 		tick     = time.NewTicker(min(interval, time.Second))
 		reported = time.Now()
+		purged   time.Time
+		since    time.Time // see write
 	)
 	defer tick.Stop()
 	fail := func() {
@@ -204,7 +237,10 @@ func (o *flowOutput) run(interval time.Duration) {
 		default:
 		}
 		now := time.Now()
-		o.expire(now)
+		if now.Sub(purged) >= min(interval, time.Second) {
+			o.purge(now)
+			purged = now
+		}
 		if now.Sub(reported) >= interval {
 			o.report(conn != nil, len(batch))
 			reported = now
@@ -212,12 +248,7 @@ func (o *flowOutput) run(interval time.Duration) {
 		if len(batch) == 0 {
 			batch = o.pop(batch[:0], flowBatch)
 		}
-		aged := 0
-		for aged < len(batch) && now.Sub(batch[aged].received) > flowMaxAge {
-			aged++
-		}
-		o.lose(batch[:aged], &o.counts.aged)
-		batch = remove(batch, aged)
+		batch = o.unexpired(batch, now)
 		if len(batch) == 0 {
 			select {
 			case <-o.wake:
@@ -243,7 +274,7 @@ func (o *flowOutput) run(interval time.Duration) {
 				fail()
 				continue
 			}
-			conn = c
+			conn, since = c, time.Time{}
 			if lost {
 				o.epoch.Add(1) // the sink may have lost what it knew
 			}
@@ -252,7 +283,8 @@ func (o *flowOutput) run(interval time.Duration) {
 		for i := range batch {
 			buf = batch[i].appendJSON(buf, o.exporter)
 		}
-		sent, ok := o.write(conn, buf, batch[0].received)
+		// Time has passed since the check above, so write checks deadlines again.
+		sent, ok := o.write(conn, buf, batch, &since)
 		o.counts.sent.Add(uint64(sent))
 		batch = remove(batch, sent)
 		if ok {
@@ -276,28 +308,46 @@ func remove(batch []event, n int) []event {
 }
 
 // write returns how many whole lines were handed over. A slow sink may take
-// several rounds, as long as each makes progress and the rows are not too old.
-func (o *flowOutput) write(conn net.Conn, buf []byte, oldest time.Time) (lines int, ok bool) {
-	for len(buf) > 0 {
-		conn.SetWriteDeadline(time.Now().Add(flowWriteTimeout))
-		n, err := conn.Write(buf)
-		for _, b := range buf[:n] {
-			if b == '\n' {
-				lines++
+// several rounds, as long as it makes progress. No byte is offered after the
+// first deadline among the rows not yet sent. The connection stays usable only
+// if that falls between two lines. since is when the sink last took anything,
+// or zero, and is kept between calls.
+func (o *flowOutput) write(conn net.Conn, buf []byte, batch []event, since *time.Time) (lines int, ok bool) {
+	between := true
+	if since.IsZero() {
+		*since = time.Now()
+	}
+	for {
+		limit, stalled := since.Add(flowWriteTimeout), true
+		for i := lines; i < len(batch); i++ {
+			if batch[i].expires.Before(limit) {
+				limit, stalled = batch[i].expires, false
 			}
 		}
-		buf = buf[n:]
-		stopping := false
+		conn.SetWriteDeadline(limit)
+		n, err := conn.Write(buf)
+		if n > 0 {
+			lines += bytes.Count(buf[:n], []byte("\n"))
+			between = buf[n-1] == '\n'
+			buf = buf[n:]
+			*since = time.Now()
+		}
+		if len(buf) == 0 {
+			*since = time.Time{}
+			return lines, true
+		}
 		select {
 		case <-o.stop:
-			stopping = true
+			return lines, false
 		default:
 		}
-		if err != nil && (n == 0 || stopping || !errors.Is(err, os.ErrDeadlineExceeded) || time.Since(oldest) > flowMaxAge) {
+		if !errors.Is(err, os.ErrDeadlineExceeded) || stalled && n == 0 {
 			return lines, false
 		}
+		if !stalled {
+			return lines, between
+		}
 	}
-	return lines, true
 }
 
 // dialSink connects to a local socket that other users cannot reach. There is

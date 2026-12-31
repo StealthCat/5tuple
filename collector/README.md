@@ -52,7 +52,7 @@ When enabled, the collector also sends one [flow v1](../contracts/flow-v1/README
 | --- | --- |
 | `FLOWWATCH_FLOW_OUTPUT` | `on`. Unset or `off` disables |
 | `FLOWWATCH_DETAIL_STORAGE` | `on`. Unset or `off` disables |
-| `FLOWWATCH_DETAIL_RETENTION` | `1m` to `24h`. Older observations are not sent, nor are those more than 5 minutes ahead |
+| `FLOWWATCH_DETAIL_RETENTION` | `1m` to `24h`. Counted from the flow's end, else its start, else the export time. Rows that reach it are not sent, nor are those more than 5 minutes ahead |
 | `FLOWWATCH_FLOW_EXPORTER_ID` | 32 random lowercase hex digits. Do not derive it from an address or name |
 | `FLOWWATCH_FLOW_SOCKET` | Absolute path of the writer's Unix stream socket |
 
@@ -63,7 +63,7 @@ All five are required. With only some of them the output stays off, stderr names
 The receive loop only copies rows into a queue in memory. It never waits for the sink, and nothing is written to disk.
 
 - **Full:** the queue holds 65,536 rows and takes about 28 MB. New rows are dropped when it is full.
-- **Old:** rows are dropped after 55 seconds, which leaves room for a write under way within the 60-second limit.
+- **Old:** each row has a deadline, 55 seconds after receipt or when its retention ends, whichever is first. No part of a row is handed over after that, even in a write that was already blocked. The queue is cleared of such rows once a second. Both kinds count as `lost_aged`.
 - **Retry:** the collector reconnects after 0.1 seconds, doubling to at most 5. A write that makes no progress for 2 seconds closes the connection. Only rows not yet handed over are sent again.
 - **Reconnect or lost template rows:** each template is announced again at its next refresh.
 - **Stop:** queued rows are discarded at once and nothing is replayed, because stopping is also how detail is turned off. A blocked write can delay exit by up to 2 seconds.
@@ -79,6 +79,7 @@ Every interval, stderr gets one line of totals since start, without row contents
 3. Set the umask before creating the socket, so that it starts as `0660`. Remove a socket left by a crash first.
 4. Accept a new connection after each one ends, and ignore an unfinished last line.
 5. Count the 60-second memory limit from `received_utc`, not from arrival. The collector may already have held the row for most of it.
+6. Check retention again. A row can expire in the socket's buffer after the collector has handed it over.
 
 ### Container check
 
@@ -89,23 +90,23 @@ docker build -t flowwatch-check .
 sudo env CGO_ENABLED=0 FLOWWATCH_IMAGE=flowwatch-check go test -count=1 -v -run TestContainer ./collector
 ```
 
-Three runs on 2026-12-31 with Docker 29.10.2 on Linux gave the same results, apart from the ranges shown:
+Repeated runs on 2026-12-31 with Docker 29.10.2 on Linux gave the same results, apart from the ranges shown:
 
 | Case | Result |
 | --- | --- |
 | Default, one switch, no retention | 1,000 records counted each time, no connection to the waiting receiver |
 | Normal delivery | 5,000 records and 1 template row arrived once, all valid flow v1. The collector wrote no files |
-| Receiver hangs | All 100,000 records counted in summaries. 65,555 rows held, 33,502 dropped as full, 60 MB of memory |
+| Receiver hangs | All 100,000 records counted in summaries. 65,555 rows held, 33,502 dropped as full, 60 to 63 MB of memory |
 | Receiver resumes | All 66,499 rows counted as sent had arrived, none twice, over 3 connections with 1 unfinished line |
-| Collector stopped while the receiver hangs | Exit in 0.1 s, 9,575 rows discarded and counted |
-| Receiver killed while reading slowly | All 6,000 records counted in summaries. 281 to 292 rows were counted as sent but never read. None arrived twice |
+| Collector stopped while the receiver hangs | Exit within 0.1 s, 9,575 rows discarded and counted |
+| Receiver killed while reading slowly | All 6,000 records counted in summaries. 281 to 294 rows were counted as sent but never read. None arrived twice |
 | Collector restarted with rows queued | 1,000 rows discarded, none replayed, new session |
 | Socket `0666`, socket `0600` or directory `0700` of another user, directory `0777` | Refused, and rows stayed queued |
 | Directory `0750` with socket `0660` | Connected |
 
 The collector's logs held no addresses, exporter ID or socket path in any case.
 
-Not covered: Compose itself, host networking, rootless Docker, user namespaces, SELinux or AppArmor rules, and a real gateway. Rows aging out after 55 seconds is covered only outside the container.
+Not covered: Compose itself, host networking, rootless Docker, user namespaces, SELinux or AppArmor rules, and a real gateway. Deadlines are tested only outside the container.
 
 ### Sessions, revisions and sampling
 

@@ -98,7 +98,7 @@ func (m *flowMessage) release() {
 
 func (m *flowMessage) event(template uint16, rev uint32) event {
 	return event{domain: m.view.key.domain, sequence: m.view.sequence, exported: m.view.exported,
-		received: m.view.now, template: template, revision: rev}
+		received: m.view.now, expires: m.view.now.Add(flowMaxAge), template: template, revision: rev}
 }
 
 // add keeps the event unless the message already holds too many.
@@ -206,12 +206,16 @@ func (m *flowMessage) observe(set any, index int, id uint16) {
 				continue
 			}
 			at := f.observedAt(m.view.exported)
-			if m.view.now.Sub(at) > m.out.retention || at.Sub(m.view.now) > maxFuture {
+			deadline := at.Add(m.out.retention)
+			if !m.view.now.Before(deadline) || at.Sub(m.view.now) > maxFuture {
 				m.untimely++
 				continue
 			}
 			e := m.event(id, rev)
 			e.setIndex, e.record, e.flow = uint16(index), uint16(i), f
+			if deadline.Before(e.expires) {
+				e.expires = deadline
+			}
 			m.add(e)
 		}
 	case nf.OptionsDataFlowSet:
