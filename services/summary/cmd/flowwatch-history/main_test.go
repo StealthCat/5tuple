@@ -143,7 +143,7 @@ func TestCleanupExample(t *testing.T) {
 	}
 	expect("check", "cleanup is behind", true)
 
-	lock, err := sql.Open("sqlite", "file:"+filepath.ToSlash(db))
+	lock, err := sql.Open("sqlite", db)
 	if err != nil {
 		t.Fatal(err)
 	}
