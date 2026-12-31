@@ -12,20 +12,14 @@ const suites = [
   { name: 'shared UI', dir: 'ui', unit: 'ui.test.js' },
   { name: 'onboarding', dir: 'onboarding', unit: 'source.test.js', capture: 'env' },
   { name: 'account', dir: 'account', unit: 'session.test.js', capture: 'flag' },
-  // Keep the rollout group together until charts join shell and table on main.
-  // Never decide by test-file existence: a missing entry point must fail CI.
-  { name: 'shell', dir: 'shell', unit: 'view.test.js', incoming: true },
-  { name: 'table', dir: 'table', incoming: true },
-  { name: 'charts', dir: 'charts', unit: 'model.test.js', incoming: true }
+  { name: 'shell', dir: 'shell', unit: 'view.test.js' },
+  { name: 'table', dir: 'table' },
+  { name: 'charts', dir: 'charts', unit: 'model.test.js' }
 ];
 
 function run(work, env) {
-  for (const { name, dir, unit, incoming, capture } of suites) {
+  for (const { name, dir, unit, capture } of suites) {
     if (!browser && !unit) continue;
-    if (incoming && !fs.existsSync(path.join(root, dir))) {
-      console.log('[dashboard] ' + name + ' has not landed in this checkout');
-      continue;
-    }
     const file = path.join(dir, 'tests', browser ? 'browser.js' : unit);
     const args = browser ? ['--require', './tests/offline.js', file] : ['--test', file];
     console.log('[dashboard] ' + name + ' ' + process.argv[2] + ' — ' + file);
