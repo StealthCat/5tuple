@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"fmt"
 	"math/rand"
 	"time"
 )
@@ -24,7 +25,7 @@ func (c counts) plus(o counts) counts {
 
 // A mix is a repeating pattern of datagrams. Every data message in a mix has the
 // same counts, and so does every template message. Decoded totals can therefore
-// be checked exactly even when the kernel dropped some datagrams.
+// be checked against what was sent even when the kernel dropped some datagrams.
 type mix struct {
 	Name, About  string
 	templates    [][]byte // one full refresh
@@ -169,12 +170,28 @@ func (m mix) expected(templateMessages, dataMessages uint64) counts {
 	return m.perTemplate.times(templateMessages).plus(m.perData.times(dataMessages))
 }
 
-// verify checks a decoded total against the number of datagrams received. The
-// split between template and data messages follows from the template count.
-func (m mix) verify(datagrams uint64, got counts) bool {
-	if got.Templates%m.perTemplate.Templates != 0 {
-		return false
+// tally is what the generator and kernel know, independent of the collector.
+type tally struct {
+	Templates, Data uint64 // messages sent
+	Drops           uint64 // datagrams the kernel discarded
+}
+
+// verify checks the collector's totals against an independent tally. Template
+// and record counts each give a number of messages. Neither may exceed what was
+// sent, and the shortfall must equal the kernel's drops. Without drops this
+// means every counter must match the traffic sent.
+func (m mix) verify(sent tally, received uint64, got counts) error {
+	templates, data := got.Templates/m.perTemplate.Templates, got.Records/m.perData.Records
+	switch {
+	case got != m.expected(templates, data):
+		return fmt.Errorf("counters are inconsistent: %+v", got)
+	case templates > sent.Templates || data > sent.Data:
+		return fmt.Errorf("decoded %d template and %d data messages but sent only %d and %d", templates, data, sent.Templates, sent.Data)
+	case templates+data != received:
+		return fmt.Errorf("received %d datagrams but decoded %d", received, templates+data)
+	case sent.Templates-templates+sent.Data-data != sent.Drops:
+		return fmt.Errorf("%d template and %d data messages missing, but the kernel dropped %d",
+			sent.Templates-templates, sent.Data-data, sent.Drops)
 	}
-	templates := got.Templates / m.perTemplate.Templates
-	return templates <= datagrams && got == m.expected(templates, datagrams-templates)
+	return nil
 }

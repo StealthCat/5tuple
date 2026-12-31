@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"net"
 	"testing"
 	"time"
 )
@@ -77,20 +78,56 @@ func TestTrafficIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestVerifyCatchesMiscounts(t *testing.T) {
+func TestVerify(t *testing.T) {
 	for _, m := range mixes() {
-		good := m.expected(4, 100)
-		if !m.verify(104, good) {
-			t.Errorf("%s: correct totals refused", m.Name)
+		wrongOctets := m.expected(1, 100)
+		wrongOctets.Octets++
+		extraTemplate := m.expected(1, 100)
+		extraTemplate.Templates += m.perTemplate.Templates
+		for _, tc := range []struct {
+			name     string
+			sent     tally
+			received uint64
+			got      counts
+			ok       bool
+		}{
+			{"lossless", tally{1, 100, 0}, 101, m.expected(1, 100), true},
+			{"data dropped", tally{2, 100, 3}, 99, m.expected(2, 97), true},
+			{"refresh dropped", tally{2, 100, 1}, 101, m.expected(1, 100), true},
+			{"refresh and data dropped", tally{2, 100, 4}, 98, m.expected(1, 97), true},
+			// One data message reported as a template: 101 datagrams either way.
+			{"data counted as a template", tally{1, 100, 0}, 101, m.expected(2, 99), false},
+			{"template counted as data", tally{2, 100, 0}, 102, m.expected(1, 101), false},
+			{"data swapped for a dropped refresh", tally{2, 100, 1}, 101, m.expected(2, 100), false},
+			{"loss the kernel did not report", tally{1, 100, 0}, 100, m.expected(1, 99), false},
+			{"received but not decoded", tally{1, 100, 0}, 101, m.expected(1, 99), false},
+			{"drops that did not happen", tally{1, 100, 1}, 101, m.expected(1, 100), false},
+			{"wrong octets", tally{1, 100, 0}, 101, wrongOctets, false},
+			{"extra template", tally{1, 100, 0}, 101, extraTemplate, false},
+		} {
+			if err := m.verify(tc.sent, tc.received, tc.got); (err == nil) != tc.ok {
+				t.Errorf("%s, %s: %v", m.Name, tc.name, err)
+			}
 		}
-		if m.verify(105, good) {
-			t.Errorf("%s: an undecoded datagram went unnoticed", m.Name)
-		}
-		wrong := good
-		wrong.Octets++
-		if m.verify(104, wrong) {
-			t.Errorf("%s: wrong octets went unnoticed", m.Name)
-		}
+	}
+}
+
+func TestAnnounceStopsOnSendFailure(t *testing.T) {
+	conn, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close() // every write now fails
+	m := mixes()[3]
+	g := &generator{conn: conn, mix: m, pending: len(m.templates)}
+	if err := g.announce(); err == nil || g.failed != 1 || g.template != 0 {
+		t.Fatalf("err %v, %d failed, %d sent", err, g.failed, g.template)
+	}
+}
+
+func TestRecoveryNeedsSuccessfulSends(t *testing.T) {
+	if !(result{}).recovered() || (result{RecoveryFails: 1}).recovered() || (result{RecoveryDrops: 1}).recovered() {
+		t.Fatal("recovery must have no drops and no send errors")
 	}
 }
 

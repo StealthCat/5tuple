@@ -20,16 +20,19 @@ type result struct {
 	Kind          string  `json:"kind"`
 	TargetRate    float64 `json:"target_datagrams_per_second,omitempty"`
 	SentRate      float64 `json:"sent_datagrams_per_second"`
+	RecordRate    float64 `json:"sent_records_per_second"`
 	Seconds       float64 `json:"send_seconds"`
 	Sent          uint64  `json:"sent_datagrams"`
 	SendErrors    uint64  `json:"send_errors"`
 	Received      uint64  `json:"received_datagrams"`
 	KernelDrops   uint64  `json:"kernel_drops"`
 	RecoveryDrops uint64  `json:"recovery_drops"`
+	RecoveryFails uint64  `json:"recovery_send_errors"`
 	SentRecords   uint64  `json:"sent_records"`
 	Decoded       uint64  `json:"decoded_records"`
-	// Accounted: sent = received + kernel drops, and every received datagram was decoded exactly.
+	// Accounted: the collector's counters match what was sent, less kernel drops.
 	Accounted     bool    `json:"accounted"`
+	Mismatch      string  `json:"mismatch,omitempty"`
 	CPUCores      float64 `json:"cpu_cores"`
 	PeakRSSMiB    float64 `json:"peak_rss_mib"`
 	QueueMeanMS   float64 `json:"queue_delay_mean_ms"`
@@ -39,6 +42,9 @@ type result struct {
 	PacingLagMS   float64 `json:"generator_max_stall_ms"`
 	GeneratorSlow bool    `json:"generator_limited"`
 }
+
+// recovered reports whether a load sent after the queue emptied got through whole.
+func (r result) recovered() bool { return r.RecoveryDrops == 0 && r.RecoveryFails == 0 }
 
 func (r result) clean() bool {
 	return r.Accounted && r.KernelDrops == 0 && r.SendErrors == 0 && !r.GeneratorSlow
@@ -51,7 +57,9 @@ type mixReport struct {
 	RecordsEach     uint64   `json:"records_per_datagram"`
 	GeneratorRate   float64  `json:"generator_max_datagrams_per_second"`
 	BufferDatagrams uint64   `json:"receive_buffer_datagrams"`
-	LosslessRate    float64  `json:"lossless_datagrams_per_second"`
+	LosslessTarget  float64  `json:"lossless_target_datagrams_per_second"`
+	LosslessRate    float64  `json:"lossless_sent_datagrams_per_second"`
+	LosslessRecords float64  `json:"lossless_sent_records_per_second"`
 	LosslessBurst   uint64   `json:"largest_lossless_burst"`
 	Results         []result `json:"results"`
 }
@@ -95,8 +103,8 @@ func (b *bench) run(m mix, memory float64, kind string, rate float64, load, reco
 		return fail(err)
 	}
 	defer g.conn.Close()
-	for g.pending > 0 { // the first templates are not part of the load
-		g.send()
+	if err := g.announce(); err != nil { // not part of the load
+		return fail(err)
 	}
 	if _, err := drain(); err != nil {
 		return fail(err)
@@ -106,11 +114,11 @@ func (b *bench) run(m mix, memory float64, kind string, rate float64, load, reco
 		return fail(err)
 	}
 
-	before := g.sent()
+	before, dataBefore := g.sent(), g.data
 	w := watch()
 	took, behind := load(g)
 	mean, peak := w.stop()
-	inLoad := g.sent() - before
+	inLoad, dataInLoad := g.sent()-before, g.data-dataBefore
 	waited, err := drain()
 	if err != nil {
 		return fail(err)
@@ -122,7 +130,9 @@ func (b *bench) run(m mix, memory float64, kind string, rate float64, load, reco
 	s, _ := readSocket(port)
 	r.KernelDrops = s.drops
 	if recovery != nil {
+		failed := g.failed
 		recovery(g)
+		r.RecoveryFails = g.failed - failed
 		if _, err := drain(); err != nil {
 			return fail(err)
 		}
@@ -143,9 +153,16 @@ func (b *bench) run(m mix, memory float64, kind string, rate float64, load, reco
 	}
 	r.Sent, r.SendErrors = g.sent(), g.failed
 	r.SentRecords, r.Decoded = m.expected(g.template, g.data).Records, got.Records
-	r.Accounted = bad == 0 && r.Sent == r.Received+r.KernelDrops+r.RecoveryDrops && m.verify(r.Received, got)
+	sent := tally{g.template, g.data, r.KernelDrops + r.RecoveryDrops}
+	if err := m.verify(sent, r.Received, got); err != nil {
+		r.Mismatch = err.Error()
+	} else if bad > 0 {
+		r.Mismatch = fmt.Sprintf("%d datagrams rejected, invalid or missing a template", bad)
+	}
+	r.Accounted = r.Mismatch == ""
 	r.Seconds = took.Seconds()
 	r.SentRate = float64(inLoad) / r.Seconds
+	r.RecordRate = float64(dataInLoad*m.perData.Records) / r.Seconds
 	r.GeneratorSlow = rate > 0 && r.SentRate < 0.98*rate
 	r.CPUCores = (cpu1 - cpu0).Seconds() / (took + waited).Seconds()
 	// Little's law: delay = datagrams queued / rate at which they are taken off.
@@ -203,12 +220,12 @@ func (b *bench) measure(m mix) (mixReport, error) {
 			return rep, err
 		}
 		if r.clean() {
-			rep.LosslessRate = try
+			rep.LosslessTarget, rep.LosslessRate, rep.LosslessRecords = try, r.SentRate, r.RecordRate
 			break
 		}
 	}
-	if rep.LosslessRate > 0 {
-		half := rep.LosslessRate / 2
+	if rep.LosslessTarget > 0 {
+		half := rep.LosslessTarget / 2
 		if _, err := run("half", half, steady(half, b.trial), nil); err != nil {
 			return rep, err
 		}
@@ -312,10 +329,11 @@ func benchmark(quick bool, only, image, report string) error {
 		}
 		for _, r := range rep.Results {
 			if !r.Accounted {
-				problems = append(problems, fmt.Sprintf("%s %s: totals do not add up", m.Name, r.Kind))
+				problems = append(problems, fmt.Sprintf("%s %s: %s", m.Name, r.Kind, r.Mismatch))
 			}
-			if r.RecoveryDrops > 0 {
-				problems = append(problems, fmt.Sprintf("%s %s: still dropping after the queue drained", m.Name, r.Kind))
+			if !r.recovered() {
+				problems = append(problems, fmt.Sprintf("%s %s: recovery not shown, %d drops and %d send errors after the queue drained",
+					m.Name, r.Kind, r.RecoveryDrops, r.RecoveryFails))
 			}
 		}
 	}
@@ -332,7 +350,7 @@ func benchmark(quick bool, only, image, report string) error {
 			}
 		}
 		fmt.Printf("| %s | %.0f | %.0f | %.2f | %.0f MiB | %d |\n", rep.Mix, rep.LosslessRate,
-			rep.LosslessRate*float64(rep.RecordsEach), soak.CPUCores, soak.PeakRSSMiB, rep.LosslessBurst)
+			rep.LosslessRecords, soak.CPUCores, soak.PeakRSSMiB, rep.LosslessBurst)
 	}
 	if report != "" {
 		out, err := json.MarshalIndent(map[string]any{"environment": env, "quick": quick, "mixes": reports, "problems": problems}, "", "  ")

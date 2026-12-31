@@ -209,6 +209,18 @@ func newGenerator(m mix, to int) (*generator, error) {
 	return &generator{conn: conn, mix: m, pending: len(m.templates), buf: make([]byte, 0, 65535)}, nil
 }
 
+// announce sends the pending templates. It stops at the first failure, because
+// data without its template would measure nothing useful.
+func (g *generator) announce() error {
+	for g.pending > 0 {
+		g.send()
+		if g.failed > 0 {
+			return errors.New("cannot send templates to the collector")
+		}
+	}
+	return nil
+}
+
 func (g *generator) sent() uint64 { return g.template + g.data }
 
 func (g *generator) send() {
