@@ -87,8 +87,11 @@ func (s *templateStore) begin(key streamKey, sequence, exported uint32, now time
 		return m
 	}
 	if st.restarted(sequence, exported) {
+		// The stored templates cannot be trusted. Unless the message is clearly
+		// newer, it may also be a delayed one, so neither can its own.
 		m.reset = true
-		return m // its template IDs may now mean something else
+		m.late = exported <= st.exported && st.exported-exported <= reorderSeconds
+		return m
 	}
 	m.late = st.late(sequence, exported)
 	m.stream = st
@@ -176,6 +179,9 @@ func (m *messageTemplates) commit() {
 	// A reordered definition can describe data in that datagram but must
 	// never supersede the layout used by subsequent in-order data.
 	if m.late {
+		if m.reset {
+			s.invalidate(m.key, m.now)
+		}
 		return
 	}
 	for _, t := range m.touched {
@@ -221,6 +227,15 @@ func (m *messageTemplates) commit() {
 		s.streams = make(map[streamKey]*stream)
 	}
 	s.streams[m.key] = st
+}
+
+// invalidate forgets a stream's templates but not its place in the sequence,
+// so that definitions are only accepted again from newer messages.
+func (s *templateStore) invalidate(key streamKey, now time.Time) {
+	st := s.streams[key]
+	clear(st.templates)
+	st.resetAt, st.resetTime = now, st.exported
+	st.seen, st.used = now, s.tick()
 }
 
 // evict removes the least recently used entry.

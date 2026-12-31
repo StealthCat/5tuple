@@ -187,6 +187,13 @@ func TestExporterRestart(t *testing.T) {
 				// The ID is unknown until redefined, then uses only the new layout.
 				f.missing(next(value(256, 7)))
 				f.missing(next(value(256, 7)))
+				if tc.time <= tc.lastTime && tc.lastTime-tc.time <= reorderSeconds {
+					// Possibly a delayed message: its definition is not kept,
+					// one from a newer message is.
+					next(octetTemplate(256))
+					f.missing(next(value(256, 7)))
+					tc.time = tc.lastTime + 1
+				}
 				next(otherTemplate(256))
 				f.decoded(next(value(256, 7)), 0)
 				f.missing(next(value(257, 7)))
@@ -230,6 +237,44 @@ func TestRestartAboveCutoffWithChangedLayout(t *testing.T) {
 	f.missing(f.send(1000, message(1, 5010, 1036, data)))
 	f.send(1000, message(1, 5011, 1037, portThenOctets))
 	f.decoded(f.send(1000, message(1, 5011, 1037, data)), 40)
+}
+
+// A message far behind may be a delayed one or come from a restarted exporter
+// with a slow clock. Either way the old layout goes and its own is not kept.
+func TestAmbiguousMessageIsNotTrusted(t *testing.T) {
+	for name, exported := range map[string]uint32{"older": 995, "same second": 1000} {
+		t.Run("delayed, "+name, func(t *testing.T) {
+			f := newFeed(t)
+			f.send(1000, message(1, 90_000, 1000, otherTemplate(256)))
+			f.send(1000, message(1, 85_000, exported, octetTemplate(256)))
+			f.missing(f.send(1000, message(1, 90_001, 1001, value(256, 7))))
+			// Repeats change nothing, also after a sweep.
+			f.templates.expire(f.now)
+			f.send(1000, message(1, 85_001, exported, octetTemplate(256)))
+			f.missing(f.send(1000, message(1, 90_002, 1002, value(256, 7))))
+			f.send(1000, message(1, 90_003, 1003, otherTemplate(256)))
+			f.decoded(f.send(1000, message(1, 90_003, 1003, value(256, 7))), 0)
+		})
+		t.Run("restarted, "+name, func(t *testing.T) {
+			f := newFeed(t)
+			f.send(1000, message(1, 90_000, 1000, otherTemplate(256)))
+			// Its own definition still describes data in the same datagram.
+			f.decoded(f.send(1000, message(1, 0, exported, octetTemplate(256), value(256, 7))), 7)
+			f.missing(f.send(1000, message(1, 1, exported, value(256, 7))))
+			f.send(1000, message(1, 2, 1001, octetTemplate(256)))
+			f.decoded(f.send(1000, message(1, 2, 1001, value(256, 7))), 7)
+			// Nor does the old process get its layout back afterwards.
+			f.send(1000, message(1, 90_001, 1000, otherTemplate(256)))
+			f.decoded(f.send(1000, message(1, 3, 1002, value(256, 7))), 7)
+		})
+	}
+	// A malformed message is no evidence at all.
+	f := newFeed(t)
+	f.send(1000, message(1, 90_000, 1000, octetTemplate(256)))
+	if s := f.send(1000, message(1, 85_000, 995, set(2, words(258, 9, 1, 4)))); s.Invalid != 1 {
+		t.Fatal(s)
+	}
+	f.decoded(f.send(1000, message(1, 90_001, 1001, value(256, 7))), 7)
 }
 
 // Widely separated counters in one stream look the same as restarts. That has
