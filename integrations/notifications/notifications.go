@@ -1,5 +1,5 @@
-// Package notifications exercises a single alert rule against a local TLS mock.
-// It has no production transport, scheduler, persistent queue or credential input.
+// Package notifications delivers redacted activations for one rule to an
+// explicitly approved HTTPS endpoint. There is no automatic startup or queue.
 package notifications
 
 import (
@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/StealthCat/FlowWatch/services/alerts"
@@ -18,16 +20,16 @@ import (
 type Policy struct {
 	Enabled, Admin, Notify bool
 	EnabledAt              time.Time
-	Destination            string
-	Allowlist              []string
+	Destination            string                `json:"-"`
+	Allowlist              map[string]netip.Addr `json:"-"`
 	Category               alerts.Kind
 	Cooldown               time.Duration
 }
 
 // Authorization and the source retention deadline must be refreshed on each call.
 type Access struct {
-	Permitted bool
-	Expires   time.Time
+	Admin, Notify, Permitted bool
+	Expires                  time.Time
 }
 
 type State string
@@ -51,8 +53,7 @@ type Status struct {
 // One serialized owner per rule. Keep only the high-water mark, opaque ID
 // and scheduling metadata. The caller supplies fresh evidence on every try.
 type Dispatcher struct {
-	mock                                   *Mock
-	version                                func() uint64
+	hook                                   *webhook
 	category                               alerts.Kind
 	enabledAt, cooldownUntil, deadline, at time.Time
 	cooldown                               time.Duration
@@ -65,17 +66,22 @@ func valid(k alerts.Kind) bool {
 	return k == alerts.Stall || k == alerts.Decode || k == alerts.Volume
 }
 
-// New accepts a synthetic credential generation, never arbitrary credential bytes.
-// A zero generation indicates that the mock secret has been withdrawn.
-func New(p Policy, mock *Mock, version func() uint64) (*Dispatcher, error) {
+// New performs no I/O. Supply trusted server-side policy and a secret reader.
+func New(p Policy, read Credential) (*Dispatcher, error) {
+	dialer := &net.Dialer{Timeout: 3 * time.Second}
+	return newDispatcher(p, read, dialer.DialContext)
+}
+
+func newDispatcher(p Policy, read Credential, dial dialFunc) (*Dispatcher, error) {
 	if !p.Enabled {
 		return &Dispatcher{}, nil
 	}
+	host, ip, ok := approved(p)
 	if !p.Admin || !p.Notify || p.EnabledAt.IsZero() || !valid(p.Category) ||
-		p.Cooldown <= 0 || version == nil || !mock.allowed(p) {
+		p.Cooldown <= 0 || read == nil || !ok {
 		return nil, errors.New("notification policy denied")
 	}
-	return &Dispatcher{mock: mock, version: version, category: p.Category,
+	return &Dispatcher{hook: newWebhook(host, ip, p.Destination, read, dial), category: p.Category,
 		enabledAt: p.EnabledAt, cooldown: p.Cooldown, status: Status{State: Ready}}, nil
 }
 
@@ -83,7 +89,7 @@ func New(p Policy, mock *Mock, version func() uint64) (*Dispatcher, error) {
 func (d *Dispatcher) Disable() { *d = Dispatcher{} }
 
 func (d *Dispatcher) Status() Status {
-	if d.mock == nil {
+	if d.hook == nil {
 		return Status{State: Off}
 	}
 	return d.status
@@ -118,10 +124,10 @@ func Preview(t alerts.Transition) ([]byte, error) { return encode(t, "preview") 
 // the latest evaluator snapshot, even while waiting for a retry. Older serials
 // and completed events return the latest status without scheduling more work.
 func (d *Dispatcher) Try(ctx context.Context, now time.Time, t alerts.Transition, current alerts.Evaluator, access Access) Status {
-	if d.mock == nil {
+	if d.hook == nil {
 		return d.Status()
 	}
-	if !access.Permitted || d.mock.transport == nil {
+	if !access.Admin || !access.Notify || !access.Permitted {
 		d.Disable()
 		return d.Status()
 	}
@@ -163,15 +169,17 @@ func (d *Dispatcher) Try(ctx context.Context, now time.Time, t alerts.Transition
 	if now.Before(d.status.Next) {
 		return d.Status()
 	}
-	generation := d.version()
-	if generation == 0 {
+	ctx, cancel := context.WithTimeout(ctx, min(3*time.Second, d.deadline.Sub(now)))
+	defer cancel()
+	token, err := d.hook.credential(ctx)
+	if err != nil || ctx.Err() != nil || len(token) > 4096 || !bearer.MatchString(token) {
 		return d.finish(Suppressed)
 	}
 	if fresh {
 		d.cooldownUntil = now.Add(d.cooldown)
 	}
 	d.status.Attempts++
-	code := d.mock.post(ctx, body, generation, d.deadline.Sub(now))
+	code := d.hook.post(ctx, body, token)
 	if code >= 200 && code < 300 {
 		return d.finish(Delivered)
 	}

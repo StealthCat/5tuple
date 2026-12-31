@@ -7,7 +7,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"sync"
 	"testing"
@@ -18,11 +22,11 @@ import (
 
 var start = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 var at = start.Add(time.Minute)
-var access = Access{Permitted: true, Expires: at.Add(2 * time.Hour)}
+var access = Access{Admin: true, Notify: true, Permitted: true, Expires: at.Add(2 * time.Hour)}
 
 type request struct{ path, auth, body string }
 type fixture struct {
-	mock       *Mock
+	mock       *httptest.Server
 	policy     Policy
 	dispatcher *Dispatcher
 	rule       *alerts.Evaluator
@@ -33,11 +37,23 @@ type fixture struct {
 	requests   []request
 }
 
+const endpoint = "https://example.com/notify"
+
+var pin = netip.MustParseAddr("192.0.2.10")
+
+func (f *fixture) secret(context.Context) (string, error) {
+	f.reads++
+	if f.version == 0 {
+		return "", fmt.Errorf("synthetic unavailable")
+	}
+	return fmt.Sprintf("synthetic-%d", f.version), nil
+}
+
 func setup(t *testing.T, codes ...int) *fixture {
 	t.Helper()
 	f := &fixture{version: 1}
-	f.mock = NewMock(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" {
+	f.mock = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || r.TLS.ServerName != "example.com" || r.Host != "example.com" || r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" {
 			t.Error("unexpected transport")
 		}
 		body, err := io.ReadAll(r.Body)
@@ -60,14 +76,24 @@ func setup(t *testing.T, codes ...int) *fixture {
 			_, _ = io.WriteString(w, "untrusted response content")
 		}
 	}))
+	f.mock.Config.ErrorLog = log.New(io.Discard, "", 0)
+	f.mock.StartTLS()
 	t.Cleanup(f.mock.Close)
 	f.policy = Policy{Enabled: true, Admin: true, Notify: true, EnabledAt: start,
-		Category: alerts.Stall, Destination: f.mock.URL(), Allowlist: []string{f.mock.URL()}, Cooldown: time.Minute}
+		Category: alerts.Stall, Destination: endpoint, Allowlist: map[string]netip.Addr{endpoint: pin}, Cooldown: time.Minute}
 	var err error
-	f.dispatcher, err = New(f.policy, f.mock, func() uint64 { f.reads++; return f.version })
+	f.dispatcher, err = newDispatcher(f.policy, f.secret, func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != "192.0.2.10:443" {
+			return nil, fmt.Errorf("unexpected dial target")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, f.mock.Listener.Addr().String())
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	roots := x509.NewCertPool()
+	roots.AddCert(f.mock.Certificate())
+	f.dispatcher.hook.transport.TLSClientConfig.RootCAs = roots
 	f.rule, err = alerts.New(alerts.Policy{Kind: alerts.Stall, Enabled: true, Threshold: 60}, start)
 	if err != nil {
 		t.Fatal(err)
@@ -95,7 +121,7 @@ func want(t *testing.T, got Status, state State, n int) {
 
 func TestPolicyAndDisabledDefault(t *testing.T) {
 	f := setup(t)
-	off, err := New(Policy{}, nil, nil)
+	off, err := New(Policy{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,17 +135,17 @@ func TestPolicyAndDisabledDefault(t *testing.T) {
 	} {
 		p := f.policy
 		change(&p)
-		if _, err := New(p, f.mock, func() uint64 { return 1 }); err == nil {
+		if _, err := New(p, f.secret); err == nil {
 			t.Fatal("accepted missing gate")
 		}
 	}
-	url := f.mock.URL()
-	for _, dest := range []string{strings.Replace(url, "https:", "http:", 1), url + "?private=fixture", url + "#fragment", url + "/other",
-		strings.Replace(url, "https://", "https://user@", 1), "https://external.invalid/notify"} {
+	url := endpoint
+	for _, dest := range []string{strings.Replace(url, "https:", "http:", 1), url + "?private=fixture", url + "#fragment", url + "/../other",
+		strings.Replace(url, "https://", "https://user@", 1), "https://example.com:8443/notify", url + "%2fother", url + "?"} {
 		p := f.policy
 		p.Destination = dest
-		p.Allowlist = []string{dest}
-		if _, err := New(p, f.mock, func() uint64 { return 1 }); err == nil || strings.Contains(err.Error(), dest) {
+		p.Allowlist = map[string]netip.Addr{dest: pin}
+		if _, err := New(p, f.secret); err == nil || strings.Contains(err.Error(), dest) {
 			t.Fatal("destination accepted or disclosed")
 		}
 	}
@@ -195,7 +221,7 @@ func TestTLSVerification(t *testing.T) {
 		{ServerName: "mismatch.invalid"},
 	} {
 		f := setup(t)
-		client := f.mock.transport.TLSClientConfig
+		client := f.dispatcher.hook.transport.TLSClientConfig
 		if client.InsecureSkipVerify || client.MinVersion < tls.VersionTLS12 {
 			t.Fatal("TLS verification disabled")
 		}
@@ -220,6 +246,16 @@ func TestStopPendingRetry(t *testing.T) {
 		{"resolved", func(f *fixture) { f.rule.Observe(alerts.Window{End: at.Add(time.Second), Seconds: 1}) }, Suppressed},
 		{"withdrawn credential", func(f *fixture) { f.version = 0 }, Suppressed},
 		{"disable", func(f *fixture) { f.dispatcher.Disable() }, Off},
+		{"role revoked", func(f *fixture) {
+			a := access
+			a.Admin = false
+			f.dispatcher.Try(context.Background(), at, f.event, *f.rule, a)
+		}, Off},
+		{"capability revoked", func(f *fixture) {
+			a := access
+			a.Notify = false
+			f.dispatcher.Try(context.Background(), at, f.event, *f.rule, a)
+		}, Off},
 		{"revoked", func(f *fixture) { f.dispatcher.Try(context.Background(), at, f.event, *f.rule, Access{}) }, Off},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -265,9 +301,9 @@ func TestTimeAndScope(t *testing.T) {
 	f := setup(t)
 	want(t, f.try(3600), Expired, 0)
 	g := setup(t)
-	want(t, g.dispatcher.Try(context.Background(), at, g.event, *g.rule, Access{Permitted: true}), Expired, 0)
+	want(t, g.dispatcher.Try(context.Background(), at, g.event, *g.rule, Access{Admin: true, Notify: true, Permitted: true}), Expired, 0)
 	h := setup(t, 503)
-	want(t, h.dispatcher.Try(context.Background(), at, h.event, *h.rule, Access{Permitted: true, Expires: at.Add(time.Second)}), Expired, 1)
+	want(t, h.dispatcher.Try(context.Background(), at, h.event, *h.rule, Access{Admin: true, Notify: true, Permitted: true, Expires: at.Add(time.Second)}), Expired, 1)
 	want(t, h.try(2), Expired, 1)
 	if len(h.calls()) != 1 {
 		t.Fatal("retried past source retention")
@@ -296,14 +332,7 @@ func TestCooldownAndReplay(t *testing.T) {
 		t.Fatal("activation replayed or event ID reused")
 	}
 }
-func TestClosedMockAndCancellation(t *testing.T) {
-	f := setup(t, 503)
-	want(t, f.try(0), Waiting, 1)
-	f.mock.Close()
-	want(t, f.try(1), Off, 0)
-	if f.reads != 1 {
-		t.Fatal("read after mock shutdown")
-	}
+func TestCancellation(t *testing.T) {
 	g := setup(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -326,4 +355,85 @@ func ExamplePreview() {
 	fmt.Println(string(b))
 	// Output:
 	// {"event_id":"preview","time":"2026-12-01T12:01:00Z","severity":"warning","category":"stall"}
+}
+func TestPinnedDestinationAgainstRebinding(t *testing.T) {
+	f := setup(t, 503, 204)
+	// setup rejects any dial other than the approved numeric address and
+	// verifies the original TLS server name and Host on the local receiver.
+	transport := f.dispatcher.hook.transport
+	if transport.Proxy != nil {
+		t.Fatal("proxy bypasses pin")
+	}
+	if conn, err := transport.DialContext(context.Background(), "tcp", "other.invalid:443"); err == nil {
+		conn.Close()
+		t.Fatal("alternate host dialed")
+	}
+	want(t, f.try(0), Waiting, 1)
+	// Simulate a name now pointing at loopback. The in-flight policy cannot
+	// be rebound by mutating its input map. A new approval must reject it.
+	f.policy.Allowlist[endpoint] = netip.MustParseAddr("127.0.0.1")
+	if _, err := New(f.policy, f.secret); err == nil {
+		t.Fatal("accepted unsafe replacement")
+	}
+	want(t, f.try(1), Delivered, 2)
+	if len(f.calls()) != 2 {
+		t.Fatal("pinned retry did not reach mock")
+	}
+}
+
+func TestEndpointAndSecretBoundaries(t *testing.T) {
+	f := setup(t)
+	d, err := New(f.policy, f.secret)
+	if err != nil || d.Status().State != Ready || f.reads != 0 {
+		t.Fatal("construction should only validate")
+	}
+	d.Disable()
+	if _, err := New(f.policy, nil); err == nil {
+		t.Fatal("accepted missing provider")
+	}
+	for _, addr := range []string{"0.0.0.0", "::", "::1", "127.0.0.1", "10.0.0.1", "169.254.1.1", "100.64.0.1", "224.0.0.1", "fe80::1", "fd00::1", "::ffff:127.0.0.1", "64:ff9b::7f00:1"} {
+		p := f.policy
+		p.Allowlist = map[string]netip.Addr{endpoint: netip.MustParseAddr(addr)}
+		if _, err := New(p, f.secret); err == nil {
+			t.Fatal("unsafe address accepted")
+		}
+	}
+	for _, other := range []string{endpoint + "/other", "https://example.com.invalid/notify", "https://example.com/notify?x"} {
+		p := f.policy
+		p.Destination = other
+		if _, err := New(p, f.secret); err == nil {
+			t.Fatal("allowlist must match exactly")
+		}
+	}
+	b, _ := json.Marshal(f.policy)
+	if strings.Contains(string(b), endpoint) || strings.Contains(string(b), pin.String()) || strings.Contains(fmt.Sprintf("%#v", f.policy), endpoint) {
+		t.Fatal("policy leaked")
+	}
+	for _, bad := range []string{"", "invalid\r\nX-Test: injected", strings.Repeat("a", 4097)} {
+		g := setup(t)
+		g.dispatcher.hook.credential = func(context.Context) (string, error) { return bad, nil }
+		want(t, g.try(0), Suppressed, 0)
+		if len(g.calls()) != 0 {
+			t.Fatal("invalid credential transmitted")
+		}
+	}
+	if len(f.calls()) != 0 || f.reads != 0 {
+		t.Fatal("validation side effect")
+	}
+}
+
+func TestRevocationBeforeRetryReadsNoSecret(t *testing.T) {
+	for _, revoke := range []func(*Access){
+		func(a *Access) { a.Admin = false }, func(a *Access) { a.Notify = false }, func(a *Access) { a.Permitted = false },
+	} {
+		f := setup(t, 503)
+		want(t, f.try(0), Waiting, 1)
+		a := access
+		revoke(&a)
+		want(t, f.dispatcher.Try(context.Background(), at.Add(time.Second), f.event, *f.rule, a), Off, 0)
+		want(t, f.try(2), Off, 0)
+		if f.reads != 1 || len(f.calls()) != 1 {
+			t.Fatal("credential accessed after revocation")
+		}
+	}
 }
