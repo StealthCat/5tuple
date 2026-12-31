@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+*.pcap
+*.pcapng
+*.ndjson
+*.jsonl
+*.log
+*.exe
+/bin/
