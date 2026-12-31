@@ -14,7 +14,7 @@ go run ./auth/cmd/flowwatch-accounts bootstrap -file /path/to/accounts.json -nam
 
 It asks for a password of 15 to 128 characters. It refuses to run if accounts exist.
 
-To get back in after losing access, use `recover` with the same flags. It sets a new password, enables the account, makes it an admin and ends its sessions. It creates the account if the name is new. A running service picks the change up at once. Anyone who can write the accounts file can do this, so protect the host account.
+To get back in after losing access, use `recover` with the same flags. It sets a new password, enables the account, makes it an admin and ends its sessions. It creates the account if the name is new. A running service picks the change up at once, including any wait on that name from failed attempts. Anyone who can write the accounts file can do this, so protect the host account.
 
 ## Use it in a service
 
@@ -32,6 +32,7 @@ handler := service.Protect(mux)
 
 - `Protect` wraps the whole API. `Require` wraps every private route.
 - Call `service.Allowed` again before returning slow or queued work, because the session may have ended meanwhile.
+- Set `Proxy` to the reverse proxy's address if there is one. See [proxy and TLS](#proxy-and-tls).
 - `Origin` must be the exact `https` address people open.
 
 ## Roles
@@ -53,6 +54,7 @@ Bodies are JSON, at most 4 KB. Errors are `{"error":"code"}` and never repeat in
 | `POST /api/session` | anyone | `name`, `password` |
 | `GET /api/session` | signed in | |
 | `DELETE /api/session` | anyone | |
+| `POST /api/session/activity` | signed in | |
 | `POST /api/session/password` | signed in | `current`, `new` |
 | `GET /api/accounts` | admin | |
 | `POST /api/accounts` | admin | `name`, `password`, `role` |
@@ -63,9 +65,14 @@ A missing or ended session gets 401, a missing permission 403 and an unreadable 
 
 ## Behavior to know about
 
-- **Sessions** end after 30 idle minutes or 12 hours. Automatic page refreshes count as activity. They also end on sign-out, and when the account's role, password or disabled state changes.
+- **Sessions** end after 30 minutes without an interaction, and after 12 hours in any case. They also end on sign-out, and when the account's role, password or disabled state changes.
+- **Interactions** are reported by the page with `POST /api/session/activity`. Send it when a person clicks, types or navigates, at most once a minute, and never from a timer. No other request extends a session, so polling cannot keep an unattended page signed in. `GET /api/session` returns `idle_ends_utc` and `ends_utc` for a warning.
 - **Restart** signs everyone out, because sessions are kept in memory only. Run one service process.
-- **Throttling** starts after five failed attempts on a name: a one-minute wait that doubles up to 15 minutes. All names together get 30 attempts a minute. Someone who can reach the sign-in page can therefore delay sign-in for others, but not end existing sessions. `recover` does not clear a wait; a restart does.
+- **Throttling** has three limits. Each answers 429 with `Retry-After`.
+  - Per name: after five failed attempts, a one-minute wait that doubles up to 15 minutes. It applies to everyone, so guessing at a name delays its owner too. Existing sessions are not affected.
+  - Per client: 5 attempts a minute after a burst of 10. One client cannot use up the shared limit.
+  - Shared: 30 attempts a minute.
+- **Recovery while throttled:** `recover` clears the wait on that name. The per-client and shared limits still apply. They free up within a minute or two once the guessing stops.
 - **Storage** is one JSON file holding names, roles and argon2id password hashes. It must be readable by its owner only, or the service denies all access. Windows permissions are not checked. A `.lock` file sits next to it. Exclude both from backups.
 - **Audit events** go to `Config.Log` with opaque account IDs. They hold no names, addresses or input. The operator must delete them within 7 days.
 
@@ -73,7 +80,8 @@ A missing or ended session gets 401, a missing permission 403 and an unreadable 
 
 - Browsers must reach the service over HTTPS. The cookie is `Secure` and is not sent over plain HTTP.
 - The service itself speaks whatever the entry point gives it. If a proxy ends TLS, keep the link between them on loopback or a private network.
-- Forwarding headers are ignored. Client addresses are neither used nor logged.
+- Client addresses are held in memory for throttling only, for about two minutes. They are never logged. IPv6 clients count per /64 network.
+- Forwarding headers are ignored unless `Proxy` is set. Then the last `X-Forwarded-For` entry is used, on connections from that address only. The proxy must append the client address to that header. Without `Proxy`, everyone behind a proxy shares one client limit.
 - Cross-origin changes are refused using the browser's `Sec-Fetch-Site` and `Origin` headers, with a `SameSite=Strict` cookie as a second layer. The proxy must pass those headers through.
 
 ## Checks

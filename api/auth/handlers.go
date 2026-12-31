@@ -23,6 +23,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/session", s.signIn)
 	mux.HandleFunc("GET /api/session", s.showSession)
 	mux.HandleFunc("DELETE /api/session", s.signOut)
+	mux.HandleFunc("POST /api/session/activity", s.recordActivity)
 	mux.HandleFunc("POST /api/session/password", s.changePassword)
 
 	admin := func(pattern string, h http.HandlerFunc) {
@@ -38,11 +39,17 @@ type sessionView struct {
 	Name        string       `json:"name"`
 	Role        Role         `json:"role"`
 	Permissions []Permission `json:"permissions"`
+	IdleEndsUTC time.Time    `json:"idle_ends_utc"`
 	EndsUTC     time.Time    `json:"ends_utc"`
 }
 
 func (s *Service) view(ctx context.Context, x account) sessionView {
-	v := sessionView{Name: x.Name, Role: x.Role, EndsUTC: s.sessions.Deadline(ctx).UTC()}
+	v := sessionView{
+		Name:        x.Name,
+		Role:        x.Role,
+		IdleEndsUTC: s.store.idleEnd(s.sessions.Token(ctx)).UTC(),
+		EndsUTC:     s.sessions.Deadline(ctx).UTC(),
+	}
 	for p := range rules {
 		if s.permitted(x.Role, p) == nil {
 			v.Permissions = append(v.Permissions, p)
@@ -60,9 +67,6 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	// An impossible name still goes through the same steps as an unknown one,
 	// but shares one throttle entry.
 	name, _ := cleanName(in.Name)
-	if !s.mayTry(w, name) {
-		return
-	}
 	list, err := s.accounts.load()
 	if err != nil {
 		s.log.Error("accounts unavailable", "reason", err.Error())
@@ -72,6 +76,9 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	var x account
 	if i := slices.IndexFunc(list, func(x account) bool { return x.Name == name }); i >= 0 {
 		x = list[i]
+	}
+	if !s.mayTry(w, r, name, x.Stamp) {
+		return
 	}
 	ok := s.verify(r.Context(), in.Password, x.Verifier)
 	if !ok || x.Disabled {
@@ -99,8 +106,8 @@ func (s *Service) start(w http.ResponseWriter, r *http.Request, x account) bool 
 	return true
 }
 
-func (s *Service) mayTry(w http.ResponseWriter, name string) bool {
-	wait := s.throttle.begin(name)
+func (s *Service) mayTry(w http.ResponseWriter, r *http.Request, name, stamp string) bool {
+	wait := s.throttle.begin(name, stamp, s.client(r))
 	if wait <= 0 {
 		return true
 	}
@@ -145,6 +152,19 @@ func (s *Service) showSession(w http.ResponseWriter, r *http.Request) {
 	reply(w, http.StatusOK, s.view(r.Context(), x))
 }
 
+// recordActivity is the only request that moves the idle deadline.
+func (s *Service) recordActivity(w http.ResponseWriter, r *http.Request) {
+	x, err := s.current(r.Context())
+	if err == nil && !s.store.touch(s.sessions.Token(r.Context())) {
+		err = ErrSignedOut
+	}
+	if err != nil {
+		deny(w, err)
+		return
+	}
+	reply(w, http.StatusOK, s.view(r.Context(), x))
+}
+
 func (s *Service) signOut(w http.ResponseWriter, r *http.Request) {
 	id := s.sessions.GetString(r.Context(), "id")
 	if err := s.sessions.Destroy(r.Context()); err != nil {
@@ -164,7 +184,7 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct{ Current, New string }
-	if !read(w, r, &in) || !s.mayTry(w, x.Name) {
+	if !read(w, r, &in) || !s.mayTry(w, r, x.Name, x.Stamp) {
 		return
 	}
 	if !s.verify(r.Context(), in.Current, x.Verifier) {

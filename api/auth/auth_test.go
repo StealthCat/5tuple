@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -98,6 +101,7 @@ func (l *lab) id(name string) string {
 type browser struct {
 	lab    *lab
 	cookie string
+	addr   string
 	last   *http.Response
 }
 
@@ -108,6 +112,9 @@ func (b *browser) request(method, path, body string) *http.Request {
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", origin)
 	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	if b.addr != "" {
+		r.RemoteAddr = b.addr
+	}
 	if b.cookie != "" {
 		r.Header.Set("Cookie", "__Host-flowwatch="+b.cookie)
 	}
@@ -235,29 +242,49 @@ func TestCookie(t *testing.T) {
 	}
 }
 
-func TestExpiry(t *testing.T) {
+func TestIdleExpiry(t *testing.T) {
 	t.Parallel()
+	const poll = "/private/read_summary"
 	synctest.Test(t, func(t *testing.T) {
 		l := newLab(t)
-		admin, _ := l.withAccounts()
-		time.Sleep(idleTimeout - time.Second)
-		admin.want(200, "GET", "/private/read_summary", "")
-		time.Sleep(idleTimeout - time.Second)
-		admin.want(200, "GET", "/private/read_summary", "")
-		time.Sleep(idleTimeout + time.Second)
-		admin.want(401, "GET", "/private/read_summary", "")
+		_, viewer := l.withAccounts()
+		start := time.Now()
+		// An unattended page polls data and its own session every minute.
+		for range 29 {
+			time.Sleep(time.Minute)
+			viewer.want(200, "GET", poll, "")
+			viewer.want(200, "GET", "/api/session", "")
+		}
+		var v sessionView
+		json.Unmarshal([]byte(viewer.want(200, "GET", "/api/session", "")), &v)
+		if !v.IdleEndsUTC.Equal(start.Add(idleTimeout)) || !v.EndsUTC.Equal(start.Add(lifetime)) {
+			t.Fatalf("%+v", v)
+		}
+		time.Sleep(time.Minute)
+		viewer.want(401, "GET", poll, "")
+		viewer.want(401, "GET", "/api/session", "")
+		viewer.want(401, "POST", "/api/session/activity", "") // too late
+		viewer.want(401, "GET", poll, "")
 	})
 	synctest.Test(t, func(t *testing.T) {
 		l := newLab(t)
-		admin, _ := l.withAccounts()
+		_, viewer := l.withAccounts()
 		start := time.Now()
+		time.Sleep(idleTimeout - time.Second)
+		viewer.want(200, "POST", "/api/session/activity", "")
+		time.Sleep(idleTimeout - time.Second)
+		viewer.want(200, "GET", poll, "")
+		// Interactions never move the 12-hour limit.
 		for time.Since(start) < lifetime-10*time.Minute {
-			admin.want(200, "GET", "/private/read_summary", "")
+			viewer.want(200, "POST", "/api/session/activity", "")
 			time.Sleep(10 * time.Minute)
 		}
-		time.Sleep(11 * time.Minute)
-		admin.want(401, "GET", "/private/read_summary", "") // active, but 12 hours old
+		viewer.want(200, "GET", poll, "")
+		time.Sleep(10 * time.Minute)
+		viewer.want(401, "GET", poll, "")
 	})
+	l := newLab(t)
+	l.browser().want(401, "POST", "/api/session/activity", "")
 }
 
 func TestRevocation(t *testing.T) {
@@ -306,33 +333,87 @@ func TestRevocation(t *testing.T) {
 }
 
 // A request that is still running when its session ends must not bring the
-// session back, and must notice when it checks again.
-func TestEndedSessionStaysEnded(t *testing.T) {
+// session back, and must notice when it checks again. One that is running
+// while the person is active elsewhere keeps its access.
+func TestSlowRequest(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		during func(b *browser)
+		want   error
+	}{
+		"sign out": {func(b *browser) { b.want(204, "DELETE", "/api/session", "") }, ErrSignedOut},
+		"idle":     {func(*browser) { time.Sleep(idleTimeout) }, ErrSignedOut},
+		"interaction": {func(b *browser) {
+			time.Sleep(20 * time.Minute)
+			b.want(200, "POST", "/api/session/activity", "")
+			time.Sleep(20 * time.Minute)
+		}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				l := newLab(t)
+				_, viewer := l.withAccounts()
+				finish := make(chan struct{})
+				var recheck error
+				slow := l.service.Protect(l.service.Require(ReadSummary, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					<-finish
+					recheck = l.service.Allowed(r.Context(), ReadSummary)
+					w.Write([]byte("late"))
+				})))
+				poll := &browser{lab: l, cookie: viewer.cookie}
+				go slow.ServeHTTP(httptest.NewRecorder(), poll.request("GET", "/slow", ""))
+				synctest.Wait()
+				tc.during(viewer)
+				close(finish)
+				synctest.Wait()
+				if recheck != tc.want {
+					t.Fatal(recheck)
+				}
+				status := 200
+				if tc.want != nil {
+					status = 401
+				}
+				poll.want(status, "GET", "/api/session", "")
+			})
+		})
+	}
+}
+
+// Polls and interactions running at the same moment as a sign-out.
+func TestSignOutRace(t *testing.T) {
 	t.Parallel()
 	l := newLab(t)
-	_, viewer := l.withAccounts()
-	running, finish := make(chan struct{}), make(chan struct{})
-	var recheck error
-	slow := l.service.Protect(l.service.Require(ReadSummary, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		close(running)
-		<-finish
-		recheck = l.service.Allowed(r.Context(), ReadSummary)
-		w.Write([]byte("late"))
-	})))
-	old := &browser{lab: l, cookie: viewer.cookie}
-	done := make(chan struct{})
-	go func() {
-		slow.ServeHTTP(httptest.NewRecorder(), old.request("GET", "/slow", ""))
-		close(done)
-	}()
-	<-running
-	viewer.want(204, "DELETE", "/api/session", "")
-	close(finish)
-	<-done
-	if recheck != ErrSignedOut {
-		t.Fatal(recheck)
+	l.withAccounts()
+	for range 8 {
+		token := "token-under-test"
+		l.service.store.Commit(token, nil, time.Now().Add(lifetime))
+		var wg sync.WaitGroup
+		for range 8 {
+			wg.Go(func() { l.service.store.touch(token); l.service.store.alive(token) })
+		}
+		wg.Go(func() { l.service.store.Delete(token) })
+		wg.Wait()
+		if l.service.store.alive(token) || l.service.store.touch(token) {
+			t.Fatal("session came back")
+		}
 	}
-	old.want(401, "GET", "/api/session", "")
+	b := l.browser()
+	b.want(200, "POST", "/api/session", `{"name":"vera","password":"`+viewerPass+`"}`)
+	cookie := b.cookie
+	var wg sync.WaitGroup
+	for i := range 40 {
+		wg.Go(func() {
+			r := (&browser{lab: l, cookie: cookie}).request("GET", "/api/session", "")
+			if i%2 == 0 {
+				r = (&browser{lab: l, cookie: cookie}).request("POST", "/api/session/activity", "")
+			} else if i == 21 {
+				r = (&browser{lab: l, cookie: cookie}).request("DELETE", "/api/session", "")
+			}
+			l.handler.ServeHTTP(httptest.NewRecorder(), r)
+		})
+	}
+	wg.Wait()
+	(&browser{lab: l, cookie: cookie}).want(401, "GET", "/api/session", "")
 }
 
 func TestOwnPassword(t *testing.T) {
@@ -434,6 +515,7 @@ func TestThrottle(t *testing.T) {
 		l.withAccounts()
 		b := l.browser()
 		for _, name := range []string{"root", "nobody"} { // same for unknown names
+			b.addr = map[string]string{"root": "198.51.100.1:1", "nobody": "198.51.100.2:1"}[name]
 			wrong := `{"name":"` + name + `","password":"wrong"}`
 			for range freeAttempts {
 				b.want(401, "POST", "/api/session", wrong)
@@ -443,6 +525,7 @@ func TestThrottle(t *testing.T) {
 				t.Fatal(got)
 			}
 		}
+		b.addr = "198.51.100.3:1"
 		right := `{"name":"root","password":"` + adminPass + `"}`
 		b.want(429, "POST", "/api/session", right)
 		// Another name is not affected.
@@ -457,18 +540,99 @@ func TestThrottle(t *testing.T) {
 	})
 }
 
-func TestThrottleAcrossNames(t *testing.T) {
+func TestThrottlePerClient(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		l := newLab(t)
+		l.service.proxy = netip.MustParseAddr("192.0.2.10")
+		l.withAccounts()
+		from := func(client, name, pass string) int {
+			b := l.browser()
+			r := b.request("POST", "/api/session", `{"name":"`+name+`","password":"`+pass+`"}`)
+			r.RemoteAddr = "192.0.2.10:4000"
+			// The client's own claim comes first, the proxy appends the truth.
+			r.Header.Set("X-Forwarded-For", "203.0.113."+name+", "+client)
+			status, _ := b.send(r)
+			return status
+		}
+		refused := 0
+		for i := range 120 { // two minutes of guessing, a new name each time
+			if from("198.51.100.1", strconv.Itoa(i), "wrong") == 429 {
+				refused++
+			}
+			if i%30 == 29 {
+				if got := from("198.51.100.2", "vera", viewerPass); got != 200 {
+					t.Fatalf("second client: %d after %d guesses", got, i+1)
+				}
+			}
+			time.Sleep(time.Second)
+		}
+		if tried := 120 - refused; tried > clientBurst+2*clientPerMinute {
+			t.Fatalf("first client had %d attempts", tried)
+		}
+	})
+}
+
+func TestRecoverClearsWait(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		l := newLab(t)
+		l.withAccounts()
+		b := l.browser()
+		for range freeAttempts {
+			b.want(401, "POST", "/api/session", `{"name":"root","password":"wrong"}`)
+		}
+		b.want(429, "POST", "/api/session", `{"name":"root","password":"`+adminPass+`"}`)
+		if _, err := l.accounts.Recover("root", newPass); err != nil {
+			t.Fatal(err)
+		}
+		b.want(200, "POST", "/api/session", `{"name":"root","password":"`+newPass+`"}`)
+	})
+}
+
+func TestClientIdentity(t *testing.T) {
+	t.Parallel()
+	proxy := netip.MustParseAddr("192.0.2.10")
+	for _, tc := range []struct {
+		proxy           netip.Addr
+		remote, forward string
+		want            string
+	}{
+		{netip.Addr{}, "192.0.2.10:1", "198.51.100.1", "192.0.2.10/32"}, // no proxy set
+		{proxy, "192.0.2.99:1", "198.51.100.1", "192.0.2.99/32"},        // not the proxy
+		{proxy, "192.0.2.10:1", "198.51.100.1", "198.51.100.1/32"},
+		{proxy, "[::ffff:192.0.2.10]:1", "203.0.113.5, 198.51.100.1", "198.51.100.1/32"},
+		{proxy, "192.0.2.10:1", "198.51.100.1, junk", "192.0.2.10/32"},
+		{proxy, "192.0.2.10:1", "", "192.0.2.10/32"},
+		{netip.Addr{}, "[2001:db8::1]:1", "", "2001:db8::/64"},
+		{netip.Addr{}, "@", "", "invalid Prefix"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = tc.remote
+		if tc.forward != "" {
+			r.Header.Set("X-Forwarded-For", tc.forward)
+		}
+		if got := (&Service{proxy: tc.proxy}).client(r).String(); got != tc.want {
+			t.Errorf("%+v: %s", tc, got)
+		}
+	}
+}
+
+func TestThrottleBounds(t *testing.T) {
+	t.Parallel()
+	client := func(i int) netip.Prefix {
+		return netip.PrefixFrom(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}), 32)
+	}
 	synctest.Test(t, func(t *testing.T) {
 		th := newThrottle()
 		allowed := 0
 		for i := range 3 * 60 * 60 {
-			if th.begin(strings.Repeat("x", i%5000)) == 0 {
+			if th.begin(strconv.Itoa(i), "", client(i)) == 0 {
 				allowed++
 			}
 			time.Sleep(time.Second)
-			if len(th.names) > 61*attemptsPerMinute {
-				t.Fatalf("%d names held", len(th.names))
+			if len(th.names) > 61*attemptsPerMinute || len(th.clients) > 2*attemptsPerMinute {
+				t.Fatalf("%d names and %d clients held", len(th.names), len(th.clients))
 			}
 		}
 		if most := 3*60*attemptsPerMinute + attemptsPerMinute; allowed > most {
@@ -478,20 +642,17 @@ func TestThrottleAcrossNames(t *testing.T) {
 	// Parallel guesses count before they are checked.
 	th := newThrottle()
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	allowed := 0
-	for range 100 {
+	var allowed atomic.Int32
+	for i := range 100 {
 		wg.Go(func() {
-			if th.begin("root") == 0 {
-				mu.Lock()
-				allowed++
-				mu.Unlock()
+			if th.begin("root", "", client(i)) == 0 {
+				allowed.Add(1)
 			}
 		})
 	}
 	wg.Wait()
-	if allowed != freeAttempts {
-		t.Fatal(allowed)
+	if allowed.Load() != freeAttempts {
+		t.Fatal(allowed.Load())
 	}
 }
 

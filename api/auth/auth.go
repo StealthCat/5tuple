@@ -7,9 +7,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"slices"
-	"time"
 
 	"github.com/alexedwards/argon2id"
 	"github.com/alexedwards/scs/v2"
@@ -56,6 +56,9 @@ type Config struct {
 	Origin string
 	// Enabled lists the gated permissions whose features are switched on.
 	Enabled []Permission
+	// Proxy is the address of the one reverse proxy whose X-Forwarded-For
+	// header may be believed. Leave it unset without a proxy.
+	Proxy netip.Addr
 	// Log receives audit events. It is required.
 	Log *slog.Logger
 }
@@ -68,6 +71,7 @@ type Service struct {
 	store    *sessionStore
 	origin   *http.CrossOriginProtection
 	throttle *throttle
+	proxy    netip.Addr
 	hashing  chan struct{} // bounds memory used by password hashing
 	decoy    string        // checked when a name is unknown, so timing matches
 }
@@ -93,6 +97,7 @@ func New(c Config) (*Service, error) {
 		store:    &sessionStore{entries: make(map[string]sessionEntry)},
 		origin:   http.NewCrossOriginProtection(),
 		throttle: newThrottle(),
+		proxy:    c.Proxy.Unmap(),
 		hashing:  make(chan struct{}, 2),
 	}
 	if err := s.origin.AddTrustedOrigin(c.Origin); err != nil {
@@ -110,12 +115,12 @@ func New(c Config) (*Service, error) {
 }
 
 // newSessions does not use scs.New, which starts a background cleanup for a
-// default store that would never be used.
+// default store that would never be used. IdleTimeout stays unset because
+// sessionStore enforces it.
 func newSessions() *scs.SessionManager {
 	return &scs.SessionManager{
-		IdleTimeout: idleTimeout,
-		Lifetime:    lifetime,
-		Codec:       scs.GobCodec{},
+		Lifetime: lifetime,
+		Codec:    scs.GobCodec{},
 		Cookie: scs.SessionCookie{
 			Name:     "__Host-flowwatch",
 			Path:     "/",
@@ -190,7 +195,7 @@ func (s *Service) permitted(role Role, p Permission) error {
 // current returns the account behind the session as the file has it now.
 func (s *Service) current(ctx context.Context) (account, error) {
 	id := s.sessions.GetString(ctx, "id")
-	if id == "" || s.store.ended(s.sessions.Token(ctx)) || !time.Now().Before(s.sessions.Deadline(ctx)) {
+	if id == "" || !s.store.alive(s.sessions.Token(ctx)) {
 		return account{}, ErrSignedOut
 	}
 	list, err := s.accounts.load()
