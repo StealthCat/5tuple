@@ -1,0 +1,180 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # turns on pipefail
+
+env:
+  GOTOOLCHAIN: local
+  GOFLAGS: -mod=readonly
+
+# Actions are pinned to commits. The comment names the release.
+jobs:
+  collector:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the Go version from the Dockerfile
+        id: go
+        run: |
+          version=$(grep -oP '^FROM golang:\K[0-9.]+' Dockerfile)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: Verify modules
+        run: go mod download && go mod verify
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            printf 'Run gofmt on:\n%s\n' "$files"
+            exit 1
+          fi
+      - name: Vet
+        run: go vet ./...
+      - name: Test with the race detector
+        run: go test -race -count=1 ./...
+
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --pull --tag flowwatch-ci .
+      - name: Check that the image is non-root and refuses to start unconfigured
+        run: |
+          user=$(docker image inspect --format '{{.Config.User}}' flowwatch-ci)
+          echo "user: $user"
+          case "$user" in ''|0|0:*|root|root:*) echo 'Image runs as root'; exit 1 ;; esac
+          status=0
+          output=$(timeout 20 docker run --rm --name flowwatch-ci --network none flowwatch-ci 2>&1) || status=$?
+          echo "exit $status: $output"
+          [ "$status" -eq 1 ] && grep -q FLOWWATCH_BIND <<< "$output"
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm --force flowwatch-ci 2>/dev/null || true
+          docker image rm --force flowwatch-ci 2>/dev/null || true
+
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the entry point
+        id: entry
+        run: |
+          if [ -f contracts/summary-v1/go.mod ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Contract checks not run::contracts/summary-v1 is not on this branch."
+          fi
+          version=$(grep -oP '^FROM golang:\K[0-9.]+' Dockerfile)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: steps.entry.outputs.found
+        with:
+          go-version: ${{ steps.entry.outputs.version }}
+          cache: false
+      - name: Check the summary v1 contract
+        if: steps.entry.outputs.found
+        working-directory: contracts/summary-v1
+        run: |
+          go mod download
+          go mod verify
+          go vet ./...
+          go run .
+
+  dashboard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PLAYWRIGHT_VERSION: 1.63.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the entry point
+        id: entry
+        run: |
+          if [ -f dashboard/package.json ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Dashboard checks not run::dashboard is not on this branch."
+          fi
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.entry.outputs.found
+        with:
+          node-version: 22.24.0
+      - name: Unit tests
+        if: steps.entry.outputs.found
+        working-directory: dashboard
+        run: npm test
+      - name: Install the test browser outside the checkout
+        if: steps.entry.outputs.found
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Browser tests
+        if: steps.entry.outputs.found
+        working-directory: dashboard
+        run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" npm run test:browser
+
+  lab:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the entry point
+        id: entry
+        run: |
+          if [ -f lab/run.py ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Lab checks not run::lab is not on this branch."
+          fi
+      - name: Run the lab against the Compose service
+        if: steps.entry.outputs.found
+        run: python3 lab/run.py --report "$RUNNER_TEMP/lab-report.json"
+      - name: Clean up
+        if: always() && steps.entry.outputs.found
+        run: |
+          docker ps --all --quiet --filter name=flowwatch-lab- | xargs --no-run-if-empty docker rm --force
+
+  # One stable name to require in branch protection.
+  ci:
+    if: always()
+    needs: [collector, image, contract, dashboard, lab]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every job to succeed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Results: $RESULTS"
+          for result in $RESULTS; do [ "$result" = success ] || exit 1; done
