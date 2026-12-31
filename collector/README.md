@@ -11,7 +11,9 @@ IPFIX data cannot be read without the template that describes it. The collector 
 | Stream lifetime without a usable message | 30 minutes |
 
 - **Eviction** touches one entry. Only a message with a usable template can create a stream, so data without templates evicts nothing.
-- **Exporter restart** is inferred per stream when the IPFIX sequence number moves back, or ahead by more than 16,777,216. All templates of that stream are dropped. A datagram exported no later than the previous one, and at most 60 seconds earlier, counts as reordered instead. The same applies when a template-only message has the same sequence number and a slightly older timestamp. Reordered definitions apply within their own message only. They cannot roll back the active layout. For 60 seconds after a detected restart, the collector also ignores announcements exported up to 60 seconds before that restart, even when their sequence number is higher. This guard occupies the existing stream slot.
+- **Exporter restart** is assumed per stream when the IPFIX sequence number falls back by more than 4096 records, or by less if it lands below 4096 with an export time that is newer or more than 60 seconds older. All templates of that stream are dropped, because undecoded data is visible in `missing_template` and data decoded with an obsolete layout is not. Moving forward, wrapping and losing records are not restarts. For 60 seconds after a detected restart, the collector also ignores announcements exported up to 60 seconds before that restart, even when their sequence number is higher. This guard occupies the existing stream slot.
+- **Ambiguous messages** meet the restart rule but were exported no later than the newest message seen, and at most 60 seconds earlier. They may be delayed rather than restarted. The stream's templates are dropped, and definitions in such messages are not kept either. Data counts in `missing_template` until a newer message brings a definition. A restarted exporter whose clock is behind recovers once its export time has caught up.
+- **Reordered messages** are those sent before the newest one seen: a lower sequence number, or the same one with an older export time, with an export time no newer and at most 60 seconds older. Their definitions apply within their own message only. They cannot roll back the active layout.
 - **Refused templates** are withdrawals, oversized templates and templates where more than half the fields have zero length. The last kind makes the decoder expand one datagram into hundreds of megabytes. A refused template still retires the definition it replaces.
 - **Malformed messages** count as `invalid` and leave template state untouched.
 
@@ -19,7 +21,15 @@ Data without a current template counts under `missing_template` until the export
 
 ## Limits of restart detection
 
-An exporter that always sends the same sequence number or export time gives no evidence of a restart. Its old templates stay in use until replaced or expired. An exporter that interleaves several sequence counters in one domain and port would look like it restarts repeatedly, seen as persistent `missing_template` counts. Check both during the gateway pilot. Also check for recurring missing-template spikes over multiple refresh cycles. The 90-minute active lifetime and 30-minute idle expiry are pilot defaults pending that evidence.
+Old templates stay in use until replaced or expired when a restarted exporter:
+
+- always sends the same sequence number
+- is first heard at a sequence number above the last one seen, or at 4096 or more and at most 4096 below it
+- had sent at most 4096 records and restarts within the same export second
+
+An exporter that interleaves widely separated sequence counters in one domain and port looks like it restarts repeatedly. Its data then counts in `missing_template` until each new announcement. A datagram delayed by more than 4096 records has the same effect once.
+
+During the gateway pilot, check the sequence numbers and look for recurring missing-template spikes over multiple refresh cycles. The 90-minute active lifetime and 30-minute idle expiry are pilot defaults pending that evidence.
 
 ## Record boundaries
 

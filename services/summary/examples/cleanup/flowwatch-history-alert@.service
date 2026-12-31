@@ -1,0 +1,7 @@
+[Unit]
+Description=Report a failed FlowWatch history job
+
+[Service]
+Type=oneshot
+# Replace this with whatever reaches you, such as a mail command.
+ExecStart=/usr/bin/logger -p user.err -t flowwatch-history "%i failed. Stored data may outlive its retention."

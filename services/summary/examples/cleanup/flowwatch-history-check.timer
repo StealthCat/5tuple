@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the FlowWatch history cleanup every hour
+
+[Timer]
+OnCalendar=*:07
+AccuracySec=1min
+Persistent=yes
+
+[Install]
+WantedBy=timers.target

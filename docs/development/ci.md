@@ -5,6 +5,7 @@
 | Job | What must pass | Run it locally |
 |---|---|---|
 | `collector` | module verification, gofmt, vet, race tests | see below |
+| `modules` | required race suites in `api`, `contracts/api`, `mocks/api` and `services/summary` | see nested Go modules below |
 | `image` | Linux image builds, is not root, and refuses to start without settings | `docker build -t flowwatch-ci .` |
 | `contract` | summary v1 cases and real collector output | `go test ./...` and `go run .` in `contracts/summary-v1` |
 | `flow-contract` | flow v1 module verification, vet, valid and rejected fixtures, and the checker on `valid.jsonl` | see below |
@@ -25,6 +26,57 @@ go mod verify && go vet ./... && go test -count=1 ./... && go run . valid.jsonl
 ```
 
 The job also sends the checker a bad row and confirms that it reports only a fixed reason, never the input.
+
+## Nested Go modules
+
+Root Go commands stop at module boundaries. Each matrix entry has a separate job and runs from its own directory in a full checkout. Run the same suites from the root with the Go version in the Dockerfile and a C compiler installed.
+
+```bash
+set -e
+export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+for module in api contracts/api mocks/api services/summary; do
+  (
+    cd "$module"
+    test -s go.mod
+    test -s go.sum
+    go mod download
+    go mod verify
+    go vet ./...
+    go test -race -count=1 ./...
+  )
+done
+```
+
+- `api` tests role checks, simulated idle expiry, revocation, concurrent sign-out and the account command.
+- `contracts/api` loads `openapi.json`, `examples.json` and the referenced `contracts/flow-v1/schema.json`. The suite checks example coverage, requests and rejected responses.
+- `mocks/api` uses the local contract module. Tests cover scenario responses, access checks before parsing, paging, retention during paging and cursor restrictions.
+- `services/summary` runs the history library and command tests against disposable SQLite databases. Keep `contracts/summary-v1/cases.json` in the checkout. No live collector, system service or persistent history is needed.
+
+CI adds `-json` to check actual test outcomes. Every test listed under `required` must pass. Any skipped test or package fails the job. Keep the corresponding list current when renaming tests. The log shows required names and outcome counts. Reproduce failures locally with synthetic inputs to see the full diagnostics. Bash pipefail also propagates build errors and race detector failures.
+
+To exercise the failure path in a disposable checkout, create `contracts/api/ci_failure_test.go` containing the following code and rerun the contract suite. Expect a nonzero exit. Discard the copy without committing it.
+
+```go
+package contract
+
+import "testing"
+
+func TestCIFailure(t *testing.T) { t.Fatal("intentional synthetic failure") }
+```
+
+### Required history regressions
+
+The `Go checks (services/summary)` job runs the full suite. These seven named passes must appear in the test stream.
+
+| Required tests | Evidence |
+|---|---|
+| `TestContractCases` | Shared valid and rejected rows, including exact counters through storage |
+| `TestDuplicatesConflictsAndSources` | Reordered replay, conflicting rows and source isolation |
+| `TestExpiry`, `TestLongerRetentionRevivesNothing` | Expiry across restart and replay after a retention increase |
+| `TestFullDisk` | Behavior at a simulated storage limit |
+| `TestUnattendedCleanup`, `TestCleanupExample` | Cleanup with ingestion stopped and command recovery after a lock failure |
+
+To check the gate locally without editing tests, run `go test -count=1 -json ./...` in `services/summary`. Feed the stream to the Python check in `ci.yml` with `REQUIRED` set to the seven names above. Expect exit 0. Repeat with `-skip '^TestFullDisk$'` to omit that test. Go can still succeed, but the checker must exit 1 and report the missing pass. An explicit skip event also fails the check.
 
 ## The lab is mandatory
 

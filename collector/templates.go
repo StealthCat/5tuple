@@ -18,11 +18,10 @@ const (
 	templateLifetime = 90 * time.Minute
 	streamIdle       = 30 * time.Minute
 
-	// A sequence number that moves back, or ahead by more than this, does not
-	// continue the stream. A datagram exported up to maxLate seconds earlier
-	// than the previous one is treated as reordered instead.
-	maxSequenceGap = 1 << 24
-	maxLate        = 60
+	// UDP reordering moves a sequence number back by a few records and an
+	// export time by a few seconds. Beyond that, continuity is uncertain.
+	reorderRecords = 4096
+	reorderSeconds = 60
 )
 
 // A stream is one observation domain within one UDP source port's transport
@@ -68,7 +67,7 @@ func (s *templateStore) expire(now time.Time) {
 				delete(st.templates, id)
 			}
 		}
-		if (len(st.templates) == 0 && now.Sub(st.resetAt) > maxLate*time.Second) || now.Sub(st.seen) > streamIdle {
+		if (len(st.templates) == 0 && now.Sub(st.resetAt) > reorderSeconds*time.Second) || now.Sub(st.seen) > streamIdle {
 			delete(s.streams, key)
 		}
 	}
@@ -83,25 +82,45 @@ func (s *templateStore) begin(key streamKey, sequence, exported uint32, now time
 		return m
 	}
 	// A delayed pre-restart announcement can have a larger sequence number.
-	if !st.resetAt.IsZero() && now.Sub(st.resetAt) <= maxLate*time.Second && exported < st.resetTime && st.resetTime-exported <= maxLate {
+	if !st.resetAt.IsZero() && now.Sub(st.resetAt) <= reorderSeconds*time.Second && exported < st.resetTime && st.resetTime-exported <= reorderSeconds {
 		m.late = true
 		return m
 	}
-	if sequence == st.sequence && exported < st.exported && st.exported-exported <= maxLate {
-		// Template-only messages can have the same sequence number.
-		m.late = true
+	if st.restarted(sequence, exported) {
+		// The stored templates cannot be trusted. Unless the message is clearly
+		// newer, it may also be a delayed one, so neither can its own.
+		m.reset = true
+		m.late = exported <= st.exported && st.exported-exported <= reorderSeconds
+		return m
 	}
-	if sequence-st.sequence > maxSequenceGap {
-		if exported <= st.exported && st.exported-exported <= maxLate {
-			m.late = true
-		} else {
-			// The exporter restarted. Its template IDs may now mean something else.
-			m.reset = true
-			return m
-		}
-	}
+	m.late = st.late(sequence, exported)
 	m.stream = st
 	return m
+}
+
+// restarted reports whether a header leaves it uncertain that the exporter
+// process is still the one that sent the stored templates. Undecoded data is
+// visible in the counts, data decoded with an obsolete layout is not.
+func (st *stream) restarted(sequence, exported uint32) bool {
+	if sequence >= st.sequence || sequence-st.sequence < 1<<20 {
+		return false // moved forward, perhaps with loss or a counter wrap
+	}
+	if st.sequence-sequence > reorderRecords {
+		return true
+	}
+	// A short step back is reordering, unless a fresh counter came later.
+	return sequence < reorderRecords &&
+		(exported > st.exported || st.exported-exported > reorderSeconds)
+}
+
+// late reports whether a message was sent before the newest one seen.
+// Template-only messages can share a sequence number, so then time decides.
+func (st *stream) late(sequence, exported uint32) bool {
+	if exported > st.exported || st.exported-exported > reorderSeconds {
+		return false
+	}
+	return int32(sequence-st.sequence) < 0 ||
+		sequence == st.sequence && exported < st.exported
 }
 
 // messageTemplates is the decoder's template system for a single message.
@@ -160,6 +179,9 @@ func (m *messageTemplates) commit() {
 	// A reordered definition can describe data in that datagram but must
 	// never supersede the layout used by subsequent in-order data.
 	if m.late {
+		if m.reset {
+			s.invalidate(m.key, m.now)
+		}
 		return
 	}
 	for _, t := range m.touched {
@@ -189,7 +211,7 @@ func (m *messageTemplates) commit() {
 		}
 		st.templates[id] = &storedTemplate{m.added[id], m.now, s.tick()}
 	}
-	if len(st.templates) == 0 && (st.resetAt.IsZero() || m.now.Sub(st.resetAt) > maxLate*time.Second) {
+	if len(st.templates) == 0 && (st.resetAt.IsZero() || m.now.Sub(st.resetAt) > reorderSeconds*time.Second) {
 		delete(s.streams, m.key)
 		return
 	}
@@ -205,6 +227,15 @@ func (m *messageTemplates) commit() {
 		s.streams = make(map[streamKey]*stream)
 	}
 	s.streams[m.key] = st
+}
+
+// invalidate forgets a stream's templates but not its place in the sequence,
+// so that definitions are only accepted again from newer messages.
+func (s *templateStore) invalidate(key streamKey, now time.Time) {
+	st := s.streams[key]
+	clear(st.templates)
+	st.resetAt, st.resetTime = now, st.exported
+	st.seen, st.used = now, s.tick()
 }
 
 // evict removes the least recently used entry.

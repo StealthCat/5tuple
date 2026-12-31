@@ -1,0 +1,68 @@
+.heading, .investigation .controls, .investigation footer {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+}
+.heading { justify-content: space-between; margin-bottom: 6px; }
+.heading select, .controls select { width: auto; max-width: 100%; }
+.fw-header__tools { color: var(--fw-header-active); font-weight: 600; font-size: var(--fw-size-body); }
+.investigation { margin-top: 24px; padding: 0; overflow: hidden; }
+.investigation > :not(dialog) { margin-top: 0; }
+.investigation > dialog { margin: auto; }
+.investigation .fw-skip:focus { position: fixed; z-index: 4; }
+.controls, .investigation footer { padding: 15px var(--fw-pad); }
+.controls input { width: min(390px, 100%); margin-right: auto; }
+.controls #order { display: none; }
+.investigation footer { border-top: 1px solid var(--fw-rule); }
+.investigation [role=status] { margin-right: auto; font-size: var(--fw-size-body); }
+.investigation .fw-table-wrap {
+  max-height: clamp(280px, 100dvh - 375px, 690px);
+  overflow: auto; scroll-padding-top: 48px; outline-offset: -3px;
+}
+.investigation table { border-collapse: separate; border-spacing: 0; }
+.investigation thead th {
+  position: sticky; top: 0; z-index: 2; background: var(--fw-page);
+  border-block: 1px solid var(--fw-rule);
+}
+.investigation th:first-child {
+  position: sticky; left: 0; box-shadow: 1px 0 var(--fw-rule);
+  min-width: 205px; max-width: 245px; padding-left: var(--fw-pad);
+}
+.investigation thead th:first-child { z-index: 3; }
+.investigation tbody th { z-index: 1; background: var(--fw-panel); }
+.investigation tbody tr:is(:hover, :focus-within, :has(:checked)) > * { background: var(--fw-soft); }
+.investigation [aria-sort], .investigation .name { color: var(--fw-action); }
+.investigation .identity { display: flex; align-items: center; gap: 10px; }
+.identity input { width: 18px; height: 18px; margin: 0; accent-color: var(--fw-action); flex: none; }
+.identity label { display: grid; place-items: center; min-width: 24px; min-height: 36px; }
+.investigation .name {
+  padding: 0; border: none; background: none; font: inherit; cursor: pointer;
+  text-align: left; overflow-wrap: anywhere; min-height: 36px;
+}
+.investigation .name:hover { text-decoration: underline; }
+.investigation [data-density=compact] tbody :is(th,td) { padding-block: 1px; }
+.investigation td { min-width: 112px; max-width: 240px; }
+.investigation td:last-child, .investigation thead th:last-child { padding-right: var(--fw-pad); }
+.investigation .address { font: .8125rem/1.4 monospace; overflow-wrap: anywhere; min-width: 190px; }
+.investigation progress {
+  display: block; width: 100px; height: 5px; margin: 5px 0 0 auto; border: none;
+  accent-color: var(--fw-observed); background: var(--fw-rule);
+}
+progress::-webkit-progress-bar { background: var(--fw-rule); }
+progress::-webkit-progress-value { background: var(--fw-observed); }
+.investigation dd { text-align: right; min-width: 0; }
+.investigation dt { flex-shrink: 0; }
+.hint { font-size: var(--fw-size-small); margin-top: 14px; }
+@media (max-width: 620px) {
+  .fw-header__bar { min-height: 60px; padding-block: 0; }
+  .heading h1 { font-size: 1.35rem; }
+  .controls input, .investigation [role=status] { width: 100%; }
+  .controls #order { display: block; flex: 1 1 110px; min-width: 0; }
+  .controls, .investigation footer { gap: 6px; padding: 10px; }
+  .controls .fw-button { padding-inline: 8px; }
+  .investigation :is(th,td):nth-child(n+3) { display: none; }
+  .investigation table { table-layout: fixed; }
+  .investigation th:first-child { min-width: 0; padding-left: 8px; width: 55%; }
+  .investigation :is(td,thead th):nth-child(2) { padding-inline: 6px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+  .investigation progress { max-width: 100%; }
+  .investigation .identity { gap: 5px; }
+  .investigation .fw-table-wrap { max-height: max(270px, 100dvh - 410px); }
+}

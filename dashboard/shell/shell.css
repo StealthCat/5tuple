@@ -1,0 +1,78 @@
+/* Shared Current tokens and components provide the baseline. */
+.fw-header__bar { gap: 0 clamp(20px, 4vw, 68px); }
+.fw-header__tools, .controls, .heading { display: flex; align-items: center; }
+.heading { flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+.heading p { margin-top: 6px; overflow-wrap: anywhere; }
+.controls { gap: 10px; flex-wrap: wrap; }
+.tool { display: inline-flex; align-items: center; justify-content: center; min-height: var(--fw-target); min-width: var(--fw-target); gap: 8px; padding: 0; background: transparent; border: 0; color: inherit; font: 600 var(--fw-size-small) var(--fw-font); cursor: pointer; }
+.tool:hover { color: var(--fw-header-active); }
+#settings { border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent); padding-left: 20px; margin-left: 20px; }
+nav a { gap: 9px; }
+#menu { display: none; }
+#drawer { margin: 0; height: 100dvh; max-height: none; width: min(330px, 90vw); border: 0; border-radius: 0 var(--fw-radius) var(--fw-radius) 0; }
+#drawer nav { display: grid; gap: 4px; padding-block: 16px; border-block: 1px solid var(--fw-rule); }
+#drawer nav a { display: flex; align-items: center; padding: 13px; color: var(--fw-text); text-decoration: none; font-weight: 600; }
+#drawer nav [aria-current] { background: var(--fw-soft); color: var(--fw-action); border-radius: var(--fw-radius-control); }
+body:has(dialog[open]) { overflow: hidden; }
+.fw-dialog { font-size: var(--fw-size-body); }
+.fw-dialog :is(select, input) { min-width: 0; max-width: 100%; }
+#custom { gap: 12px; }
+#toggle { color: var(--fw-action); }
+#toggle::before { content: ""; width: 9px; height: 12px; border-inline: 3px solid currentColor; }
+#toggle[data-paused]::before { border: 6px solid transparent; border-left: 9px solid currentColor; border-right: 0; }
+#range svg:last-child { width: 16px; }
+#panels { grid-template-columns: minmax(0, 2.08fr) minmax(315px, 1fr); }
+#panels:has(#traffic[hidden]) { grid-template-columns: minmax(0, 1fr); }
+#health, #traffic { display: flex; flex-direction: column; }
+#health .fw-metrics { flex: 1; }
+#details { align-self: flex-start; margin-left: -14px; }
+#strip { margin-top: 23px; }
+#coverage { margin: 9px 0 4px; }
+#total { margin-top: 2px; }
+#plot { position: relative; flex: 1; display: flex; flex-direction: column; min-height: 195px; }
+#plot svg { display: block; width: 100%; flex: 1; height: 160px; }
+.area { stop-color: var(--fw-observed); }
+.guide { stroke: var(--fw-rule); vector-effect: non-scaling-stroke; }
+#plot .ticks { list-style: none; display: flex; justify-content: space-between; padding: 0; margin: 6px 0 0; }
+.ticks { font-size: var(--fw-size-axis); color: var(--fw-text-2); }
+#drill { background: var(--fw-soft); }
+#drill:hover { text-decoration: underline; }
+#rows { display: grid; }
+.stat { border-top: 1px solid var(--fw-rule); display: grid; align-items: center; gap: var(--fw-gap); grid-template-columns: minmax(155px, 1fr) minmax(80px, 3fr) minmax(146px, 1fr); padding: 14px 0; font-size: var(--fw-size-body); font-weight: 600; }
+.stat:last-child { padding-bottom: 0; }
+.stat > :last-child { text-align: right; }
+.stat svg { width: 100%; height: 8px; border-radius: 4px; background: var(--fw-page); fill: var(--fw-observed); }
+@media (max-width: 960px) {
+  .fw-header__bar { padding-block: 10px; min-height: 64px; gap: 10px; }
+  .fw-nav { display: none; }
+  #menu { display: inline-flex; margin-left: -8px; }
+  #menu svg { width: 23px; height: 23px; }
+  #panels { grid-template-columns: minmax(0, 1fr); }
+  #health .fw-metrics { display: grid; grid-template-columns: repeat(2, 1fr); column-gap: 20px; }
+}
+@media (max-width: 660px) {
+  .fw-brand { font-size: 1.15rem; gap: 6px; }
+  .fw-brand img { width: 28px; height: 28px; }
+  #settings { display: none; }
+  #source { gap: 4px; font-size: var(--fw-size-axis); }
+  .controls { gap: 7px; }
+  .controls .fw-button { padding-inline: 9px; gap: 6px; }
+  #health .fw-metrics { display: block; }
+  #plot { min-height: 140px; }
+  #plot svg { height: 120px; }
+  #strip { gap: 1px; }
+  .stat { grid-template-columns: 1fr auto; gap: 8px; }
+  .ticks { gap: 3px; }
+  .ticks span:last-child { text-align: right; }
+  .stat svg { grid-column: 1 / -1; grid-row: 2; }
+  #drill { width: 100%; }
+  .fw-dialog :is(input,select) { font-size: 1rem; }
+}
+@media (max-width: 355px) {
+  #source svg, #toggle::before { display: none; }
+  .fw-header__bar { gap: 4px; }
+}
+@media (forced-colors: active) {
+  .stat svg { fill: CanvasText; border: 1px solid CanvasText; }
+  #drawer nav [aria-current] { outline: 2px solid Highlight; }
+}
