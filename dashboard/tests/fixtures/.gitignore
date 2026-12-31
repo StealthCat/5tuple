@@ -1,0 +1,2 @@
+# The root file ignores logs. These fixtures are synthetic and needed by the tests.
+!*.jsonl

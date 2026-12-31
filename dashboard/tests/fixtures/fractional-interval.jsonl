@@ -1,0 +1,2 @@
+{"schema":1,"end_utc":"2026-12-01T12:01:00Z","seconds":60,"datagrams":22,"rejected":1,"invalid":1,"missing_template":2,"templates":3,"options":1,"records":104,"ipv4":81,"ipv6":22,"vlan":0,"interfaces":90,"sampling":1,"octets":532400}
+{"schema":1,"end_utc":"2026-12-01T12:01:12.500Z","seconds":12.5,"datagrams":5,"rejected":0,"invalid":0,"missing_template":0,"templates":0,"options":0,"records":25,"ipv4":25,"ipv6":0,"vlan":0,"interfaces":0,"sampling":0,"octets":9000}
