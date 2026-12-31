@@ -94,6 +94,15 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   assert.equal(await page.locator('#table-rows .gaprow').count(), 2);
   await page.selectOption('#theme', 'dark');
   assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(11, 11, 11)');
+  const wide = JSON.stringify({schema: 1, seconds: 1, datagrams: 1, rejected: 0, invalid: 0, missing_template: 0,
+    templates: 0, options: 0, records: 1, ipv4: 1, ipv6: 0, vlan: 0, interfaces: 0, sampling: 0, octets: 99})
+    .replace('"octets":99', '"octets":18446744073709551615');
+  const windows = [1, 3].map(n => '{"end_utc":"2026-12-01T12:00:0' + n + '.100Z",' + wide.slice(1));
+  await page.setInputFiles('#file', { name: 'wide.jsonl', mimeType: 'application/json', buffer: Buffer.from(windows.join('\n')) });
+  await page.waitForFunction(() => document.getElementById('live').textContent.startsWith('wide.jsonl'));
+  assert.equal(await page.locator('#table-rows .gaprow').count(), 1);
+  assert.match(await text(page, '#table-rows'), /18,446,744,073,709,551,615/);
+  assert.equal(await page.locator('#svg path').last().getAttribute('d').then(d => d.split('M').length - 1), 2);
   await page.reload();
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.className), 'skip');

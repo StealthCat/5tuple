@@ -200,8 +200,21 @@ var FlowWatch = (function () {
   'use strict';
   var COUNTS = ['datagrams', 'rejected', 'invalid', 'missing_template', 'templates', 'options',
     'records', 'ipv4', 'ipv6', 'vlan', 'interfaces', 'sampling', 'octets'];
-  // end_utc may carry whole seconds only, so adjacent windows can appear up to 1 s apart.
-  var TOLERANCE_MS = 1000;
+  // Rounding whole-second timestamps can hide a fraction of a second,
+  // but an entire missing one-second collection window must stay visible.
+  function separated(deltaMs) { return deltaMs >= 1000; }
+
+  // Reparse only the rare wide counter. JSON.parse has already rounded
+  // its Number, so only the original integer token is safe to display.
+  function wideOctets(line) {
+    return JSON.parse(line, function (key, value, context) {
+      if (key !== 'octets' || typeof value !== 'number' || value <= Number.MAX_SAFE_INTEGER) return value;
+      if (!context || !context.source) return null;
+      if (!/^[0-9]{1,20}$/.test(context.source)) return NaN;
+      var exact = BigInt(context.source);
+      return exact <= 18446744073709551615n ? exact : NaN;
+    }).octets;
+  }
 
   function parseTime(value) {
     var m = typeof value === 'string' &&
@@ -239,10 +252,15 @@ var FlowWatch = (function () {
       var missing = ['end_utc', 'seconds'].concat(COUNTS).filter(function (k) { return !has(o, k); });
       var bad = [];
       var end = parseTime(o.end_utc);
-      var secondsOk = typeof o.seconds === 'number' && isFinite(o.seconds) && o.seconds > 0;
+      var secondsOk = typeof o.seconds === 'number' && isFinite(o.seconds) && o.seconds >= 1e-9;
+      // Go durations have nanosecond precision. Guard Date formatting too.
+      if (secondsOk && !isNaN(end) && isNaN(new Date(end - o.seconds * 1000).getTime())) secondsOk = false;
       if (has(o, 'end_utc') && isNaN(end)) bad.push('end_utc is not an RFC 3339 UTC time');
-      if (has(o, 'seconds') && !secondsOk) bad.push('seconds must be a number above zero');
+      if (has(o, 'seconds') && !secondsOk) bad.push('seconds must span at least one nanosecond and give a valid start time');
+      var wide = typeof o.octets === 'number' && Number.isInteger(o.octets) && o.octets > Number.MAX_SAFE_INTEGER;
+      if (wide) o.octets = wideOctets(s);
       COUNTS.forEach(function (k) {
+        if (k === 'octets' && wide && (typeof o.octets === 'bigint' || o.octets === null)) return;
         if (has(o, k) && !(Number.isSafeInteger(o[k]) && o[k] >= 0)) bad.push(k + ' must be a non-negative integer');
       });
       if (missing.length || bad.length) {
@@ -254,7 +272,8 @@ var FlowWatch = (function () {
 
       var row = { line: n, end: end, start: end - o.seconds * 1000, seconds: o.seconds };
       COUNTS.forEach(function (k) { row[k] = o[k]; });
-      var id = [end, o.seconds].concat(COUNTS.map(function (k) { return o[k]; })).join();
+      if (row.octets === null) issue(n, 'precision', 'This browser cannot read the exact octet count. Other fields are still counted.');
+      var id = row.octets === null ? s : [end, o.seconds].concat(COUNTS.map(function (k) { return o[k]; })).join();
       if (seen.has(id)) return issue(n, 'duplicate', 'Repeats an earlier window exactly, so it was not counted again.');
       seen.add(id);
 
@@ -270,11 +289,11 @@ var FlowWatch = (function () {
     rows.sort(function (a, b) { return a.end - b.end || a.start - b.start; });
     var gaps = [], maxEnd = -Infinity;
     rows.forEach(function (r) {
-      if (maxEnd !== -Infinity && r.start - maxEnd > TOLERANCE_MS) {
+      if (maxEnd !== -Infinity && separated(r.start - maxEnd)) {
         var g = { gap: true, start: maxEnd, end: r.start };
         g.lines = excluded.filter(function (x) { return x.end > g.start && x.start < g.end; }).map(function (x) { return x.line; });
         gaps.push(g);
-      } else if (maxEnd - r.start > TOLERANCE_MS) {
+      } else if (separated(maxEnd - r.start)) {
         issue(r.line, 'overlap', 'Overlaps another window, so totals may count the same traffic twice.');
       }
       maxEnd = Math.max(maxEnd, r.end);
@@ -301,7 +320,13 @@ var FlowWatch = (function () {
     COUNTS.forEach(function (k) { t[k] = 0; });
     rows.forEach(function (r) {
       t.seconds += r.seconds;
-      COUNTS.forEach(function (k) { t[k] += r[k]; });
+      COUNTS.forEach(function (k) {
+        if (k !== 'octets') t[k] += r[k];
+        else if (r[k] === null || t[k] === null) t[k] = null;
+        else if (typeof r[k] === 'bigint' || typeof t[k] === 'bigint' || !Number.isSafeInteger(t[k] + r[k]))
+          t[k] = BigInt(t[k]) + BigInt(r[k]);
+        else t[k] += r[k];
+      });
       if (r.datagrams === 0) t.idle++;
       if (r.datagrams > r.rejected) t.lastReceipt = r;
       if (r.missing_template > 0) t.lastMissing = r;
@@ -378,7 +403,7 @@ var FlowWatch = (function () {
     return out.join('\n') + '\n';
   }
 
-  return { COUNTS: COUNTS, parse: parse, parseTime: parseTime, select: select, totals: totals, median: median,
+  return { separated: separated, COUNTS: COUNTS, parse: parse, parseTime: parseTime, select: select, totals: totals, median: median,
     freshness: freshness, describe: describe, percent: percent, demo: demo };
 })();
 </script>
@@ -484,9 +509,9 @@ var FlowWatch = (function () {
   var KINDS = {
     schema: ['Unsupported schema', 'bad'], malformed: ['Malformed line', 'bad'], partial: ['Partial row', 'bad'],
     invalid: ['Invalid values', 'bad'], truncated: ['Truncated last line', 'warn'], duplicate: ['Duplicate window', 'warn'],
-    overlap: ['Overlapping windows', 'warn'], inconsistent: ['Inconsistent counts', 'warn']
+    precision: ['Octets unavailable', 'warn'], overlap: ['Overlapping windows', 'warn'], inconsistent: ['Inconsistent counts', 'warn']
   };
-  var KEPT = { overlap: 1, inconsistent: 1 };
+  var KEPT = { overlap: 1, inconsistent: 1, precision: 1 };
 
   function renderIssues() {
     var list = data.issues;
@@ -594,7 +619,7 @@ var FlowWatch = (function () {
     plot.setAttribute('aria-valuetext', view.items.length ? summary(view.items[0]) : 'No windows in this range');
     if (!view.items.length) { root.append(svg('text', { x: W / 2, y: T + H / 2, 'text-anchor': 'middle' }, 'No windows in this range')); return; }
 
-    var t0 = view.start, t1 = view.end, max = 0, base = T + H;
+    var t1 = view.end, t0 = Math.min(view.start, t1 - 1), max = 0, base = T + H;
     view.rows.forEach(function (r) { max = Math.max(max, r.records / r.seconds); });
     var step = niceStep((max || 1) / 4), top = Math.max(step, Math.ceil((max || 1) / step - 1e-9) * step);
     function x(t) { return L + (t - t0) / (t1 - t0) * (W - L - R); }
@@ -617,7 +642,7 @@ var FlowWatch = (function () {
     var line = '', area = '', prev = null;
     view.rows.forEach(function (r) {
       var a = x(r.start).toFixed(2), b = x(r.end).toFixed(2), h = y(r.records / r.seconds).toFixed(2);
-      var joined = prev && Math.abs(r.start - prev.end) <= 1000;
+      var joined = prev && !F.separated(Math.abs(r.start - prev.end));
       line += (joined ? 'L' : 'M') + a + ' ' + h + 'L' + b + ' ' + h;
       area += 'M' + a + ' ' + base + 'V' + h + 'H' + b + 'V' + base + 'Z';
       prev = r;
@@ -640,7 +665,7 @@ var FlowWatch = (function () {
       view.rows.forEach(function (r) {
         if (!lane[2](r)) return flush();
         found = true;
-        if (run && r.start - run[1] <= 1000) run[1] = Math.max(run[1], r.end); else { flush(); run = [r.start, r.end]; }
+        if (run && !F.separated(r.start - run[1])) run[1] = Math.max(run[1], r.end); else { flush(); run = [r.start, r.end]; }
       });
       flush();
       root.append(svg('text', { x: L, y: yy + 11 }, lane[0] + (found ? '' : ': none')));
@@ -694,7 +719,7 @@ var FlowWatch = (function () {
         return tr;
       }
       tr.append(el('td', stamp(r.end), 'l'), el('td', num(r.seconds)), el('td', rate(r.records / r.seconds)));
-      COLS.forEach(function (c) { tr.append(el('td', num(r[c[0]]))); });
+      COLS.forEach(function (c) { tr.append(el('td', r[c[0]] === null ? 'Unavailable' : num(r[c[0]]))); });
       tr.append(el('td', F.describe(r), 'l'));
       return tr;
     }));

@@ -9,7 +9,7 @@ If you save output from Compose, use `--no-log-prefix`. Lines with a service-nam
 ## Reading it
 
 - **Times** are UTC. Preset ranges count back from the newest window in the file, not from now. A window that touches the range is counted whole, never prorated.
-- **Zero and gaps** differ. A line on the baseline is a window that reported zero records. A gray band is time with no usable window, so the value is unknown. Breaks of up to one second are treated as timestamp rounding.
+- **Zero and gaps** differ. A line on the baseline is a window that reported zero records. A gray band is time with no usable window, so the value is unknown. Breaks shorter than one second are treated as timestamp rounding.
 - **Last receipt window** is the latest one with datagrams from the configured exporter. Datagrams from other sources do not count.
 - **Stale** means the newest window ended more than three typical windows ago, with a two-minute minimum.
 
@@ -28,7 +28,7 @@ With a zero denominator, the dashboard says "Not measurable" or leaves the perce
 | Exact duplicate | counted once |
 | Overlapping windows, inconsistent counts | counted and flagged |
 
-`octets` appears only in the window table, as a raw reported count.
+`octets` appears only in the window table, as a raw reported count. Large unsigned 64-bit values use the original JSON digits. Older browsers without JSON source access mark wide values unavailable and keep the other measurements. The minimum supported duration is one nanosecond, matching the collector.
 
 ## Tests
 

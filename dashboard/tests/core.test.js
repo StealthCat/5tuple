@@ -68,7 +68,7 @@ test('partial rows name the missing fields and explain the gap they leave', () =
 });
 
 test('invalid values are rejected', () => {
-  for (const over of [{ records: -1 }, { records: 1.5 }, { records: '5' }, { records: null }, { octets: 2 ** 60 },
+  for (const over of [{ records: -1 }, { records: 1.5 }, { records: '5' }, { records: null }, { octets: -1 },
     { seconds: 0 }, { seconds: '60' }, { end_utc: '2026-02-30T00:00:00Z' }, { end_utc: '2026-12-01T12:00:00+02:00' },
     { end_utc: '2026-12-01 12:00:00' }, { end_utc: 5 }, { end_utc: '2026-12-01T24:00:00Z' }, { end_utc: '9999-99-99T99:99:99Z' }]) {
     const d = F.parse(jsonl(row(over)));
@@ -140,4 +140,42 @@ test('demo contains every advertised condition and only its one intended issue',
   assert.equal(d.gaps.length, 2);
   assert.ok(t.idle && t.invalid && t.missing_template && t.rejected && t.records);
   assert.equal(all(d).items.length, d.rows.length + 2);
+});
+
+test('a missing one-second window is a gap, including a rejected middle row', () => {
+  const second = (n) => row({ end_utc: '2026-12-01T12:00:0' + n + '.100Z', seconds: 1 });
+  const { records, ...bad } = second(2);
+  for (const middle of [[], [bad]]) {
+    const d = F.parse(jsonl(second(1), ...middle, second(3)));
+    assert.equal(d.gaps.length, 1);
+    assert.equal(d.gaps[0].end - d.gaps[0].start, 1000);
+    assert.deepEqual(d.gaps[0].lines, middle.length ? [2] : []);
+  }
+  assert.equal(F.parse(jsonl(second(1), second(2))).gaps.length, 0);
+});
+
+test('wide octets preserve the window and never display rounded bytes', () => {
+  const wide = (n) => jsonl(at(2)).replace('"octets":532400', '"octets":' + n);
+  const line = wide('18446744073709551615');
+  const d = F.parse(jsonl(at(1)) + line + line);
+  assert.equal(d.rows.length, 2);
+  const totals = F.totals(d.rows);
+  assert.equal(totals.records, 208);
+  const supportsSource = JSON.parse('1', (key, value, ctx) => !!ctx?.source);
+  if (supportsSource) {
+    assert.equal(d.rows[1].octets, 18446744073709551615n);
+    assert.equal(totals.octets, 18446744073710084015n);
+    assert.deepEqual(kinds(F.parse(wide('18446744073709551616'))), ['invalid']);
+  } else {
+    assert.equal(totals.octets, null);
+    assert.ok(kinds(d).includes('precision'));
+  }
+  assert.ok(kinds(d).includes('duplicate'));
+  assert.equal(F.totals(F.parse(jsonl(at(1, { octets: Number.MAX_SAFE_INTEGER }), at(2, { octets: 2 }))).rows).octets, 9007199254740993n);
+});
+
+test('an out-of-range duration cannot discard neighboring windows', () => {
+  const d = F.parse(jsonl(at(1), at(2, { seconds: 1e18 }), at(3, { seconds: 1e-310 }), at(4)));
+  assert.deepEqual(kinds(d), ['invalid', 'invalid']);
+  assert.deepEqual(d.rows.map(r => r.line), [1, 4]);
 });
