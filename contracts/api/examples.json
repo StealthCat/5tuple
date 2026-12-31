@@ -1,0 +1,1727 @@
+[
+ {
+  "name": "status for an admin",
+  "scenario": "healthy",
+  "operation": "getStatus",
+  "request": null,
+  "status": 200,
+  "response": {
+   "capabilities": {
+    "entities": "available",
+    "export": "disabled",
+    "flows": "available",
+    "identity": "available",
+    "rankings": "available",
+    "summary_windows": "available"
+   },
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "limits": {
+    "detail_range_seconds": 86400,
+    "flows_page": 200,
+    "rankings": 100,
+    "summary_range_seconds": 2592000,
+    "windows_page": 5000
+   },
+   "now_utc": "2026-12-01T14:00:20Z",
+   "retention": {
+    "detail_seconds": 86400,
+    "summary_seconds": 2592000
+   },
+   "sources": [
+    {
+     "freshness": {
+      "lag_seconds": 20,
+      "last_receipt_utc": "2026-12-01T14:00:00Z",
+      "newest_window_end_utc": "2026-12-01T14:00:00Z",
+      "stale_after_seconds": 180,
+      "state": "fresh"
+     },
+     "source_id": "00000000000000000000000000000001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "status for a viewer",
+  "scenario": "viewer",
+  "operation": "getStatus",
+  "request": null,
+  "status": 200,
+  "response": {
+   "capabilities": {
+    "entities": "not_permitted",
+    "export": "not_permitted",
+    "flows": "not_permitted",
+    "identity": "not_permitted",
+    "rankings": "not_permitted",
+    "summary_windows": "available"
+   },
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "limits": {
+    "detail_range_seconds": 86400,
+    "flows_page": 200,
+    "rankings": 100,
+    "summary_range_seconds": 2592000,
+    "windows_page": 5000
+   },
+   "now_utc": "2026-12-01T14:00:20Z",
+   "retention": {
+    "detail_seconds": null,
+    "summary_seconds": 2592000
+   },
+   "sources": [
+    {
+     "freshness": {
+      "lag_seconds": 20,
+      "last_receipt_utc": "2026-12-01T14:00:00Z",
+      "newest_window_end_utc": "2026-12-01T14:00:00Z",
+      "stale_after_seconds": 180,
+      "state": "fresh"
+     },
+     "source_id": "00000000000000000000000000000001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "status with detail switched off",
+  "scenario": "aggregate",
+  "operation": "getStatus",
+  "request": null,
+  "status": 200,
+  "response": {
+   "capabilities": {
+    "entities": "disabled",
+    "export": "disabled",
+    "flows": "disabled",
+    "identity": "disabled",
+    "rankings": "disabled",
+    "summary_windows": "available"
+   },
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "limits": {
+    "detail_range_seconds": 86400,
+    "flows_page": 200,
+    "rankings": 100,
+    "summary_range_seconds": 2592000,
+    "windows_page": 5000
+   },
+   "now_utc": "2026-12-01T14:00:20Z",
+   "retention": {
+    "detail_seconds": null,
+    "summary_seconds": 2592000
+   },
+   "sources": [
+    {
+     "freshness": {
+      "lag_seconds": 20,
+      "last_receipt_utc": "2026-12-01T14:00:00Z",
+      "newest_window_end_utc": "2026-12-01T14:00:00Z",
+      "stale_after_seconds": 180,
+      "state": "fresh"
+     },
+     "source_id": "00000000000000000000000000000001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "status when stale",
+  "scenario": "stale",
+  "operation": "getStatus",
+  "request": null,
+  "status": 200,
+  "response": {
+   "capabilities": {
+    "entities": "available",
+    "export": "disabled",
+    "flows": "available",
+    "identity": "available",
+    "rankings": "available",
+    "summary_windows": "available"
+   },
+   "freshness": {
+    "lag_seconds": 10820,
+    "last_receipt_utc": "2026-12-01T11:00:00Z",
+    "newest_window_end_utc": "2026-12-01T11:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "stale"
+   },
+   "limits": {
+    "detail_range_seconds": 86400,
+    "flows_page": 200,
+    "rankings": 100,
+    "summary_range_seconds": 2592000,
+    "windows_page": 5000
+   },
+   "now_utc": "2026-12-01T14:00:20Z",
+   "retention": {
+    "detail_seconds": 86400,
+    "summary_seconds": 2592000
+   },
+   "sources": [
+    {
+     "freshness": {
+      "lag_seconds": 10820,
+      "last_receipt_utc": "2026-12-01T11:00:00Z",
+      "newest_window_end_utc": "2026-12-01T11:00:00Z",
+      "stale_after_seconds": 180,
+      "state": "stale"
+     },
+     "source_id": "00000000000000000000000000000001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "status with nothing stored",
+  "scenario": "empty",
+  "operation": "getStatus",
+  "request": null,
+  "status": 200,
+  "response": {
+   "capabilities": {
+    "entities": "available",
+    "export": "disabled",
+    "flows": "available",
+    "identity": "available",
+    "rankings": "available",
+    "summary_windows": "available"
+   },
+   "freshness": {
+    "lag_seconds": null,
+    "last_receipt_utc": null,
+    "newest_window_end_utc": null,
+    "stale_after_seconds": 180,
+    "state": "empty"
+   },
+   "limits": {
+    "detail_range_seconds": 86400,
+    "flows_page": 200,
+    "rankings": 100,
+    "summary_range_seconds": 2592000,
+    "windows_page": 5000
+   },
+   "now_utc": "2026-12-01T14:00:20Z",
+   "retention": {
+    "detail_seconds": 86400,
+    "summary_seconds": 2592000
+   },
+   "sources": [
+    {
+     "freshness": {
+      "lag_seconds": null,
+      "last_receipt_utc": null,
+      "newest_window_end_utc": null,
+      "stale_after_seconds": 180,
+      "state": "empty"
+     },
+     "source_id": "00000000000000000000000000000001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "status with a failing store",
+  "scenario": "error",
+  "operation": "getStatus",
+  "request": null,
+  "status": 200,
+  "response": {
+   "capabilities": {
+    "entities": "unavailable",
+    "export": "disabled",
+    "flows": "unavailable",
+    "identity": "unavailable",
+    "rankings": "unavailable",
+    "summary_windows": "unavailable"
+   },
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "limits": {
+    "detail_range_seconds": 86400,
+    "flows_page": 200,
+    "rankings": 100,
+    "summary_range_seconds": 2592000,
+    "windows_page": 5000
+   },
+   "now_utc": "2026-12-01T14:00:20Z",
+   "retention": {
+    "detail_seconds": 86400,
+    "summary_seconds": 2592000
+   },
+   "sources": [
+    {
+     "freshness": {
+      "lag_seconds": 20,
+      "last_receipt_utc": "2026-12-01T14:00:00Z",
+      "newest_window_end_utc": "2026-12-01T14:00:00Z",
+      "stale_after_seconds": 180,
+      "state": "fresh"
+     },
+     "source_id": "00000000000000000000000000000001"
+    }
+   ]
+  }
+ },
+ {
+  "name": "windows",
+  "scenario": "aggregate",
+  "operation": "queryWindows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   }
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "next_cursor": null,
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "rows": [
+    {
+     "counts": {
+      "datagrams": "6",
+      "interfaces": "18",
+      "invalid": "0",
+      "ipv4": "15",
+      "ipv6": "3",
+      "missing_template": "0",
+      "octets": "505717",
+      "options": "1",
+      "records": "18",
+      "rejected": "0",
+      "sampling": "6",
+      "templates": "3",
+      "vlan": "15"
+     },
+     "covered_seconds": 60,
+     "end_utc": "2026-12-01T13:41:00Z",
+     "source_id": "00000000000000000000000000000001",
+     "start_utc": "2026-12-01T13:40:00Z",
+     "windows": 1
+    },
+    {
+     "counts": {
+      "datagrams": "6",
+      "interfaces": "24",
+      "invalid": "0",
+      "ipv4": "21",
+      "ipv6": "3",
+      "missing_template": "0",
+      "octets": "773409",
+      "options": "0",
+      "records": "24",
+      "rejected": "0",
+      "sampling": "3",
+      "templates": "0",
+      "vlan": "14"
+     },
+     "covered_seconds": 60,
+     "end_utc": "2026-12-01T13:42:00Z",
+     "source_id": "00000000000000000000000000000001",
+     "start_utc": "2026-12-01T13:41:00Z",
+     "windows": 1
+    }
+   ],
+   "totals": {
+    "counts": {
+     "datagrams": "12",
+     "interfaces": "42",
+     "invalid": "0",
+     "ipv4": "36",
+     "ipv6": "6",
+     "missing_template": "0",
+     "octets": "1279126",
+     "options": "1",
+     "records": "42",
+     "rejected": "0",
+     "sampling": "9",
+     "templates": "3",
+     "vlan": "29"
+    },
+    "covered_seconds": 120,
+    "windows": 2
+   }
+  }
+ },
+ {
+  "name": "idle windows are zeros",
+  "scenario": "healthy",
+  "operation": "queryWindows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T03:00:00Z",
+    "to_utc": "2026-12-01T03:02:00Z"
+   }
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "next_cursor": null,
+   "range": {
+    "from_utc": "2026-12-01T03:00:00Z",
+    "to_utc": "2026-12-01T03:02:00Z"
+   },
+   "rows": [
+    {
+     "counts": {
+      "datagrams": "0",
+      "interfaces": "0",
+      "invalid": "0",
+      "ipv4": "0",
+      "ipv6": "0",
+      "missing_template": "0",
+      "octets": "0",
+      "options": "0",
+      "records": "0",
+      "rejected": "0",
+      "sampling": "0",
+      "templates": "0",
+      "vlan": "0"
+     },
+     "covered_seconds": 60,
+     "end_utc": "2026-12-01T03:01:00Z",
+     "source_id": "00000000000000000000000000000001",
+     "start_utc": "2026-12-01T03:00:00Z",
+     "windows": 1
+    },
+    {
+     "counts": {
+      "datagrams": "0",
+      "interfaces": "0",
+      "invalid": "0",
+      "ipv4": "0",
+      "ipv6": "0",
+      "missing_template": "0",
+      "octets": "0",
+      "options": "0",
+      "records": "0",
+      "rejected": "0",
+      "sampling": "0",
+      "templates": "0",
+      "vlan": "0"
+     },
+     "covered_seconds": 60,
+     "end_utc": "2026-12-01T03:02:00Z",
+     "source_id": "00000000000000000000000000000001",
+     "start_utc": "2026-12-01T03:01:00Z",
+     "windows": 1
+    }
+   ],
+   "totals": {
+    "counts": {
+     "datagrams": "0",
+     "interfaces": "0",
+     "invalid": "0",
+     "ipv4": "0",
+     "ipv6": "0",
+     "missing_template": "0",
+     "octets": "0",
+     "options": "0",
+     "records": "0",
+     "rejected": "0",
+     "sampling": "0",
+     "templates": "0",
+     "vlan": "0"
+    },
+    "covered_seconds": 120,
+    "windows": 2
+   }
+  }
+ },
+ {
+  "name": "windows around a gap",
+  "scenario": "gaps",
+  "operation": "queryWindows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:47:00Z",
+    "to_utc": "2026-12-01T13:53:00Z"
+   }
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [
+     {
+      "end_utc": "2026-12-01T13:52:00Z",
+      "reason": "missing",
+      "source_id": "00000000000000000000000000000001",
+      "start_utc": "2026-12-01T13:48:00Z"
+     }
+    ],
+    "gaps_truncated": false,
+    "reasons": [
+     "missing"
+    ],
+    "state": "partial"
+   },
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "next_cursor": null,
+   "range": {
+    "from_utc": "2026-12-01T13:47:00Z",
+    "to_utc": "2026-12-01T13:53:00Z"
+   },
+   "rows": [
+    {
+     "counts": {
+      "datagrams": "2",
+      "interfaces": "7",
+      "invalid": "0",
+      "ipv4": "6",
+      "ipv6": "1",
+      "missing_template": "0",
+      "octets": "181510",
+      "options": "0",
+      "records": "7",
+      "rejected": "0",
+      "sampling": "3",
+      "templates": "0",
+      "vlan": "4"
+     },
+     "covered_seconds": 60,
+     "end_utc": "2026-12-01T13:48:00Z",
+     "source_id": "00000000000000000000000000000001",
+     "start_utc": "2026-12-01T13:47:00Z",
+     "windows": 1
+    },
+    {
+     "counts": {
+      "datagrams": "2",
+      "interfaces": "7",
+      "invalid": "0",
+      "ipv4": "6",
+      "ipv6": "1",
+      "missing_template": "0",
+      "octets": "170498",
+      "options": "0",
+      "records": "7",
+      "rejected": "0",
+      "sampling": "2",
+      "templates": "0",
+      "vlan": "6"
+     },
+     "covered_seconds": 60,
+     "end_utc": "2026-12-01T13:53:00Z",
+     "source_id": "00000000000000000000000000000001",
+     "start_utc": "2026-12-01T13:52:00Z",
+     "windows": 1
+    }
+   ],
+   "totals": {
+    "counts": {
+     "datagrams": "4",
+     "interfaces": "14",
+     "invalid": "0",
+     "ipv4": "12",
+     "ipv6": "2",
+     "missing_template": "0",
+     "octets": "352008",
+     "options": "0",
+     "records": "14",
+     "rejected": "0",
+     "sampling": "5",
+     "templates": "0",
+     "vlan": "10"
+    },
+    "covered_seconds": 120,
+    "windows": 2
+   }
+  }
+ },
+ {
+  "name": "windows with nothing stored",
+  "scenario": "empty",
+  "operation": "queryWindows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   }
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [
+     {
+      "end_utc": "2026-12-01T13:42:00Z",
+      "reason": "missing",
+      "source_id": "00000000000000000000000000000001",
+      "start_utc": "2026-12-01T13:40:00Z"
+     }
+    ],
+    "gaps_truncated": false,
+    "reasons": [
+     "missing"
+    ],
+    "state": "none"
+   },
+   "freshness": {
+    "lag_seconds": null,
+    "last_receipt_utc": null,
+    "newest_window_end_utc": null,
+    "stale_after_seconds": 180,
+    "state": "empty"
+   },
+   "next_cursor": null,
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "rows": [],
+   "totals": {
+    "counts": {
+     "datagrams": "0",
+     "interfaces": "0",
+     "invalid": "0",
+     "ipv4": "0",
+     "ipv6": "0",
+     "missing_template": "0",
+     "octets": "0",
+     "options": "0",
+     "records": "0",
+     "rejected": "0",
+     "sampling": "0",
+     "templates": "0",
+     "vlan": "0"
+    },
+    "covered_seconds": 0,
+    "windows": 0
+   }
+  }
+ },
+ {
+  "name": "hourly buckets, first page",
+  "scenario": "healthy",
+  "operation": "queryWindows",
+  "request": {
+   "range": {
+    "from_utc": "2026-11-30T14:00:20Z",
+    "to_utc": "2026-12-01T14:00:20Z"
+   },
+   "bucket_seconds": 3600,
+   "limit": 2
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [
+     {
+      "end_utc": "2026-12-01T14:00:20Z",
+      "reason": "not_yet",
+      "source_id": "00000000000000000000000000000001",
+      "start_utc": "2026-12-01T14:00:00Z"
+     }
+    ],
+    "gaps_truncated": false,
+    "reasons": [
+     "not_yet"
+    ],
+    "state": "partial"
+   },
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "next_cursor": "a0082SxXqkysZqiAu6WDpHsiT2Zmc2V0IjoyLCJOb3ciOjE3OTYxMzM2MjAwMDAwMDAwMDAsIkJpbmQiOiI2VVVVTTlIVHhQc3pFWFJuNjIyY0xRPT0ifQ",
+   "range": {
+    "from_utc": "2026-11-30T14:00:20Z",
+    "to_utc": "2026-12-01T14:00:20Z"
+   },
+   "rows": [
+    {
+     "counts": {
+      "datagrams": "126",
+      "interfaces": "413",
+      "invalid": "1",
+      "ipv4": "329",
+      "ipv6": "84",
+      "missing_template": "1",
+      "octets": "10797674",
+      "options": "5",
+      "records": "413",
+      "rejected": "1",
+      "sampling": "83",
+      "templates": "15",
+      "vlan": "264"
+     },
+     "covered_seconds": 3540,
+     "end_utc": "2026-11-30T15:00:00Z",
+     "source_id": "00000000000000000000000000000001",
+     "start_utc": "2026-11-30T14:00:00Z",
+     "windows": 59
+    },
+    {
+     "counts": {
+      "datagrams": "131",
+      "interfaces": "425",
+      "invalid": "1",
+      "ipv4": "320",
+      "ipv6": "105",
+      "missing_template": "1",
+      "octets": "10763750",
+      "options": "6",
+      "records": "425",
+      "rejected": "1",
+      "sampling": "80",
+      "templates": "18",
+      "vlan": "271"
+     },
+     "covered_seconds": 3600,
+     "end_utc": "2026-11-30T16:00:00Z",
+     "source_id": "00000000000000000000000000000001",
+     "start_utc": "2026-11-30T15:00:00Z",
+     "windows": 60
+    }
+   ],
+   "totals": {
+    "counts": {
+     "datagrams": "3137",
+     "interfaces": "10186",
+     "invalid": "24",
+     "ipv4": "7669",
+     "ipv6": "2517",
+     "missing_template": "24",
+     "octets": "283021805",
+     "options": "141",
+     "records": "10186",
+     "rejected": "24",
+     "sampling": "2198",
+     "templates": "423",
+     "vlan": "6854"
+    },
+    "covered_seconds": 86340,
+    "windows": 1439
+   }
+  }
+ },
+ {
+  "name": "rankings by address",
+  "scenario": "healthy",
+  "operation": "queryRankings",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:00:00Z",
+    "to_utc": "2026-12-01T14:00:00Z"
+   },
+   "dimension": "address",
+   "order_by": "bytes",
+   "limit": 3
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "dimension": "address",
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "items": [
+    {
+     "key": "192.0.2.14",
+     "last_seen_utc": "2026-12-01T13:59:58Z",
+     "peers": "4",
+     "totals": {
+      "bytes": {
+       "reported_records": "166",
+       "value": "4783147"
+      },
+      "packets": {
+       "reported_records": "179",
+       "value": "8017"
+      },
+      "records": "179"
+     }
+    },
+    {
+     "key": "198.51.100.42",
+     "last_seen_utc": "2026-12-01T13:59:58Z",
+     "peers": "4",
+     "totals": {
+      "bytes": {
+       "reported_records": "80",
+       "value": "2546455"
+      },
+      "packets": {
+       "reported_records": "86",
+       "value": "4293"
+      },
+      "records": "86"
+     }
+    },
+    {
+     "key": "203.0.113.65",
+     "last_seen_utc": "2026-12-01T13:56:08Z",
+     "peers": "4",
+     "totals": {
+      "bytes": {
+       "reported_records": "78",
+       "value": "2479057"
+      },
+      "packets": {
+       "reported_records": "84",
+       "value": "3761"
+      },
+      "records": "84"
+     }
+    }
+   ],
+   "range": {
+    "from_utc": "2026-12-01T13:00:00Z",
+    "to_utc": "2026-12-01T14:00:00Z"
+   },
+   "sampling": {
+    "records_with_evidence": "89",
+    "state": "mixed"
+   },
+   "total_keys": "12",
+   "totals": {
+    "bytes": {
+     "reported_records": "396",
+     "value": "11777991"
+    },
+    "packets": {
+     "reported_records": "423",
+     "value": "19486"
+    },
+    "records": "423"
+   },
+   "without_key": "0"
+  }
+ },
+ {
+  "name": "rankings by destination port",
+  "scenario": "healthy",
+  "operation": "queryRankings",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:00:00Z",
+    "to_utc": "2026-12-01T14:00:00Z"
+   },
+   "dimension": "dst_port"
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "dimension": "dst_port",
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "items": [
+    {
+     "key": 443,
+     "last_seen_utc": "2026-12-01T13:59:58Z",
+     "peers": null,
+     "totals": {
+      "bytes": {
+       "reported_records": "286",
+       "value": "8483389"
+      },
+      "packets": {
+       "reported_records": "308",
+       "value": "14054"
+      },
+      "records": "308"
+     }
+    },
+    {
+     "key": 53,
+     "last_seen_utc": "2026-12-01T13:59:44Z",
+     "peers": null,
+     "totals": {
+      "bytes": {
+       "reported_records": "77",
+       "value": "2393327"
+      },
+      "packets": {
+       "reported_records": "81",
+       "value": "3746"
+      },
+      "records": "81"
+     }
+    }
+   ],
+   "range": {
+    "from_utc": "2026-12-01T13:00:00Z",
+    "to_utc": "2026-12-01T14:00:00Z"
+   },
+   "sampling": {
+    "records_with_evidence": "89",
+    "state": "mixed"
+   },
+   "total_keys": "2",
+   "totals": {
+    "bytes": {
+     "reported_records": "396",
+     "value": "11777991"
+    },
+    "packets": {
+     "reported_records": "423",
+     "value": "19486"
+    },
+    "records": "423"
+   },
+   "without_key": "34"
+  }
+ },
+ {
+  "name": "flows",
+  "scenario": "healthy",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "limit": 3
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "flows": [
+    {
+     "flow": {
+      "bytes_delta": "7733",
+      "direction": "egress",
+      "dst_addr": "198.51.100.42",
+      "dst_port": 443,
+      "egress_interface": 22,
+      "end_utc": "2026-12-01T13:41:50.339Z",
+      "family": 4,
+      "ingress_interface": 1,
+      "ingress_vlan": 0,
+      "packets_delta": "11",
+      "protocol": 6,
+      "src_addr": "192.0.2.14",
+      "src_port": 49686
+     },
+     "id": "ftpdcoc-38",
+     "observed_from": "end",
+     "observed_utc": "2026-12-01T13:41:50.339Z",
+     "received_utc": "2026-12-01T13:41:52.028Z",
+     "source_id": "00000000000000000000000000000001"
+    },
+    {
+     "flow": {
+      "bytes_delta": "3759",
+      "direction": "egress",
+      "dst_addr": "198.51.100.72",
+      "dst_port": 53,
+      "egress_interface": 22,
+      "end_utc": "2026-12-01T13:41:48.129Z",
+      "family": 4,
+      "ingress_interface": 1,
+      "ingress_vlan": 10,
+      "packets_delta": "3",
+      "protocol": 17,
+      "sampling": {
+       "packet_interval": 1,
+       "packet_space": 99,
+       "selector_algorithm": 1,
+       "source": "record"
+      },
+      "src_addr": "192.0.2.14",
+      "src_port": 49981
+     },
+     "id": "ftpdcoc-3c",
+     "observed_from": "end",
+     "observed_utc": "2026-12-01T13:41:48.129Z",
+     "received_utc": "2026-12-01T13:41:49.165Z",
+     "source_id": "00000000000000000000000000000001"
+    },
+    {
+     "flow": {
+      "bytes_delta": "91091",
+      "direction": "egress",
+      "dst_addr": "198.51.100.42",
+      "dst_port": 443,
+      "egress_interface": 22,
+      "end_utc": "2026-12-01T13:41:46.11Z",
+      "family": 4,
+      "ingress_interface": 1,
+      "ingress_vlan": 10,
+      "packets_delta": "77",
+      "protocol": 6,
+      "src_addr": "192.0.2.98",
+      "src_port": 49431
+     },
+     "id": "ftpdcoc-2y",
+     "observed_from": "end",
+     "observed_utc": "2026-12-01T13:41:46.11Z",
+     "received_utc": "2026-12-01T13:41:47.535Z",
+     "source_id": "00000000000000000000000000000001"
+    }
+   ],
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "next_cursor": "DkAJtGfPbndOJwiKGpco3XsiT2Zmc2V0IjozLCJOb3ciOjE3OTYxMzM2MjAwMDAwMDAwMDAsIkJpbmQiOiI0LzNadXVrc2s1ZDcwSHcvZUdxOEFRPT0ifQ",
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "sampling": {
+    "records_with_evidence": "8",
+    "state": "mixed"
+   },
+   "totals": {
+    "bytes": {
+     "reported_records": "41",
+     "value": "1279126"
+    },
+    "packets": {
+     "reported_records": "42",
+     "value": "2015"
+    },
+    "records": "42"
+   }
+  }
+ },
+ {
+  "name": "filtered flows",
+  "scenario": "healthy",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:00:00Z",
+    "to_utc": "2026-12-01T14:00:00Z"
+   },
+   "filter": {
+    "address": [
+     "192.0.2.0/24"
+    ],
+    "protocol": [
+     1
+    ]
+   },
+   "limit": 2
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "flows": [
+    {
+     "flow": {
+      "bytes_delta": "27874",
+      "direction": "egress",
+      "dst_addr": "203.0.113.19",
+      "egress_interface": 22,
+      "end_utc": "2026-12-01T13:57:38.874Z",
+      "family": 4,
+      "ingress_interface": 1,
+      "ingress_vlan": 0,
+      "packets_delta": "77",
+      "protocol": 1,
+      "src_addr": "192.0.2.98"
+     },
+     "id": "ftpddf0-2s",
+     "observed_from": "end",
+     "observed_utc": "2026-12-01T13:57:38.874Z",
+     "received_utc": "2026-12-01T13:57:39.394Z",
+     "source_id": "00000000000000000000000000000001"
+    },
+    {
+     "flow": {
+      "bytes_delta": "16660",
+      "direction": "ingress",
+      "dst_addr": "192.0.2.14",
+      "egress_interface": 1,
+      "egress_vlan": 0,
+      "end_utc": "2026-12-01T13:49:21.706Z",
+      "family": 4,
+      "ingress_interface": 22,
+      "packets_delta": "85",
+      "protocol": 1,
+      "src_addr": "198.51.100.42"
+     },
+     "id": "ftpdd1o-2v",
+     "observed_from": "end",
+     "observed_utc": "2026-12-01T13:49:21.706Z",
+     "received_utc": "2026-12-01T13:49:22.79Z",
+     "source_id": "00000000000000000000000000000001"
+    }
+   ],
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "next_cursor": "FGl2oB1SJ6sY4PqPJj_9pXsiT2Zmc2V0IjoyLCJOb3ciOjE3OTYxMzM2MjAwMDAwMDAwMDAsIkJpbmQiOiJJMktLOU9IOUN3b3kwYlpFUmQxUERBPT0ifQ",
+   "range": {
+    "from_utc": "2026-12-01T13:00:00Z",
+    "to_utc": "2026-12-01T14:00:00Z"
+   },
+   "sampling": {
+    "records_with_evidence": "0",
+    "state": "unresolved"
+   },
+   "totals": {
+    "bytes": {
+     "reported_records": "11",
+     "value": "338755"
+    },
+    "packets": {
+     "reported_records": "11",
+     "value": "543"
+    },
+    "records": "11"
+   }
+  }
+ },
+ {
+  "name": "flows with counters above 2^53",
+  "scenario": "large-counters",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "order_by": "bytes",
+   "limit": 1
+  },
+  "status": 200,
+  "response": {
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "flows": [
+    {
+     "flow": {
+      "bytes_delta": "9007199254740993",
+      "direction": "ingress",
+      "dst_addr": "192.0.2.14",
+      "dst_port": 443,
+      "egress_interface": 1,
+      "egress_vlan": 0,
+      "end_utc": "2026-12-01T13:40:34.948Z",
+      "family": 4,
+      "ingress_interface": 22,
+      "packets_delta": "18446744073709551615",
+      "protocol": 6,
+      "src_addr": "203.0.113.19",
+      "src_port": 50014
+     },
+     "id": "ftpdcmo-2s",
+     "observed_from": "end",
+     "observed_utc": "2026-12-01T13:40:34.948Z",
+     "received_utc": "2026-12-01T13:40:35.227Z",
+     "source_id": "00000000000000000000000000000001"
+    }
+   ],
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "next_cursor": "uQUvg_iL8nVL39hZhbpII3siT2Zmc2V0IjoxLCJOb3ciOjE3OTYxMzM2MjAwMDAwMDAwMDAsIkJpbmQiOiJidSs2UlRpL2xoYWRoeVo5djlCUklnPT0ifQ",
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "sampling": {
+    "records_with_evidence": "8",
+    "state": "mixed"
+   },
+   "totals": {
+    "bytes": {
+     "reported_records": "41",
+     "value": "18014398510750387"
+    },
+    "packets": {
+     "reported_records": "42",
+     "value": "36893488147419105212"
+    },
+    "records": "42"
+   }
+  }
+ },
+ {
+  "name": "one address",
+  "scenario": "healthy",
+  "operation": "queryEntity",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:50:00Z"
+   },
+   "entity": {
+    "kind": "address",
+    "value": "192.0.2.14"
+   }
+  },
+  "status": 200,
+  "response": {
+   "as_destination": {
+    "bytes": {
+     "reported_records": "26",
+     "value": "610708"
+    },
+    "packets": {
+     "reported_records": "28",
+     "value": "1265"
+    },
+    "records": "28"
+   },
+   "as_source": {
+    "bytes": {
+     "reported_records": "55",
+     "value": "1463559"
+    },
+    "packets": {
+     "reported_records": "58",
+     "value": "2470"
+    },
+    "records": "58"
+   },
+   "bucket_seconds": 300,
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "entity": {
+    "family": 4,
+    "kind": "address",
+    "value": "192.0.2.14"
+   },
+   "first_seen_utc": "2026-12-01T13:40:03.566Z",
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "identity": {
+    "names": [
+     {
+      "confidence": "high",
+      "evidence": "dhcp",
+      "name": "studio-mac.invalid",
+      "valid_from_utc": "2026-12-01T00:00:00Z",
+      "valid_to_utc": null
+     }
+    ],
+    "state": "resolved"
+   },
+   "last_seen_utc": "2026-12-01T13:49:31.679Z",
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:50:00Z"
+   },
+   "sampling": {
+    "records_with_evidence": "22",
+    "state": "mixed"
+   },
+   "series": [
+    {
+     "as_destination": {
+      "bytes": {
+       "reported_records": "23",
+       "value": "554466"
+      },
+      "packets": {
+       "reported_records": "25",
+       "value": "1114"
+      },
+      "records": "25"
+     },
+     "as_source": {
+      "bytes": {
+       "reported_records": "50",
+       "value": "1393612"
+      },
+      "packets": {
+       "reported_records": "53",
+       "value": "2274"
+      },
+      "records": "53"
+     },
+     "end_utc": "2026-12-01T13:45:00Z",
+     "start_utc": "2026-12-01T13:40:00Z"
+    },
+    {
+     "as_destination": {
+      "bytes": {
+       "reported_records": "3",
+       "value": "56242"
+      },
+      "packets": {
+       "reported_records": "3",
+       "value": "151"
+      },
+      "records": "3"
+     },
+     "as_source": {
+      "bytes": {
+       "reported_records": "5",
+       "value": "69947"
+      },
+      "packets": {
+       "reported_records": "5",
+       "value": "196"
+      },
+      "records": "5"
+     },
+     "end_utc": "2026-12-01T13:50:00Z",
+     "start_utc": "2026-12-01T13:45:00Z"
+    }
+   ]
+  }
+ },
+ {
+  "name": "an address with conflicting names",
+  "scenario": "healthy",
+  "operation": "queryEntity",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "entity": {
+    "kind": "address",
+    "value": "192.0.2.32"
+   }
+  },
+  "status": 200,
+  "response": {
+   "as_destination": {
+    "bytes": {
+     "reported_records": "0",
+     "value": null
+    },
+    "packets": {
+     "reported_records": "0",
+     "value": null
+    },
+    "records": "0"
+   },
+   "as_source": {
+    "bytes": {
+     "reported_records": "1",
+     "value": "40467"
+    },
+    "packets": {
+     "reported_records": "1",
+     "value": "41"
+    },
+    "records": "1"
+   },
+   "bucket_seconds": 300,
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "entity": {
+    "family": 4,
+    "kind": "address",
+    "value": "192.0.2.32"
+   },
+   "first_seen_utc": "2026-12-01T13:40:37.808Z",
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "identity": {
+    "names": [
+     {
+      "confidence": "medium",
+      "evidence": "dhcp",
+      "name": "media-server.invalid",
+      "valid_from_utc": "2026-12-01T00:00:00Z",
+      "valid_to_utc": null
+     },
+     {
+      "confidence": "low",
+      "evidence": "ptr",
+      "name": "old-printer.invalid",
+      "valid_from_utc": "2026-12-01T00:00:00Z",
+      "valid_to_utc": null
+     }
+    ],
+    "state": "conflict"
+   },
+   "last_seen_utc": "2026-12-01T13:40:37.808Z",
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "sampling": {
+    "records_with_evidence": "0",
+    "state": "unresolved"
+   },
+   "series": [
+    {
+     "as_destination": {
+      "bytes": {
+       "reported_records": "0",
+       "value": null
+      },
+      "packets": {
+       "reported_records": "0",
+       "value": null
+      },
+      "records": "0"
+     },
+     "as_source": {
+      "bytes": {
+       "reported_records": "1",
+       "value": "40467"
+      },
+      "packets": {
+       "reported_records": "1",
+       "value": "41"
+      },
+      "records": "1"
+     },
+     "end_utc": "2026-12-01T13:45:00Z",
+     "start_utc": "2026-12-01T13:40:00Z"
+    }
+   ]
+  }
+ },
+ {
+  "name": "an address never seen",
+  "scenario": "healthy",
+  "operation": "queryEntity",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "entity": {
+    "kind": "address",
+    "value": "192.0.2.200"
+   }
+  },
+  "status": 200,
+  "response": {
+   "as_destination": {
+    "bytes": {
+     "reported_records": "0",
+     "value": null
+    },
+    "packets": {
+     "reported_records": "0",
+     "value": null
+    },
+    "records": "0"
+   },
+   "as_source": {
+    "bytes": {
+     "reported_records": "0",
+     "value": null
+    },
+    "packets": {
+     "reported_records": "0",
+     "value": null
+    },
+    "records": "0"
+   },
+   "bucket_seconds": 300,
+   "coverage": {
+    "gaps": [],
+    "gaps_truncated": false,
+    "reasons": [],
+    "state": "complete"
+   },
+   "entity": {
+    "family": 4,
+    "kind": "address",
+    "value": "192.0.2.200"
+   },
+   "first_seen_utc": null,
+   "freshness": {
+    "lag_seconds": 20,
+    "last_receipt_utc": "2026-12-01T14:00:00Z",
+    "newest_window_end_utc": "2026-12-01T14:00:00Z",
+    "stale_after_seconds": 180,
+    "state": "fresh"
+   },
+   "identity": {
+    "names": [],
+    "state": "none"
+   },
+   "last_seen_utc": null,
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "sampling": {
+    "records_with_evidence": "0",
+    "state": "none"
+   },
+   "series": [
+    {
+     "as_destination": {
+      "bytes": {
+       "reported_records": "0",
+       "value": null
+      },
+      "packets": {
+       "reported_records": "0",
+       "value": null
+      },
+      "records": "0"
+     },
+     "as_source": {
+      "bytes": {
+       "reported_records": "0",
+       "value": null
+      },
+      "packets": {
+       "reported_records": "0",
+       "value": null
+      },
+      "records": "0"
+     },
+     "end_utc": "2026-12-01T13:45:00Z",
+     "start_utc": "2026-12-01T13:40:00Z"
+    }
+   ]
+  }
+ },
+ {
+  "name": "signed out",
+  "scenario": "signed-out",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   }
+  },
+  "status": 401,
+  "response": {
+   "error": "sign_in_required"
+  }
+ },
+ {
+  "name": "viewer asks for flows",
+  "scenario": "viewer",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   }
+  },
+  "status": 403,
+  "response": {
+   "error": "forbidden"
+  }
+ },
+ {
+  "name": "detail switched off",
+  "scenario": "aggregate",
+  "operation": "queryRankings",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "dimension": "address"
+  },
+  "status": 403,
+  "response": {
+   "error": "forbidden"
+  }
+ },
+ {
+  "name": "invalid prefix",
+  "scenario": "healthy",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "filter": {
+    "address": [
+     "192.0.2.1/24"
+    ]
+   }
+  },
+  "status": 400,
+  "response": {
+   "error": "invalid_filter"
+  }
+ },
+ {
+  "name": "range too long",
+  "scenario": "healthy",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-11-01T14:00:20Z",
+    "to_utc": "2026-12-01T14:00:20Z"
+   }
+  },
+  "status": 400,
+  "response": {
+   "error": "range_too_long"
+  }
+ },
+ {
+  "name": "cursor from elsewhere",
+  "scenario": "healthy",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   },
+   "cursor": "bm90LWEtY3Vyc29y"
+  },
+  "status": 400,
+  "response": {
+   "error": "invalid_cursor"
+  }
+ },
+ {
+  "name": "store failing",
+  "scenario": "error",
+  "operation": "queryFlows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   }
+  },
+  "status": 503,
+  "response": {
+   "error": "unavailable"
+  }
+ },
+ {
+  "name": "query timed out",
+  "scenario": "timeout",
+  "operation": "queryWindows",
+  "request": {
+   "range": {
+    "from_utc": "2026-12-01T13:40:00Z",
+    "to_utc": "2026-12-01T13:42:00Z"
+   }
+  },
+  "status": 504,
+  "response": {
+   "error": "timeout"
+  }
+ },
+ {
+  "name": "throttled",
+  "scenario": "throttled",
+  "operation": "getStatus",
+  "request": null,
+  "status": 429,
+  "response": {
+   "error": "too_many_requests"
+  }
+ }
+]
