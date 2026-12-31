@@ -83,28 +83,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Look for the entry point
-        id: entry
+      - name: Read the Go version from the Dockerfile
+        id: go
         run: |
-          if [ -f contracts/summary-v1/go.mod ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=Contract checks not run::contracts/summary-v1 is not on this branch."
-          fi
           version=$(grep -oP '^FROM golang:\K[0-9.]+' Dockerfile)
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: steps.entry.outputs.found
         with:
-          go-version: ${{ steps.entry.outputs.version }}
+          go-version: ${{ steps.go.outputs.version }}
           cache: false
+      # A separate Go module, so the collector job does not cover it.
       - name: Check the summary v1 contract
-        if: steps.entry.outputs.found
         working-directory: contracts/summary-v1
         run: |
           go mod download
           go mod verify
           go vet ./...
+          go test -count=1 ./...
           go run .
 
   dashboard:
@@ -116,29 +111,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Look for the entry point
-        id: entry
-        run: |
-          if [ -f dashboard/package.json ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=Dashboard checks not run::dashboard is not on this branch."
-          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.entry.outputs.found
         with:
-          node-version: 22.24.0
+          node-version: 24.24.0 # exact integer checks need Node 24
       - name: Unit tests
-        if: steps.entry.outputs.found
         working-directory: dashboard
         run: npm test
+      - name: Check the parser against the contract cases
+        working-directory: contracts/summary-v1
+        run: node --test dashboard.test.cjs
       - name: Install the test browser outside the checkout
-        if: steps.entry.outputs.found
         run: |
           npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - name: Browser tests
-        if: steps.entry.outputs.found
         working-directory: dashboard
         run: NODE_PATH="$RUNNER_TEMP/pw/node_modules" npm run test:browser
 
