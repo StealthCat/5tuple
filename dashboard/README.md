@@ -62,7 +62,7 @@ On Windows, set `$env:NODE_PATH` to the equivalent absolute `node_modules` path 
 | Table | Covered in browser | table/tests/browser.js |
 | Charts | charts/tests/model.test.js | charts/tests/browser.js |
 
-The runner prints each entry and stops on failure. Viewer, shared UI, onboarding and account are mandatory. Shell, table and charts run when their directories exist, including on the PR that adds each one. Missing test files inside an included component fail the command. Retire all three `incoming` flags together once all three components are integrated and verified on main (#74).
+Every test entry listed above is required. The runner prints each entry and stops on the first failure, including a missing component directory or test file.
 
 The viewer checks the documented summary example with LF and CRLF and rejects absent, empty and malformed examples. All browser suites use offline Chromium contexts with synthetic files. Run the package commands instead of invoking individual browser scripts directly. The runner copies the dashboard to a fresh temporary directory, excludes old PNGs, requires each browser suite to load a local page and removes the copy even after failure. Viewer, UI, shell, table and chart scripts must produce fresh PNGs inside the copy. Onboarding and account must leave their screenshot directories untouched during ordinary runs. Existing chart SVG baselines remain inputs.
 
