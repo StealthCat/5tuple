@@ -103,7 +103,7 @@ func TestLoopback(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	var buf bytes.Buffer
-	if err := collect(ctx, sock, source.Addr(), 50*time.Millisecond, &buf); err != nil {
+	if err := collect(ctx, sock, source.Addr(), 50*time.Millisecond, &buf, nil); err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
