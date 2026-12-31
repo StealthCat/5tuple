@@ -121,9 +121,10 @@ def decode(data, known, c):
 
 def main():
     bind, exporter, interval = config()
+    # The harness takes the UDP socket as the sign of readiness, so it comes last.
+    web = http.server.HTTPServer((bind, 0), http.server.BaseHTTPRequestHandler) if FAULT == "web" else None
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("0.0.0.0" if FAULT == "wildcard-bind" else bind, 2055))
-    web = http.server.HTTPServer((bind, 0), http.server.BaseHTTPRequestHandler) if FAULT == "web" else None
     print("stand-in collector ready", file=sys.stderr, flush=True)
     stopping = []
     if FAULT != "abrupt-stop":

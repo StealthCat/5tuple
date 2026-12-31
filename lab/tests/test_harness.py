@@ -3,6 +3,7 @@ import json
 import os
 import struct
 import sys
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -127,6 +128,68 @@ class EndToEnd(unittest.TestCase):
     def test_wildcard_bind_is_caught(self):
         fault, section, expected = WILDCARD
         self.assertIn(expected, [r["check"] for r in run_stub(1, fault, section)])
+
+
+# Runs the stand-in, but its web listener reports to a directory when it is
+# about to open and then waits there for permission.
+HELD_LISTENER = """
+import http.server, os, runpy, sys, time
+stub, gate = sys.argv[1:]
+class Held(http.server.HTTPServer):
+    def __init__(self, *args):
+        open(os.path.join(gate, "waiting"), "w").close()
+        while not os.path.exists(os.path.join(gate, "open")):
+            time.sleep(0.01)
+        super().__init__(*args)
+http.server.HTTPServer = Held
+runpy.run_path(stub, run_name="__main__")
+"""
+LISTENER_CHECK = FAULTS["web"][1][0]
+
+
+class HeldLab(Lab):
+    """Lets the listener open only after the harness has reacted to its absence.
+
+    Either the harness polled and rightly found the stand-in not ready, or it
+    went ahead and judged the listeners. The order of events decides, not timing.
+    """
+    gate = held = None
+
+    def allow(self):
+        open(os.path.join(self.gate, "open"), "w").close()
+
+    def target_sockets(self):
+        waiting = os.path.exists(os.path.join(self.gate, "waiting"))
+        found = super().target_sockets()
+        if waiting and not found[0]:
+            self.held = True
+            self.allow()
+        return found
+
+    def check(self, name, *args, **kw):
+        if name == LISTENER_CHECK:
+            self.allow()
+        return super().check(name, *args, **kw)
+
+
+class DelayedStartup(unittest.TestCase):
+    def run_held(self, net, fault):
+        bind, exporter, _ = addresses(net)
+        settings = {"FLOWWATCH_BIND": bind, "FLOWWATCH_EXPORTER": exporter, "FLOWWATCH_INTERVAL": "2s"}
+        with tempfile.TemporaryDirectory(prefix="flowlab-") as gate:
+            target = ProcessTarget([sys.executable, "-c", HELD_LISTENER, STUB, gate], settings, {"LAB_STUB_FAULT": fault})
+            lab = HeldLab(target, 2, ("runtime",), say=lambda _: None, net=net)
+            lab.gate = gate
+            return lab, [r["check"] for r in lab.run() if r["status"] == "FAIL"]
+
+    def test_slow_listener_is_still_caught(self):
+        lab, failed = self.run_held(1, "web")
+        self.assertEqual(failed, [LISTENER_CHECK])
+        self.assertTrue(lab.held, "the listener was never held back")
+
+    def test_healthy_stand_in_still_passes(self):
+        _, failed = self.run_held(2, "")
+        self.assertEqual(failed, [])
 
 
 if __name__ == "__main__":
