@@ -1,0 +1,2188 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "FlowWatch read API",
+    "version": "1.0.0",
+    "description": "Read-only queries for the private live service. See README.md for the rules that a schema cannot express."
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "security": [
+    {
+      "session": []
+    }
+  ],
+  "paths": {
+    "/api/v1/status": {
+      "get": {
+        "operationId": "getStatus",
+        "summary": "What this account can use, and how fresh the data is",
+        "x-permission": "read_summary",
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Status"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it ended.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This account may not do this, or the feature is off. The two are not told apart.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. See Retry-After.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The data store is failing. This is not an empty result.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The query took too long. Try a shorter range.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/windows/query": {
+      "post": {
+        "operationId": "queryWindows",
+        "summary": "Aggregate windows over time",
+        "description": "A window belongs to the range and bucket that hold its start, and is always counted whole. Adjacent ranges therefore never count it twice.",
+        "x-permission": "read_summary",
+        "x-max-range-seconds": 2592000,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WindowsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WindowsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, range, filter or cursor is not valid.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it ended.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This account may not do this, or the feature is off. The two are not told apart.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The cursor is too old. Start again without it.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 16 KiB.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body must be application/json.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. See Retry-After.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The data store is failing. This is not an empty result.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The query took too long. Try a shorter range.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/rankings/query": {
+      "post": {
+        "operationId": "queryRankings",
+        "summary": "Top values of one dimension",
+        "x-permission": "read_detail",
+        "x-max-range-seconds": 86400,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RankingsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RankingsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, range, filter or cursor is not valid.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it ended.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This account may not do this, or the feature is off. The two are not told apart.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 16 KiB.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body must be application/json.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. See Retry-After.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The data store is failing. This is not an empty result.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The query took too long. Try a shorter range.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/flows/query": {
+      "post": {
+        "operationId": "queryFlows",
+        "summary": "Individual observed flows",
+        "description": "Pages come from one snapshot. Flows that arrive later do not shift them.",
+        "x-permission": "read_detail",
+        "x-max-range-seconds": 86400,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlowsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, range, filter or cursor is not valid.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it ended.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This account may not do this, or the feature is off. The two are not told apart.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The cursor is too old. Start again without it.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 16 KiB.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body must be application/json.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. See Retry-After.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The data store is failing. This is not an empty result.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The query took too long. Try a shorter range.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/entities/query": {
+      "post": {
+        "operationId": "queryEntity",
+        "summary": "One address over time",
+        "description": "An address that was never seen returns zeros, not an error. For its peers, protocols or flows, use the other queries with an address filter.",
+        "x-permission": "read_detail",
+        "x-max-range-seconds": 86400,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EntityRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EntityResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body, range, filter or cursor is not valid.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No session, or it ended.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "This account may not do this, or the feature is off. The two are not told apart.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over 16 KiB.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body must be application/json.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests. See Retry-After.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              },
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The data store is failing. This is not an empty result.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The query took too long. Try a shorter range.",
+            "headers": {
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "session": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-flowwatch",
+        "description": "Set by the sign-in service."
+      }
+    },
+    "schemas": {
+      "Utc": {
+        "description": "RFC 3339 in UTC, with uppercase T and Z.",
+        "type": "string",
+        "format": "date-time",
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]([.][0-9]{1,9})?Z$"
+      },
+      "Counter": {
+        "description": "Exact unsigned decimal in a string. A total can exceed 2^64, so parse it with BigInt or another exact type, never as a JavaScript number.",
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]{0,38})$"
+      },
+      "SourceId": {
+        "description": "Opaque alias of a configured exporter. Never an address or name.",
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+      },
+      "Cursor": {
+        "description": "Opaque. Send it back unchanged with the same request.",
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      },
+      "Range": {
+        "description": "Includes from_utc, excludes to_utc.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "from_utc",
+          "to_utc"
+        ],
+        "properties": {
+          "from_utc": {
+            "$ref": "#/components/schemas/Utc"
+          },
+          "to_utc": {
+            "$ref": "#/components/schemas/Utc"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "description": "Stable code. Errors never repeat input.",
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "invalid_range",
+              "range_too_long",
+              "invalid_filter",
+              "invalid_cursor",
+              "cursor_expired",
+              "sign_in_required",
+              "forbidden",
+              "json_required",
+              "too_many_requests",
+              "unavailable",
+              "timeout"
+            ]
+          }
+        }
+      },
+      "Freshness": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "newest_window_end_utc",
+          "last_receipt_utc",
+          "lag_seconds",
+          "stale_after_seconds"
+        ],
+        "properties": {
+          "state": {
+            "description": "stale when lag_seconds is over stale_after_seconds. empty when no window is stored.",
+            "enum": [
+              "fresh",
+              "stale",
+              "empty"
+            ]
+          },
+          "newest_window_end_utc": {
+            "description": "Latest stored window, idle or not.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Utc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_receipt_utc": {
+            "description": "End of the latest window with datagrams from the exporter.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Utc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "lag_seconds": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stale_after_seconds": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        }
+      },
+      "CapabilityState": {
+        "description": "available: ready to use. disabled: switched off by policy. not_permitted: this account may not use it, whether or not it is switched on. unavailable: switched on, but its backend is failing.",
+        "enum": [
+          "available",
+          "disabled",
+          "not_permitted",
+          "unavailable"
+        ]
+      },
+      "Status": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "now_utc",
+          "capabilities",
+          "freshness",
+          "sources",
+          "retention",
+          "limits"
+        ],
+        "properties": {
+          "now_utc": {
+            "description": "Server clock. Use it for relative ranges instead of the browser clock.",
+            "$ref": "#/components/schemas/Utc"
+          },
+          "capabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "summary_windows",
+              "rankings",
+              "flows",
+              "entities",
+              "identity",
+              "export"
+            ],
+            "properties": {
+              "summary_windows": {
+                "$ref": "#/components/schemas/CapabilityState"
+              },
+              "rankings": {
+                "$ref": "#/components/schemas/CapabilityState"
+              },
+              "flows": {
+                "$ref": "#/components/schemas/CapabilityState"
+              },
+              "entities": {
+                "$ref": "#/components/schemas/CapabilityState"
+              },
+              "identity": {
+                "$ref": "#/components/schemas/CapabilityState"
+              },
+              "export": {
+                "$ref": "#/components/schemas/CapabilityState"
+              }
+            }
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source_id",
+                "freshness"
+              ],
+              "properties": {
+                "source_id": {
+                  "$ref": "#/components/schemas/SourceId"
+                },
+                "freshness": {
+                  "$ref": "#/components/schemas/Freshness"
+                }
+              }
+            },
+            "maxItems": 100
+          },
+          "retention": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "summary_seconds",
+              "detail_seconds"
+            ],
+            "properties": {
+              "summary_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2592000
+              },
+              "detail_seconds": {
+                "description": "null unless this account can use flows.",
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 86400
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "summary_range_seconds",
+              "detail_range_seconds",
+              "windows_page",
+              "flows_page",
+              "rankings"
+            ],
+            "properties": {
+              "summary_range_seconds": {
+                "const": 2592000
+              },
+              "detail_range_seconds": {
+                "const": 86400
+              },
+              "windows_page": {
+                "const": 5000
+              },
+              "flows_page": {
+                "const": 200
+              },
+              "rankings": {
+                "const": 100
+              }
+            }
+          }
+        }
+      },
+      "SummaryCounts": {
+        "description": "The summary v1 counts with the same meanings and denominators, as exact strings. Zero octets can mean the field was absent. Never bandwidth.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "datagrams",
+          "rejected",
+          "invalid",
+          "missing_template",
+          "templates",
+          "options",
+          "records",
+          "ipv4",
+          "ipv6",
+          "vlan",
+          "interfaces",
+          "sampling",
+          "octets"
+        ],
+        "properties": {
+          "datagrams": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "rejected": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "invalid": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "missing_template": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "templates": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "options": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "records": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "ipv4": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "ipv6": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "vlan": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "interfaces": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "sampling": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "octets": {
+            "$ref": "#/components/schemas/Counter"
+          }
+        }
+      },
+      "Coverage": {
+        "description": "Received data only. Losses before the collector are invisible, and complete does not mean that every packet was seen.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "reasons",
+          "gaps",
+          "gaps_truncated"
+        ],
+        "properties": {
+          "state": {
+            "description": "complete: the whole range has data. none: no data at all, so activity is unknown.",
+            "enum": [
+              "complete",
+              "partial",
+              "none"
+            ]
+          },
+          "reasons": {
+            "description": "Why coverage is not complete. Empty when it is.",
+            "type": "array",
+            "items": {
+              "enum": [
+                "missing",
+                "expired",
+                "not_yet",
+                "detail_loss"
+              ]
+            },
+            "uniqueItems": true
+          },
+          "gaps": {
+            "description": "Time with no stored window. Draw it as unknown, never as zero.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source_id",
+                "start_utc",
+                "end_utc",
+                "reason"
+              ],
+              "properties": {
+                "source_id": {
+                  "$ref": "#/components/schemas/SourceId"
+                },
+                "start_utc": {
+                  "$ref": "#/components/schemas/Utc"
+                },
+                "end_utc": {
+                  "$ref": "#/components/schemas/Utc"
+                },
+                "reason": {
+                  "description": "missing: no usable window. expired: past retention. not_yet: after the newest window.",
+                  "enum": [
+                    "missing",
+                    "expired",
+                    "not_yet"
+                  ]
+                }
+              }
+            },
+            "maxItems": 1000
+          },
+          "gaps_truncated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "WindowRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "start_utc",
+          "end_utc",
+          "windows",
+          "covered_seconds",
+          "counts"
+        ],
+        "properties": {
+          "source_id": {
+            "$ref": "#/components/schemas/SourceId"
+          },
+          "start_utc": {
+            "$ref": "#/components/schemas/Utc"
+          },
+          "end_utc": {
+            "$ref": "#/components/schemas/Utc"
+          },
+          "windows": {
+            "description": "Collector windows in this row.",
+            "type": "integer",
+            "minimum": 1
+          },
+          "covered_seconds": {
+            "description": "Sum of their real durations. Divide counts by this for a rate, not by the length of the row.",
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "counts": {
+            "$ref": "#/components/schemas/SummaryCounts"
+          }
+        }
+      },
+      "WindowsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "range"
+        ],
+        "properties": {
+          "range": {
+            "description": "At most 30 days.",
+            "$ref": "#/components/schemas/Range"
+          },
+          "source_id": {
+            "$ref": "#/components/schemas/SourceId"
+          },
+          "bucket_seconds": {
+            "description": "Omit for one row per collector window. Buckets align to the Unix epoch in UTC.",
+            "enum": [
+              300,
+              3600,
+              86400
+            ]
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5000,
+            "default": 5000
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          }
+        }
+      },
+      "WindowsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "range",
+          "rows",
+          "totals",
+          "coverage",
+          "freshness",
+          "next_cursor"
+        ],
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/Range"
+          },
+          "rows": {
+            "description": "Ordered by start_utc, then source_id. An idle window is a row of zeros. A bucket with no window has no row.",
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WindowRow"
+            },
+            "maxItems": 5000
+          },
+          "totals": {
+            "description": "The whole range, not only this page.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "windows",
+              "covered_seconds",
+              "counts"
+            ],
+            "properties": {
+              "windows": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "covered_seconds": {
+                "type": "number",
+                "minimum": 0
+              },
+              "counts": {
+                "$ref": "#/components/schemas/SummaryCounts"
+              }
+            }
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/Coverage"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Filter": {
+        "description": "Values in one key are alternatives. Different keys must all match. A flow whose field is absent, unknown or unsupported never matches that key.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+          "address": {
+            "description": "Source or destination. An IPv4 or IPv6 literal, or a CIDR prefix with no host bits set.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "maxLength": 49
+            }
+          },
+          "src_addr": {
+            "description": "As address, source only.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "maxLength": 49
+            }
+          },
+          "dst_addr": {
+            "description": "As address, destination only.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "maxLength": 49
+            }
+          },
+          "family": {
+            "description": "IP version.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                4,
+                6
+              ]
+            }
+          },
+          "protocol": {
+            "description": "IP protocol number.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "port": {
+            "description": "Source or destination port.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            }
+          },
+          "src_port": {
+            "description": "Source port.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            }
+          },
+          "dst_port": {
+            "description": "Destination port.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 65535
+            }
+          },
+          "interface": {
+            "description": "Ingress or egress interface index.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          "vlan": {
+            "description": "Ingress or egress VLAN. 0 is an observed value.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4094
+            }
+          },
+          "direction": {
+            "description": "Direction at the observation point. Not upload or download.",
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "ingress",
+                "egress"
+              ]
+            }
+          }
+        },
+        "minProperties": 1
+      },
+      "Measure": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "value",
+          "reported_records"
+        ],
+        "properties": {
+          "value": {
+            "description": "Sum over the records that reported it. null when none did, which is not zero.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Counter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reported_records": {
+            "description": "How many records reported it.",
+            "$ref": "#/components/schemas/Counter"
+          }
+        }
+      },
+      "DetailTotals": {
+        "description": "Observed records after removing replays. Never scaled for sampling.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "records",
+          "bytes",
+          "packets"
+        ],
+        "properties": {
+          "records": {
+            "$ref": "#/components/schemas/Counter"
+          },
+          "bytes": {
+            "description": "Sum of bytes_delta. Cumulative totals are never added.",
+            "$ref": "#/components/schemas/Measure"
+          },
+          "packets": {
+            "description": "Sum of packets_delta.",
+            "$ref": "#/components/schemas/Measure"
+          }
+        }
+      },
+      "Sampling": {
+        "description": "Counts are observed values. Do not multiply them by a sampling rate.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "records_with_evidence"
+        ],
+        "properties": {
+          "state": {
+            "description": "none: no records. unresolved: no record has usable evidence, so sampling is unknown. reported: every record has evidence. mixed: only some do.",
+            "enum": [
+              "unresolved",
+              "reported",
+              "mixed",
+              "none"
+            ]
+          },
+          "records_with_evidence": {
+            "$ref": "#/components/schemas/Counter"
+          }
+        }
+      },
+      "Dimension": {
+        "description": "address, interface and vlan combine both sides. A record then counts once for each distinct value it carries, so those items can add up to more than the total.",
+        "enum": [
+          "address",
+          "src_addr",
+          "dst_addr",
+          "protocol",
+          "dst_port",
+          "interface",
+          "vlan"
+        ]
+      },
+      "RankingItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "totals",
+          "peers",
+          "last_seen_utc"
+        ],
+        "properties": {
+          "key": {
+            "description": "A literal address, or a number for the other dimensions.",
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 45
+              },
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              }
+            ]
+          },
+          "totals": {
+            "$ref": "#/components/schemas/DetailTotals"
+          },
+          "peers": {
+            "description": "Distinct addresses on the other side. null unless the dimension is an address.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Counter"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_seen_utc": {
+            "$ref": "#/components/schemas/Utc"
+          }
+        }
+      },
+      "RankingsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "range",
+          "dimension"
+        ],
+        "properties": {
+          "range": {
+            "description": "At most 24 hours.",
+            "$ref": "#/components/schemas/Range"
+          },
+          "dimension": {
+            "$ref": "#/components/schemas/Dimension"
+          },
+          "order_by": {
+            "enum": [
+              "records",
+              "bytes",
+              "packets",
+              "peers",
+              "last_seen"
+            ],
+            "default": "records",
+            "description": "Descending. Ties and missing values sort by key. peers needs an address dimension."
+          },
+          "filter": {
+            "$ref": "#/components/schemas/Filter"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 10
+          }
+        }
+      },
+      "RankingsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "range",
+          "dimension",
+          "items",
+          "total_keys",
+          "totals",
+          "without_key",
+          "sampling",
+          "coverage",
+          "freshness"
+        ],
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/Range"
+          },
+          "dimension": {
+            "$ref": "#/components/schemas/Dimension"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RankingItem"
+            },
+            "maxItems": 100
+          },
+          "total_keys": {
+            "description": "Distinct keys before the limit.",
+            "$ref": "#/components/schemas/Counter"
+          },
+          "totals": {
+            "description": "Every matching record, listed or not. Use as the denominator for a share.",
+            "$ref": "#/components/schemas/DetailTotals"
+          },
+          "without_key": {
+            "description": "Matching records where the dimension was absent, unknown or unsupported.",
+            "$ref": "#/components/schemas/Counter"
+          },
+          "sampling": {
+            "$ref": "#/components/schemas/Sampling"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/Coverage"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      },
+      "FlowRow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "observed_utc",
+          "observed_from",
+          "received_utc",
+          "source_id",
+          "flow"
+        ],
+        "properties": {
+          "id": {
+            "description": "Opaque and stable while the flow is retained. Safe as a list key, not a link.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{8,64}$"
+          },
+          "observed_utc": {
+            "$ref": "#/components/schemas/Utc"
+          },
+          "observed_from": {
+            "description": "Which clock gave observed_utc: flow end, else flow start, else export time.",
+            "enum": [
+              "end",
+              "start",
+              "export"
+            ]
+          },
+          "received_utc": {
+            "$ref": "#/components/schemas/Utc"
+          },
+          "source_id": {
+            "$ref": "#/components/schemas/SourceId"
+          },
+          "flow": {
+            "description": "The flow v1 fields. A missing key was absent. Strings unknown and unsupported are not values.",
+            "$ref": "../flow-v1/schema.json#/$defs/flow"
+          }
+        }
+      },
+      "FlowsRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "range"
+        ],
+        "properties": {
+          "range": {
+            "description": "At most 24 hours, compared with observed_utc.",
+            "$ref": "#/components/schemas/Range"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/Filter"
+          },
+          "order_by": {
+            "enum": [
+              "observed",
+              "bytes",
+              "packets"
+            ],
+            "default": "observed",
+            "description": "Descending, then by id. Flows without the value come last."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50
+          },
+          "cursor": {
+            "$ref": "#/components/schemas/Cursor"
+          }
+        }
+      },
+      "FlowsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "range",
+          "flows",
+          "totals",
+          "sampling",
+          "coverage",
+          "freshness",
+          "next_cursor"
+        ],
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/Range"
+          },
+          "flows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FlowRow"
+            },
+            "maxItems": 200
+          },
+          "totals": {
+            "description": "Every matching flow, not only this page.",
+            "$ref": "#/components/schemas/DetailTotals"
+          },
+          "sampling": {
+            "$ref": "#/components/schemas/Sampling"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/Coverage"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "Identity": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "names"
+        ],
+        "properties": {
+          "state": {
+            "description": "none: sources answered but had no name. conflict: sources disagree, so show the address.",
+            "enum": [
+              "disabled",
+              "unavailable",
+              "none",
+              "resolved",
+              "conflict"
+            ]
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "description": "Untrusted text. A name applies only to its validity period.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "evidence",
+                "confidence",
+                "valid_from_utc",
+                "valid_to_utc"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 253
+                },
+                "evidence": {
+                  "enum": [
+                    "dhcp",
+                    "ptr",
+                    "inventory"
+                  ]
+                },
+                "confidence": {
+                  "enum": [
+                    "high",
+                    "medium",
+                    "low"
+                  ]
+                },
+                "valid_from_utc": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Utc"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "valid_to_utc": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Utc"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "maxItems": 20
+          }
+        }
+      },
+      "EntityRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entity",
+          "range"
+        ],
+        "properties": {
+          "entity": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "value"
+            ],
+            "properties": {
+              "kind": {
+                "const": "address"
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 45,
+                "description": "One IPv4 or IPv6 literal."
+              }
+            }
+          },
+          "range": {
+            "description": "At most 24 hours.",
+            "$ref": "#/components/schemas/Range"
+          },
+          "bucket_seconds": {
+            "enum": [
+              60,
+              300,
+              3600
+            ],
+            "default": 300
+          }
+        }
+      },
+      "EntityResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "range",
+          "entity",
+          "identity",
+          "first_seen_utc",
+          "last_seen_utc",
+          "as_source",
+          "as_destination",
+          "series",
+          "bucket_seconds",
+          "sampling",
+          "coverage",
+          "freshness"
+        ],
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/Range"
+          },
+          "entity": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "value",
+              "family"
+            ],
+            "properties": {
+              "kind": {
+                "const": "address"
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 45
+              },
+              "family": {
+                "enum": [
+                  4,
+                  6
+                ]
+              }
+            }
+          },
+          "identity": {
+            "$ref": "#/components/schemas/Identity"
+          },
+          "first_seen_utc": {
+            "description": "Within the range. null when nothing was observed.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Utc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_seen_utc": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Utc"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "as_source": {
+            "$ref": "#/components/schemas/DetailTotals"
+          },
+          "as_destination": {
+            "$ref": "#/components/schemas/DetailTotals"
+          },
+          "series": {
+            "description": "Every bucket that overlaps received data, including ones with zero records. A bucket with no data has no row; see coverage.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "start_utc",
+                "end_utc",
+                "as_source",
+                "as_destination"
+              ],
+              "properties": {
+                "start_utc": {
+                  "$ref": "#/components/schemas/Utc"
+                },
+                "end_utc": {
+                  "$ref": "#/components/schemas/Utc"
+                },
+                "as_source": {
+                  "$ref": "#/components/schemas/DetailTotals"
+                },
+                "as_destination": {
+                  "$ref": "#/components/schemas/DetailTotals"
+                }
+              }
+            },
+            "maxItems": 1441
+          },
+          "bucket_seconds": {
+            "enum": [
+              60,
+              300,
+              3600
+            ]
+          },
+          "sampling": {
+            "$ref": "#/components/schemas/Sampling"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/Coverage"
+          },
+          "freshness": {
+            "$ref": "#/components/schemas/Freshness"
+          }
+        }
+      }
+    }
+  }
+}
