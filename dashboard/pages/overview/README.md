@@ -29,7 +29,7 @@ overview.leave();              // when another page is shown; coming back checks
 overview.filter();             // for the investigation page
 ```
 
-- Page links are `a[data-page]`, as in the shell.
+- Page links are plain `#page=…` links. The drill-down has the id `drill`, which the shell already treats specially: Back returns to the frozen view.
 - The overview keeps one random number in `history.state.flowFilter`. The shell must keep that key when it replaces the state of an entry.
 - `thresholds` overrides the defaults below.
 

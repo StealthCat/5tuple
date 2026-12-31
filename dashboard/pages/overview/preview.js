@@ -29,7 +29,7 @@
     render();
   }
   document.addEventListener('click', e => {
-    const a = e.target.closest('a[data-page]');
+    const a = e.target.closest('a[href^="#"]');
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button) return;
     e.preventDefault(); go(parse(a.hash)); $('title').focus();
   });

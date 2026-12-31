@@ -18,8 +18,7 @@ const FlowOverview = (() => {
   }
   function link(text, view, id) {
     const a = el('a', 'fw-button fw-button--quiet', text, ' ', UI.icon('arrow'));
-    a.dataset.page = view.page; // the shell turns clicks on [data-page] into navigation
-    a.href = FlowView.link(view);
+    a.href = FlowView.link(view); // a plain fragment link. The shell rewrites every [data-page] link to its own range.
     if (id) a.id = id;
     return a;
   }
