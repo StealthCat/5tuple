@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Device rankings · FlowWatch</title>
+<link rel="icon" href="../ui/mark.svg">
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/components.css">
+<link rel="stylesheet" href="table.css">
+<script src="../ui/ui.js"></script>
+<script defer src="table.js"></script>
+<script defer src="demo.js"></script>
+</head>
+<body>
+<a class="fw-skip" href="#main">Skip to content</a>
+<header class="fw-header"><div class="fw-header__bar">
+  <a class="fw-brand" href="#main"><img src="../ui/mark.svg" alt="">FlowWatch</a>
+  <span class="fw-header__tools">Synthetic demo</span>
+</div></header>
+<main class="fw-main" id="main" tabindex="-1">
+  <div class="heading">
+    <h1>Device rankings</h1>
+    <select class="fw-input" data-fw-theme aria-label="Theme">
+      <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+    </select>
+  </div>
+  <p class="fw-muted">Observed records · 1 Dec 2026, 12:00–13:00 UTC</p>
+  <section class="fw-card investigation" aria-label="Device investigation">
+    <div class="controls">
+      <input class="fw-input" type="search" id="filter" aria-label="Filter devices" placeholder="Filter by device, address or network">
+      <button class="fw-button" id="density" aria-pressed="false">Compact</button>
+      <button class="fw-button" id="columns" data-fw-open="chooser">Columns</button>
+      <select class="fw-input" id="order" aria-label="Sort order"></select>
+    </div>
+    <a class="fw-skip" href="#pager">Skip to pagination</a>
+    <div class="fw-table-wrap" role="region" aria-label="Device results" tabindex="0">
+      <table class="fw-table" aria-label="Device rankings"><thead></thead><tbody></tbody></table>
+    </div>
+    <footer id="pager" tabindex="-1">
+      <span role="status"></span>
+      <button class="fw-button" id="prev">Previous</button>
+      <button class="fw-button" id="next">Next</button>
+    </footer>
+    <dialog class="fw-dialog" id="chooser" aria-labelledby="choose-title">
+      <h2 id="choose-title">Visible columns</h2>
+      <p class="fw-muted">The identifier stays pinned. Narrow screens show the first enabled metric. Open a row for all fields.</p>
+      <div id="choices"></div>
+      <button class="fw-button fw-button--primary" data-fw-close>Done</button>
+    </dialog>
+    <dialog class="fw-dialog" id="detail" aria-labelledby="detail-title">
+      <h2 id="detail-title"></h2>
+      <dl class="fw-metrics"></dl>
+      <button class="fw-button fw-button--primary" data-fw-close>Back to results</button>
+    </dialog>
+  </section>
+  <p class="fw-muted hint">Select a device name for details. Use ↑ and ↓ between names, Enter to open and Esc to return. Bars compare record counts with the highest count in the dataset.</p>
+</main>
+</body>
+</html>

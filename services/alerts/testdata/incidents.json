@@ -1,0 +1,62 @@
+[
+  {
+    "kind": "stall", "threshold": 30, "clear": 0, "hold": 30,
+    "events": [
+      {"at":10,"op":"idle","want":"resolved"},
+      {"at":40,"op":"tick","want":"pending"},
+      {"at":70,"op":"tick","want":"active"},
+      {"at":70,"op":"tick","want":"active"},
+      {"at":71,"op":"ack","want":"acknowledged"},
+      {"at":72,"op":"ack","want":"acknowledged"},
+      {"at":80,"op":"idle","want":"resolved"},
+      {"at":90,"op":"quiet","want":"resolved"},
+      {"at":800,"op":"tick","want":"resolved"},
+      {"at":810,"op":"resume","want":"resolved"},
+      {"at":830,"op":"tick","want":"resolved"},
+      {"at":840,"op":"tick","want":"pending"},
+      {"at":850,"op":"idle","want":"resolved"}
+    ]
+  },
+  {
+    "kind": "decode", "threshold": 0.2, "clear": 0.05, "hold": 20,
+    "events": [
+      {"at":10,"op":"errors","want":"pending"},
+      {"at":10,"op":"errors","want":"pending"},
+      {"at":20,"op":"errors","want":"active"},
+      {"at":21,"op":"ack","want":"acknowledged"},
+      {"at":30,"op":"gray","want":"acknowledged"},
+      {"at":40,"op":"idle","want":"acknowledged"},
+      {"at":50,"op":"normal","want":"resolved"},
+      {"at":60,"op":"errors","want":"resolved"},
+      {"at":70,"op":"errors","want":"pending"},
+      {"at":80,"op":"errors","want":"active"},
+      {"at":90,"op":"normal","want":"resolved"},
+      {"at":110,"op":"errors","want":"resolved"},
+      {"at":120,"op":"errors","want":"pending"},
+      {"at":130,"op":"quiet","want":"resolved"},
+      {"at":140,"op":"errors","want":"resolved"},
+      {"at":150,"op":"resume","want":"resolved"},
+      {"at":160,"op":"normal","want":"resolved"}
+    ]
+  },
+  {
+    "kind": "volume", "threshold": 3, "clear": 1.5, "hold": 20,
+    "events": [
+      {"at":10,"op":"unknown","want":"resolved"},
+      {"at":20,"op":"normal","want":"resolved"},
+      {"at":30,"op":"normal","want":"resolved"},
+      {"at":40,"op":"normal","want":"resolved"},
+      {"at":50,"op":"spike","want":"pending"},
+      {"at":60,"op":"changed","want":"resolved"},
+      {"at":70,"op":"changed","want":"resolved"},
+      {"at":80,"op":"changed","want":"resolved"},
+      {"at":90,"op":"spike2","want":"pending"},
+      {"at":100,"op":"spike2","want":"active"},
+      {"at":100,"op":"spike2","want":"active"},
+      {"at":110,"op":"spike2","want":"active"},
+      {"at":120,"op":"changed","want":"resolved"},
+      {"at":130,"op":"errors","want":"resolved"},
+      {"at":140,"op":"idle","want":"resolved"}
+    ]
+  }
+]

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Choose a source · FlowWatch</title>
+<link rel="icon" href="../ui/mark.svg">
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/components.css">
+<link rel="stylesheet" href="style.css">
+<script src="../ui/ui.js"></script>
+<script defer src="source.js"></script>
+<script defer src="setup.js"></script>
+</head>
+<body>
+<header class="fw-header">
+  <div class="fw-header__bar">
+    <div class="fw-brand"><img src="../ui/mark.svg" alt="">FlowWatch</div>
+    <button id="help" class="fw-header__tools" data-fw-open="guide" aria-haspopup="dialog"><span data-fw-icon="info"></span>Help</button>
+  </div>
+</header>
+<main class="fw-main">
+  <h1>Choose a data source</h1>
+  <p class="intro">Check what the collector can see before exploring traffic.</p>
+  <div class="layout">
+    <div class="fw-stack choices">
+      <section aria-label="Data sources" class="fw-stack">
+        <button id="demo" class="choice fw-card" aria-pressed="true">
+          <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8"/></svg>
+          <span>Synthetic demo<small>Explore an invented minute of traffic.</small></span>
+        </button>
+        <button id="file" class="choice fw-card" aria-pressed="false">
+          <span data-fw-icon="file"></span>
+          <span>Local file<small id="file-label">Choose a summary v1 JSON Lines file.</small></span>
+        </button>
+        <input id="input" type="file" accept=".jsonl,.ndjson,.txt,.json" hidden>
+        <button id="live" class="choice fw-card" aria-pressed="false">
+          <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
+          <span>Configured live source<small>Simulated feed · No gateway connection</small></span>
+        </button>
+      </section>
+      <div id="actions" class="fw-row" hidden>
+        <button id="replace" class="fw-button">Replace file</button>
+        <button id="clear" class="fw-button fw-button--danger">Clear import</button>
+      </div>
+      <div id="failure" class="fw-notice fw-bad" role="alert" hidden>
+        <span data-fw-icon="error"></span><div class="fw-notice__body"><strong>Invalid file</strong><p id="reason"></p></div>
+      </div>
+      <div id="simulation" class="fw-field" hidden>
+        <label for="scenario">Simulated collector state</label>
+        <select class="fw-input" id="scenario">
+          <option value="empty">No data</option><option value="idle">Idle window</option>
+          <option value="pending">First template pending</option><option value="blocked">Sender rejected</option>
+          <option value="stale">Stale source</option><option value="healthy">Healthy data</option>
+        </select>
+      </div>
+      <p class="privacy fw-muted">Files stay in this tab. Nothing is uploaded or saved by FlowWatch. Clearing an import leaves the original file on your device.</p>
+    </div>
+    <section class="fw-card preview" aria-labelledby="source">
+      <div class="fw-row fw-row--between"><h2 id="source"></h2><span class="fw-badge" id="badge"></span></div>
+      <p id="advice"></p>
+      <div id="metrics">
+        <p class="fw-muted" id="time"></p>
+        <p class="fw-total" id="total"></p>
+        <p class="fw-muted">Decoded records in the latest window</p>
+        <dl class="fw-metrics">
+          <div><dt>Datagrams received</dt><dd id="datagrams"></dd></div>
+          <div><dt>Rejected senders’ datagrams</dt><dd id="rejected"></dd></div>
+          <div><dt>Invalid datagrams</dt><dd id="invalid"></dd></div>
+          <div><dt>Datagrams missing templates</dt><dd id="missing_template"></dd></div>
+          <div><dt>Sampling metadata</dt><dd id="sampling"></dd></div>
+        </dl>
+      </div>
+      <p class="fw-muted">Sampling can leave traffic out. A missing field may mean the exporter never sent it. Record counts cannot tell you exact bandwidth.</p>
+      <a class="fw-button fw-button--primary" id="explore" href="../shell/index.html">Explore synthetic demo <span data-fw-icon="arrow"></span></a>
+    </section>
+  </div>
+  <p id="notice" role="status" class="fw-sr"></p>
+</main>
+<dialog id="guide" class="fw-dialog" aria-labelledby="guide-title">
+  <div class="fw-row fw-row--between"><h2 id="guide-title">Understanding your source</h2><button class="fw-button fw-button--icon" data-fw-close aria-label="Close help"><span data-fw-icon="close"></span></button></div>
+  <h3>What can I import?</h3>
+  <p>Choose a UTF-8 file up to 8 MiB with one summary v1 object per line. This check shows the newest complete interval. Only a fully valid file replaces a previous import.</p>
+  <h3>What can I trust?</h3>
+  <p>Templates describe how to decode records. A missing template can leave gaps. No sampling metadata means the sampling rate is unknown. A zero count for a field such as VLAN can mean it was absent.</p>
+  <h3>What stays private?</h3>
+  <p>Only aggregate counts and timing are shown. The demo and live simulation use invented data. This page never contacts or configures your gateway. Clear the import or leave this page to discard local results.</p>
+</dialog>
+</body>
+</html>
