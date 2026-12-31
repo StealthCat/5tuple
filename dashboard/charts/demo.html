@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowWatch chart demo</title>
+<link rel="icon" href="../ui/mark.svg">
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/components.css">
+<link rel="stylesheet" href="chart.css">
+<script src="../ui/ui.js"></script>
+<script defer src="chart.js"></script>
+<script defer src="demo-data.js"></script>
+<script defer src="demo.js"></script>
+</head>
+<body>
+<main class="fw-main fw-stack" id="main">
+  <h1>Traffic chart</h1>
+  <p class="fw-muted">Synthetic data. The clock is fixed at 14:00 UTC on 1 December 2026.</p>
+  <div class="fw-grid">
+    <div class="fw-field"><label for="scene">Data</label><select class="fw-input" id="scene"></select></div>
+    <div class="fw-field"><label for="theme">Theme</label><select class="fw-input" id="theme" data-fw-theme><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+  </div>
+  <section class="fw-card" aria-labelledby="heading">
+    <h2 id="heading">Decoded records</h2>
+    <div id="chart"></div>
+  </section>
+</main>
+</body>
+</html>

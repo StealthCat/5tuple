@@ -1,0 +1,56 @@
+/* FlowWatch traffic chart. Load after ../ui/tokens.css and ../ui/components.css. */
+.fw-chart { min-width: 0; }
+.fw-chart > * + * { margin-top: 10px; }
+.fw-chart__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 18px; }
+.fw-chart__bar .fw-legend { min-width: 0; overflow-wrap: anywhere; }
+.fw-chart__bar .fw-legend li { min-width: 0; }
+.fw-chart__bar .fw-legend li::before { flex: none; }
+.fw-chart__tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.fw-chart__button { padding: 4px 12px; font-size: var(--fw-size-small); }
+.fw-chart__plot { position: relative; touch-action: pan-y; cursor: crosshair; user-select: none; -webkit-user-select: none; border-radius: 4px; }
+.fw-chart__plot--pick { touch-action: none; }
+.fw-chart[aria-busy="true"] .fw-chart__plot { opacity: .55; }
+.fw-chart svg { display: block; width: 100%; }
+.fw-chart svg text { fill: var(--fw-text-2); font-size: 12px; }
+.fw-chart svg .fw-chart__empty { fill: var(--fw-text); font-size: 14px; font-weight: 600; }
+.fw-chart__grid { stroke: var(--fw-rule); }
+.fw-chart__axis { stroke: var(--fw-control); }
+.fw-chart__area { fill: var(--fw-observed); opacity: .1; }
+.fw-chart__band { fill: var(--fw-observed); fill-opacity: .24; stroke: var(--fw-observed); stroke-opacity: .5; }
+.fw-chart__plot .fw-trace { stroke-width: 2; stroke-linecap: round; }
+.fw-chart__plot .fw-trace--prior { stroke-width: 1.8; stroke-linecap: butt; }
+.fw-chart__hatch { stroke: var(--fw-text-2); stroke-width: 1.4; }
+.fw-chart__gap { opacity: .75; }
+.fw-chart__over { fill: var(--fw-text); }
+.fw-chart__have { fill: var(--fw-observed); }
+.fw-chart__part { fill: var(--fw-panel); stroke: var(--fw-warn); }
+.fw-chart__lost { fill: var(--fw-panel); stroke: var(--fw-warn); stroke-dasharray: 3 2; }
+.fw-chart__hair { stroke: var(--fw-text-2); pointer-events: none; }
+.fw-chart__dot { fill: var(--fw-observed); stroke: var(--fw-panel); stroke-width: 2; pointer-events: none; }
+.fw-chart__select { fill: var(--fw-focus); fill-opacity: .18; stroke: var(--fw-focus); pointer-events: none; }
+.fw-chart__tip { position: absolute; top: 4px; z-index: 1; display: grid; gap: 2px; width: max-content; max-width: min(300px, 86%); padding: 9px 12px; color: var(--fw-text); background: var(--fw-panel); border: 1px solid var(--fw-control); border-radius: var(--fw-radius-control); font-size: var(--fw-size-small); overflow-wrap: anywhere; pointer-events: none; }
+.fw-chart__tip span { color: var(--fw-text-2); }
+.fw-chart__notes p + p { margin-top: 3px; }
+.fw-legend .fw-chart__key--band::before { height: 11px; border: 0; background: var(--fw-observed); opacity: .3; }
+.fw-legend .fw-chart__key--gap::before { height: 12px; border: 1px dashed var(--fw-warn); background: repeating-linear-gradient(125deg, transparent 0 3px, var(--fw-text-2) 3px 4px); }
+.fw-legend .fw-chart__key--part::before { height: 12px; border: 0; background: linear-gradient(var(--fw-panel) 0 50%, var(--fw-observed) 50%); outline: 1px solid var(--fw-warn); }
+.fw-chart__data > summary { display: inline-flex; align-items: center; min-height: var(--fw-target); color: var(--fw-action); font-size: var(--fw-size-body); font-weight: 600; cursor: pointer; }
+.fw-chart__data .fw-table-wrap { max-height: 420px; overflow: auto; }
+.fw-chart__data .fw-table { --fw-row: 38px; }
+.fw-chart__data thead th { position: sticky; top: 0; background: var(--fw-panel); }
+
+@media (forced-colors: active) {
+  .fw-chart svg text { fill: CanvasText; }
+  .fw-chart__grid, .fw-chart__axis, .fw-chart__hatch, .fw-chart__hair { stroke: CanvasText; }
+  .fw-chart__grid { opacity: .35; }
+  .fw-chart__plot .fw-trace--prior { stroke: LinkText; }
+  .fw-chart__area, .fw-chart__band, .fw-chart__have, .fw-chart__over { fill: CanvasText; }
+  .fw-chart__band { stroke: CanvasText; }
+  .fw-chart__part, .fw-chart__lost { fill: Canvas; stroke: CanvasText; }
+  .fw-chart__dot { fill: Highlight; stroke: Canvas; }
+  .fw-chart__select { fill: Highlight; stroke: Highlight; }
+  .fw-legend .fw-chart__key--band::before, .fw-legend .fw-chart__key--gap::before, .fw-legend .fw-chart__key--part::before { forced-color-adjust: none; }
+  .fw-legend .fw-chart__key--band::before { background: CanvasText; }
+  .fw-legend .fw-chart__key--gap::before { border-color: CanvasText; background: Canvas; }
+  .fw-legend .fw-chart__key--part::before { outline-color: CanvasText; background: linear-gradient(Canvas 0 50%, CanvasText 50%); }
+}
