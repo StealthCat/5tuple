@@ -78,7 +78,7 @@ var FlowChartModel = (function (UI) {
       if (!cur) return;
       if (step) {
         var b = cur.key * step;
-        cur.span = step;
+        cur.span = cur.holed ? cur.end - cur.start : step;
         if ((cur.openLeft && cur.start > b + DRIFT) || (openRight && cur.end < b + step - DRIFT)) cur.partial = true;
       }
       cur.rate = Number(cur.count) / cur.seconds;
@@ -90,15 +90,16 @@ var FlowChartModel = (function (UI) {
       if (step ? r.start < lo : r.end <= lo) { reached = Math.max(reached === null ? r.end : reached, r.end); continue; }
       if (r.start >= hi) { next = r; break; }
       var first = reached === null, hole = !first && r.start - reached >= DRIFT;
-      // Fewer seconds than its own span: data is missing somewhere inside, so it cannot join its neighbors.
-      var holed = r.seconds < (r.end - r.start) / 1000 - DRIFT / 1000;
+      // A second or more short of its own span: data is missing somewhere inside, so it cannot join its neighbors.
+      // Rounded to a microsecond, or a fractional covered time could fall just under the limit.
+      var inside = Math.round((r.end - r.start - r.seconds * 1000) * 1000) / 1000, holed = inside >= DRIFT;
       var key = step ? Math.floor(r.start / step) : i, rate = Number(r.count) / r.seconds;
       if (!cur || hole || holed || cur.holed || key !== cur.key) {
         var before = cur ? cur.holed : false;
         close(hole);
         if (hole) items.push({ gap: true, start: reached, end: r.start });
         cur = { key: key, start: r.start, end: r.end, seconds: 0, count: 0, low: rate, high: rate, highAt: r.start, windows: 0,
-          span: r.end - r.start, partial: holed, sampled: false, overlap: false, holed: holed, openLeft: first || hole,
+          span: r.end - r.start, partial: holed, sampled: false, overlap: false, holed: holed, inside: holed ? inside : 0, openLeft: first || hole,
           joined: !first && !hole && !holed && !before };
         if (!step && r.seconds < 0.9 * data.typical) { cur.partial = true; cur.span = data.typical * 1000; }
       }
@@ -171,6 +172,7 @@ var FlowChartModel = (function (UI) {
     var d = function (ms) { return UI.format.duration(ms / 1000); }, out = [];
     if (p.gap) return ['No usable window for ' + d(p.end - p.start)];
     if (p.partial) out.push('Partial: covers ' + UI.format.duration(p.seconds) + ' of ' + d(p.span));
+    if (p.inside) out.push(d(p.inside) + ' missing within this window');
     if (Number(p.count) === 0) out.push('Idle: measured, nothing seen');
     if (p.sampled) out.push('Sampling metadata seen, value as observed');
     if (p.overlap) out.push('Windows overlap, average shown');

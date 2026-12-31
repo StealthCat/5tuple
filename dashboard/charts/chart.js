@@ -134,6 +134,14 @@ var FlowChart = (function (UI, M) {
       var marks = svg('g', { 'clip-path': 'url(#' + id + '-clip)' });
       if (prior) { marks.append(svg('path', { d: line(priorItems), 'class': 'fw-trace fw-trace--prior' })); breaks(marks, priorItems, false); }
       marks.append(svg('path', { d: area(items, step), 'class': step ? 'fc-band' : 'fc-wash' }), svg('path', { d: line(items), 'class': 'fw-trace' }));
+      // Data missing inside a window at an unknown time: part the line on both sides, without saying when.
+      // A marker wider than its window would hide that, so leave clear space around it instead.
+      function part(from, to) { marks.append(svg('rect', { 'class': 'fc-cover', x: px(from), y: top - 3, width: px(to - from), height: h + 6 })); }
+      items.forEach(function (p) {
+        if (p.gap || !p.holed) return;
+        var a = x(p.start), b = x(p.end), mid = (a + b) / 2;
+        if (b - a < 14) part(mid - 7, mid + 7); else { part(a - 1.5, a + 1.5); part(b - 1.5, b + 1.5); }
+      });
       // Above the markers, or a marker beside a thin gap would close it.
       var holes = svg('g', { 'clip-path': 'url(#' + id + '-clip)' });
       breaks(holes, items, true);
@@ -162,11 +170,11 @@ var FlowChart = (function (UI, M) {
       plot.replaceChildren(s);
 
       // --- Words around the plot ---
-      var gaps = seen.filter(function (p) { return p.gap; }), keys = [[name(), '']];
+      var keys = [[name(), '']];
       if (prior) keys.push([o.prior.name, 'fw-legend--prior']);
       if (step) keys.push(['Lowest to highest window', 'fc-key-band']);
       if (partial.length) keys.push(['Partial', 'fc-key-partial']);
-      if (gaps.length) keys.push(['Missing, value unknown', 'fc-key-gap']);
+      if (holes.childNodes.length) keys.push(['Missing, value unknown', 'fc-key-gap']);
       legend.hidden = keys.length === 1; // the title already names a lone series
       legend.replaceChildren.apply(legend, keys.map(function (k) { return el('li', k[1], k[0]); }));
       when.textContent = M.MEASURES[o.measure] + ', ' + M.range(v.from, v.to, true) + (view ? ' (zoomed)' : '');
@@ -251,8 +259,13 @@ var FlowChart = (function (UI, M) {
     }
     function say(p) {
       var q = prior ? priorAt(p) : null;
-      return (p.gap ? 'Unknown' : M.rate(p.rate, o.measure)) + ', ' + M.range(p.start, p.end) + [''].concat(M.notes(p)).join('. ') +
+      return (p.gap ? 'Unknown' : M.rate(p.rate, o.measure)) + ', ' + M.range(p.start, p.end) + [''].concat(about(p)).join('. ') +
         (prior ? '. ' + o.prior.name + ': ' + (q ? M.rate(q.rate, o.measure) : 'Unknown') : '');
+    }
+    // Everything unusual about a point, with the time of holes the source reported.
+    function about(p) {
+      var known = p.holed ? o.missing.filter(function (g) { return g.start < p.end && g.end > p.start; }) : [];
+      return M.notes(p).concat(known.slice(0, 3).map(function (g) { return 'Missing ' + M.range(g.start, g.end); }), known.length > 3 ? [known.length - 3 + ' more missing intervals'] : []);
     }
     function hide() {
       cursor = anchor = -1; half = false; tip.hidden = true;
@@ -272,7 +285,7 @@ var FlowChart = (function (UI, M) {
 
       tip.replaceChildren(el('strong', '', p.gap ? 'Unknown' : M.rate(p.rate, o.measure)), el('span', '', M.range(p.start, p.end)));
       if (!p.gap && p.windows > 1) tip.append(el('span', '', 'Windows from ' + M.rate(p.low, o.measure) + ' to ' + M.rate(p.high, o.measure)));
-      M.notes(p).forEach(function (t) { tip.append(el('span', '', t)); });
+      about(p).forEach(function (t) { tip.append(el('span', '', t)); });
       if (prior) tip.append(el('span', 'fc-tip-prior', o.prior.name + ': ' + (q ? M.rate(q.rate, o.measure) : 'Unknown')));
       tip.hidden = false;
       // Beside the crosshair, on whichever side has room.
@@ -369,7 +382,7 @@ var FlowChart = (function (UI, M) {
         row.append(th, el('td', '', stamp(p.end)));
         (p.gap ? ['Unknown', 'Unknown', 'Unknown', 'Unknown'] : [bare(p.rate), UI.format.count(p.count), bare(p.low), bare(p.high)]).concat(prior ? [q ? bare(q.rate) : 'Unknown'] : [])
           .forEach(function (c) { row.append(el('td', 'fw-num', c)); });
-        row.append(el('td', 'fw-long', M.notes(p).join('. ')));
+        row.append(el('td', 'fw-long', about(p).join('. ')));
         tbody.append(row);
       });
       t.append(el('caption', 'fw-sr', o.title), thead, tbody);

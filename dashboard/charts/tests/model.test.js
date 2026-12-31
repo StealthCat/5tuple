@@ -56,6 +56,21 @@ test('a row with a hole inside it does not join its neighbors', () => {
   assert.equal(pts(run([win(0, 60), win(1, 60, { seconds: 40 }), win(2, 60)], HOUR)).length, 3, 'also when bucketed');
 });
 
+test('one whole second missing inside a window counts, less is drift', () => {
+  const middle = (seconds) => [win(0, 60), win(1, 118, { seconds }), win(2, 60)];
+  for (const step of [0, HOUR]) {
+    const items = run(middle(59), step, T, T + 3 * MIN);
+    assert.deepEqual(items.map((p) => [p.joined, p.holed]), [[false, false], [false, true], [false, false]]);
+    assert.equal(items[1].partial, true);
+    assert.deepEqual([items[1].count, items[1].seconds, items[1].rate, items[1].inside], [118, 59, 2, 1000]);
+    assert.deepEqual(M.notes(items[1]), ['Partial: covers 59 s of 1 min', '1 s missing within this window']);
+  }
+  assert.equal(run(middle(59.001), 0, T, T + 3 * MIN)[2].joined, true);
+  assert.equal(run(middle(59.001), HOUR, T, T + 3 * MIN).length, 1);
+  // Exactly one second short, but 3007 - 2.007 * 1000 comes out just under 1000.
+  assert.equal(run([{ start: T, end: T + 3007, seconds: 2.007, count: 1 }], 0, T, T + 3007)[0].holed, true);
+});
+
 test('time before the first and after the last window is unknown', () => {
   assert.deepEqual(gaps(run([win(10, 1), win(11, 1)])), [[0, 10], [12, 60]]);
   assert.deepEqual(gaps(run([])), [[0, 60]]);

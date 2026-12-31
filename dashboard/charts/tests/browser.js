@@ -240,6 +240,19 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
   // Looks at pixels: something drawn later could cover a gap that is right in the SVG.
   async function gaps() {
     const page = await visit(), decoder = await browser.newPage();
+    const openColumns = (png) => decoder.evaluate(async (data) => {
+      const img = new Image(); img.src = 'data:image/png;base64,' + data; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+      const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+      const p = g.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let x = 0; x < c.width; x++) { // columns with no trace-colored pixel (#009980)
+        let ink = false;
+        for (let y = 0; y < c.height; y++) { const i = (y * c.width + x) * 4; if (p[i] < 60 && p[i + 1] > 130 && p[i + 1] < 175) ink = true; }
+        if (!ink) n++;
+      }
+      return n;
+    }, png.toString('base64'));
     for (const [minutes, lost] of [[60, 30], [1440, 700], [43200, 25000]]) {
       const box = await page.evaluate(([n, i]) => {
         const rows = FlowChart.fromSummary(FlowSynthetic.windows(n, { drop: (k) => k === i, rate: () => 500 }), 'records');
@@ -248,20 +261,36 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
         return { x: s.left + scrollX + g.x + g.width * (i + 0.5) / n, y: s.top + scrollY + g.y };
       }, [minutes, lost]);
       const png = await page.screenshot({ fullPage: true, clip: { x: Math.round(box.x) - 30, y: Math.round(box.y) - 6, width: 60, height: 12 } });
-      const open = await decoder.evaluate(async (data) => {
-        const img = new Image(); img.src = 'data:image/png;base64,' + data; await img.decode();
-        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
-        const g = c.getContext('2d'); g.drawImage(img, 0, 0);
-        const p = g.getImageData(0, 0, c.width, c.height).data;
-        let n = 0;
-        for (let x = 0; x < c.width; x++) { // columns with no trace-colored pixel (#009980)
-          let ink = false;
-          for (let y = 0; y < c.height; y++) { const i = (y * c.width + x) * 4; if (p[i] < 60 && p[i + 1] > 130 && p[i + 1] < 175) ink = true; }
-          if (!ink) n++;
-        }
-        return n;
-      }, png.toString('base64'));
+      const open = await openColumns(png);
       assert.ok(open >= 4, `one missing minute in ${minutes} leaves only ${open} px open`);
+    }
+    // One second missing inside a returned window, at its own detail and averaged, with and without a reported time.
+    for (const minutes of [60, 43200]) for (const known of [false, true]) {
+      const lost = minutes / 2;
+      const out = await page.evaluate(([n, i, known]) => {
+        const rows = FlowChart.fromSummary(FlowSynthetic.windows(n, { rate: () => 500 }), 'records'), r = rows[i], at = r.start + 30000;
+        rows[i] = Object.assign({}, r, { seconds: r.seconds - 1, count: 500 * (r.seconds - 1) });
+        window.charts.hour.update({ rows, prior: null, from: undefined, to: undefined, missing: known ? [{ start: at, end: at + 1000 }] : [] });
+        const host = document.getElementById('hour'), line = host.querySelector('.fw-trace'), s = line.ownerSVGElement.getBoundingClientRect(), g = line.getBBox();
+        const plot = host.querySelector('.fc-plot'), said = [], details = host.querySelector('details');
+        plot.focus();
+        plot.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        for (let k = 0; k < +plot.getAttribute('aria-valuemax'); k++) {
+          said.push(plot.getAttribute('aria-valuetext'));
+          plot.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        }
+        plot.blur();
+        return { x: s.left + scrollX + g.x + g.width * (i + 0.5) / n, y: s.top + scrollY + g.y, said: said.filter((t) => /missing/i.test(t)), key: /Missing/.test(host.querySelector('.fw-legend').textContent), hatched: host.querySelectorAll('.fc-gap-foot').length };
+      }, [minutes, lost, known]);
+      const name = `one second missing in ${minutes} windows, ${known ? 'known' : 'unknown'} time`;
+      const png = await page.screenshot({ fullPage: true, clip: { x: Math.round(out.x) - 30, y: Math.round(out.y) - 6, width: 60, height: 12 } });
+      const open = await openColumns(png);
+      assert.ok(open >= 2, `${name}: only ${open} px open`);
+      assert.equal(out.said.length, 1, name);
+      assert.match(out.said[0], /^500 records\/s.*Partial: covers 59 s of 1 min\. 1 s missing within this window/, name);
+      assert.equal(/Missing .* to .* UTC/.test(out.said[0]), known, name);
+      assert.equal(out.hatched, known ? 1 : 0, name);
+      assert.equal(out.key, known, name + ': legend');
     }
   }
 

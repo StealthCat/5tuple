@@ -35,7 +35,7 @@ chart.range(); chart.destroy();
 
 ## What the drawing means
 
-- **A line never crosses missing time.** Points are cut at every gap of one second or more. Even a gap thinner than a pixel is drawn 5 px wide, hatched, with a mark on the baseline.
+- **A line never crosses missing time.** Points are cut at every gap of one second or more. Even a gap thinner than a pixel is drawn 5 px wide, hatched, with a mark on the baseline. A window that covers a second or more less than its own length breaks the line on both sides too. Its missing part is drawn hatched where `missing` gives the time. Otherwise the line parts by a few pixels, and the readout says how much is missing.
 - **Unknown is not zero.** Missing time reads "Unknown". A measured idle window sits on the baseline and reads "Idle".
 - **Long ranges are averaged, and say so.** When there are too many windows to draw, each point is records divided by covered seconds for a UTC-aligned bucket. The shading spans the lowest to the highest window, so a short spike stays visible. Zoom in for single windows. Bucket size depends on the width of the chart.
 - **Partial points** have an open marker and state how much time they cover. Beside a gap the marker moves a few pixels sideways, to keep the gap open.
