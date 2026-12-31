@@ -1,0 +1,15 @@
+# Stand-in for harness self-tests only. Not the FlowWatch deployment.
+services:
+  collector:
+    build: .
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      FLOWWATCH_BIND: ${FLOWWATCH_BIND:?required}
+      FLOWWATCH_EXPORTER: ${FLOWWATCH_EXPORTER:?required}
+      FLOWWATCH_INTERVAL: ${FLOWWATCH_INTERVAL:?required}
+    logging:
+      driver: json-file
+      options: {max-size: "1m", max-file: "2"}
