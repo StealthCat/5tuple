@@ -1,0 +1,12 @@
+{
+  "name": "flowwatch-ui-checks",
+  "private": true,
+  "scripts": {
+    "test": "node --test ../../dashboard/ui/tests/ui.test.js && node run.js",
+    "update": "node run.js --update"
+  },
+  "devDependencies": {
+    "playwright": "1.62.1",
+    "pngjs": "7.0.0"
+  }
+}
