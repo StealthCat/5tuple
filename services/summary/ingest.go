@@ -26,7 +26,7 @@ type Ingester struct {
 	// Zero values use the defaults.
 	Pending int           // windows kept in memory while storing fails (1000)
 	Retry   time.Duration // time between attempts (10s)
-	Clean   time.Duration // time between deletions of expired data (1m)
+	Clean   time.Duration // time between deletions (1m); data goes two of these before its deadline
 	Grace   time.Duration // wait for the last window after a stop (2s)
 }
 
@@ -163,8 +163,8 @@ func (in Ingester) Run(ctx context.Context, r io.Reader) (Report, error) {
 		pending, extra = pending[:0], Tally{}
 	}
 	clean := func() {
-		if _, err := in.Store.Expire(background); err != nil {
-			in.Log.Printf("cannot delete expired data, will retry: %v", err)
+		if _, err := in.Store.Clean(background, 2*in.Clean); err != nil {
+			in.Log.Printf("cannot delete expiring data, will retry: %v", err)
 		}
 	}
 

@@ -20,10 +20,12 @@ import (
 const usage = `usage:
   flowwatch-history ingest -db FILE -source ID -retain DURATION [-max-windows N] < summaries.jsonl
   flowwatch-history report -db FILE -source ID [-last DURATION]
-  flowwatch-history expire -db FILE
+  flowwatch-history expire -db FILE [-lead DURATION]
+  flowwatch-history check -db FILE [-margin DURATION]
 
 ingest stores windows until its input ends. report prints totals, gaps and freshness as JSON.
-expire deletes data past its retention; ingest also does this every minute.`
+expire deletes data that is past its retention, or will be within the lead. ingest does this every minute.
+check fails if anything in the file is past its retention, or will be within the margin.`
 
 func ingest(ctx context.Context, args []string, in io.Reader) error {
 	f := flag.NewFlagSet("ingest", flag.ExitOnError)
@@ -115,20 +117,51 @@ func report(ctx context.Context, args []string, out io.Writer) error {
 func expire(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("expire", flag.ExitOnError)
 	db := f.String("db", "", "history file")
+	lead := f.Duration("lead", 0, "also delete what expires this soon: at most half the retention")
 	f.Parse(args)
 	if f.NArg() > 0 || *db == "" {
 		return errors.New(usage)
 	}
 	s, err := summary.Open(*db)
 	if err != nil {
-		return err
+		return fmt.Errorf("cleanup failed: %w", err)
 	}
 	defer s.Close()
-	n, err := s.Expire(ctx)
-	if err == nil {
-		fmt.Fprintf(os.Stderr, "deleted=%d\n", n)
+	n, err := s.Clean(ctx, *lead)
+	if err != nil {
+		return fmt.Errorf("cleanup failed: %w", err)
 	}
-	return err
+	fmt.Fprintf(os.Stderr, "deleted=%d\n", n)
+	return nil
+}
+
+func check(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("check", flag.ExitOnError)
+	db := f.String("db", "", "history file")
+	margin := f.Duration("margin", 0, "time that must be left before the oldest data expires")
+	f.Parse(args)
+	if f.NArg() > 0 || *db == "" || *margin < 0 {
+		return errors.New(usage)
+	}
+	s, err := summary.Open(*db)
+	if err != nil {
+		return fmt.Errorf("check failed: %w", err)
+	}
+	defer s.Close()
+	t, err := s.Deadline(ctx)
+	switch left := time.Until(t); {
+	case err != nil:
+		return fmt.Errorf("check failed: %w", err)
+	case t.IsZero():
+		fmt.Fprintln(os.Stderr, "ok: nothing is stored")
+	case left <= 0:
+		return fmt.Errorf("retention exceeded: data should have been deleted by %s", stamp(t))
+	case left < *margin:
+		return fmt.Errorf("cleanup is behind: data must be deleted by %s", stamp(t))
+	default:
+		fmt.Fprintf(os.Stderr, "ok: the oldest data must be deleted by %s\n", stamp(t))
+	}
+	return nil
 }
 
 func main() {
@@ -143,6 +176,8 @@ func main() {
 			err = report(ctx, os.Args[2:], os.Stdout)
 		case "expire":
 			err = expire(ctx, os.Args[2:])
+		case "check":
+			err = check(ctx, os.Args[2:])
 		}
 	}
 	if err != nil {

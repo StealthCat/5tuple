@@ -42,7 +42,7 @@ func (c *clock) add(d time.Duration) { c.Lock(); defer c.Unlock(); c.t = c.t.Add
 
 func newStore(t *testing.T, p Policy) (*Store, *clock, string) {
 	t.Helper()
-	c, path := &clock{t: noon}, filepath.Join(t.TempDir(), "a b%20?#.db")
+	c, path := &clock{t: noon}, filepath.Join(t.TempDir(), "a b%20#.db") // characters that need escaping, and that Windows allows
 	s, err := create(path, p, c.now)
 	if err != nil {
 		t.Fatal(err)
@@ -378,6 +378,210 @@ func TestShorterRetentionAppliesAtOnce(t *testing.T) {
 	}
 	defer s2.Close()
 	check(t, "through the first handle", len(read(t, s, src, -300, 0).Windows), 60)
+	check(t, "in the file", rowsIn(t, s, "windows"), 60)
+}
+
+func rowsIn(t *testing.T, s *Store, table string) (n int) {
+	t.Helper()
+	if err := s.db.QueryRow("SELECT count(*) FROM " + table).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// reopen closes the store and opens it with another policy.
+func reopen(t *testing.T, s *Store, c *clock, path string, p Policy) *Store {
+	t.Helper()
+	s.Close()
+	s, err := create(path, p, c.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func TestLongerRetentionRevivesNothing(t *testing.T) {
+	short := Policy{Retention: time.Hour, MaxWindows: 100}
+	old, kept := window(-59, 100), window(-58, 7)
+	s, c, path := newStore(t, short)
+	add(t, s, src, old, kept)
+	c.add(time.Minute)
+	check(t, "hidden", len(read(t, s, src, -60, 1).Windows), 1)
+	check(t, "not deleted yet", rowsIn(t, s, "windows"), 2)
+
+	s = reopen(t, s, c, path, week)
+	after := func(when string) {
+		t.Helper()
+		r := read(t, s, src, -60, 1)
+		check(t, when, []any{len(r.Windows), r.Totals()["records"].String(), gaps(r)[0]}, []any{1, "7", "expired -60..-59"})
+		_, tally := add(t, s, src, old)
+		check(t, when+", replay", tally, Tally{Expired: 1})
+	}
+	after("lengthened")
+	if _, err := s.Expire(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after("after Expire")
+	s = reopen(t, s, c, path, week)
+	after("after a restart")
+
+	// Shorter, then longer again before anything is deleted by a cleanup.
+	s = reopen(t, reopen(t, s, c, path, short), c, path, week)
+	after("shorter and longer")
+	c.add(30 * time.Minute)
+	check(t, "the longer retention holds for the rest", len(read(t, s, src, -60, 1).Windows), 1)
+}
+
+func TestTighterLimitAppliesToEverySource(t *testing.T) {
+	s, c, path := newStore(t, week)
+	add(t, s, src, series(-4, 0)...)
+	add(t, s, other, series(-1, 0)...)
+	s = reopen(t, s, c, path, Policy{Retention: week.Retention, MaxWindows: 2})
+	r := read(t, s, src, -5, 0)
+	check(t, "inactive source", []any{len(r.Windows), gaps(r)}, []any{2, []string{"missing -5..-2"}})
+	st, _ := s.Status(ctx, src)
+	check(t, "loss is on record", st.Problems, Tally{Evicted: 3})
+	st, _ = s.Status(ctx, other)
+	check(t, "source within the limit", []any{st.Windows, len(st.Problems)}, []any{2, 0})
+}
+
+func TestFailedPolicyChangeKeepsTheOldPolicy(t *testing.T) {
+	s, c, path := newStore(t, week)
+	add(t, s, src, series(-300, 0)...)
+	s.db.Exec("CREATE TRIGGER broken BEFORE DELETE ON windows BEGIN SELECT RAISE(ABORT, 'broken'); END")
+	if _, err := create(path, Policy{Retention: time.Hour, MaxWindows: 10}, c.now); err == nil {
+		t.Fatal("the change was accepted")
+	}
+	check(t, "nothing changed", len(read(t, s, src, -301, 0).Windows), 301)
+}
+
+func TestProblemCountsExpireOnTime(t *testing.T) {
+	s, c, _ := newStore(t, Policy{Retention: time.Hour, MaxWindows: 100})
+	dropped := func() int { st, _ := s.Status(ctx, src); return st.Problems[Dropped] }
+	add := func(n int) {
+		if _, _, err := s.Add(ctx, src, nil, Tally{Dropped: n}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(3)
+	check(t, "at once", dropped(), 3)
+	c.add(30 * time.Minute)
+	add(2)
+	c.add(30*time.Minute - time.Nanosecond)
+	check(t, "just before the first expires", dropped(), 5)
+	c.add(time.Nanosecond)
+	check(t, "when the first expires", dropped(), 2)
+	s.Expire(ctx)
+	check(t, "rows left", rowsIn(t, s, "problems"), 1)
+	c.add(30 * time.Minute)
+	check(t, "when the second expires", dropped(), 0)
+
+	// The next day changes nothing.
+	c.add(11*time.Hour - time.Second) // 23:59:59
+	add(1)
+	c.add(2 * time.Second)
+	check(t, "past midnight", dropped(), 1)
+}
+
+func TestClockSetBack(t *testing.T) {
+	s, c, _ := newStore(t, Policy{Retention: time.Hour, MaxWindows: 100})
+	add(t, s, src, window(0, 1))
+	c.add(48 * time.Hour)
+	s.Expire(ctx)
+	c.add(-48 * time.Hour)
+	if _, _, err := s.Add(ctx, src, []Window{window(0, 1)}, nil); err == nil || !strings.Contains(err.Error(), "clock") {
+		t.Errorf("a replay after setting the clock back: %v", err)
+	}
+	c.add(48 * time.Hour)
+	add(t, s, src, window(2880, 1))
+}
+
+// The scheduled cleanup with ingest stopped, on a simulated clock.
+func TestUnattendedCleanup(t *testing.T) {
+	const lead, interval = 6 * time.Hour, 15 * time.Minute
+	s, c, path := newStore(t, Policy{Retention: 24 * time.Hour, MaxWindows: 5000})
+	s.db.Exec("PRAGMA busy_timeout = 0")
+	marked := window(-600, 1234567890123)
+	add(t, s, src, append(series(-1080, 0), marked)...)
+	if _, _, err := s.Add(ctx, other, nil, Tally{Dropped: 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Every tick is a new process, as with a timer. It returns whether anything missed its deadline.
+	tick := func() (late bool, err error) {
+		t.Helper()
+		job, oerr := openAt(path, c.now)
+		if oerr != nil {
+			t.Fatal(oerr)
+		}
+		defer job.Close()
+		job.db.Exec("PRAGMA busy_timeout = 0")
+		_, err = job.Clean(ctx, lead)
+		d, derr := job.Deadline(ctx)
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		if err == nil && !d.IsZero() && d.Sub(c.now()) <= lead {
+			t.Errorf("%v left after a cleanup", d.Sub(c.now()))
+		}
+		return !d.IsZero() && !c.now().Before(d), err
+	}
+	hours := func(n int, broken bool) (late bool) {
+		t.Helper()
+		for i := 0; i < n*4; i++ {
+			l, err := tick()
+			if (err != nil) != broken {
+				t.Fatalf("broken=%v: %v", broken, err)
+			}
+			late = late || l
+			c.add(interval)
+		}
+		return late
+	}
+	block := func() (release func()) {
+		lock, err := openAt(path, c.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := lock.db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return func() { tx.Rollback(); lock.Close() }
+	}
+
+	check(t, "late while healthy", hours(4, false), false)
+	r := read(t, s, src, -1081, 0)
+	check(t, "deleted data reads as expired", gaps(r), []string{"expired -1081..-855"})
+
+	release := block()
+	check(t, "late within the lead", hours(5, true), false)
+	release()
+	check(t, "late after recovery", hours(1, false), false)
+
+	release = block()
+	check(t, "late when it fails for longer than the lead", hours(7, true), true)
+	horizon := c.now().Add(-24 * time.Hour)
+	for _, w := range read(t, s, src, -1081, 0).Windows {
+		if !w.End.After(horizon) {
+			t.Fatal("expired data is readable")
+		}
+	}
+	release()
+	check(t, "late after the second recovery", hours(8, false), false)
+	check(t, "rows left", rowsIn(t, s, "windows")+rowsIn(t, s, "problems"), 0)
+	if b, _ := os.ReadFile(path); bytes.Contains(b, []byte("1234567890123")) {
+		t.Error("deleted bytes are still in the file")
+	}
+	_, tally := add(t, s, src, marked)
+	check(t, "replay", tally, Tally{Expired: 1})
+
+	for _, bad := range []time.Duration{-1, 12*time.Hour + 1} {
+		if _, err := s.Clean(ctx, bad); err == nil {
+			t.Errorf("accepted a lead of %v", bad)
+		}
+	}
 }
 
 func TestWindowLimit(t *testing.T) {
@@ -519,6 +723,15 @@ func TestRefusals(t *testing.T) {
 		t.Error("opened a newer history")
 	}
 	if runtime.GOOS != "windows" {
+		odd := filepath.Join(dir, "what?#%3f.db")
+		if s, err := Create(odd, week); err != nil {
+			t.Error(err)
+		} else {
+			s.Close()
+			if _, err := os.Stat(odd); err != nil {
+				t.Error("the history went to another file")
+			}
+		}
 		s, _, path := newStore(t, week)
 		info, _ := os.Stat(path)
 		check(t, "mode", info.Mode().Perm(), os.FileMode(0o600))

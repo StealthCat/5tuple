@@ -72,10 +72,11 @@ func (s *Store) Read(ctx context.Context, source string, from, to time.Time) (Re
 		return out, err
 	}
 	defer tx.Rollback()
-	if err := s.loadPolicy(ctx, tx); err != nil {
+	now := s.now()
+	if err := s.loadPolicy(ctx, tx, now); err != nil {
 		return out, err
 	}
-	horizon := s.now().Add(-s.policy.Retention)
+	horizon := s.horizon(now)
 	newest, err := s.newest(ctx, tx, source, horizon)
 	if err != nil {
 		return out, err
@@ -184,7 +185,7 @@ type Status struct {
 	LastReceipt time.Time // end of the newest window with datagrams from the exporter
 	Lag         time.Duration
 	StaleAfter  time.Duration
-	Problems    Tally // by receipt day, within the retention
+	Problems    Tally // by the minute they were recorded, within the retention
 }
 
 // Status describes stored data. It says nothing about the health of the gateway.
@@ -198,12 +199,12 @@ func (s *Store) Status(ctx context.Context, source string) (Status, error) {
 		return out, err
 	}
 	defer tx.Rollback()
-	if err := s.loadPolicy(ctx, tx); err != nil {
+	now := s.now()
+	if err := s.loadPolicy(ctx, tx, now); err != nil {
 		return out, err
 	}
-	now := s.now()
-	horizon := now.Add(-s.policy.Retention).UnixNano()
-	problems, err := tx.QueryContext(ctx, "SELECT reason, sum(count) FROM problems WHERE source = ? AND day_ns > ? GROUP BY reason", source, horizon)
+	horizon := s.horizon(now).UnixNano()
+	problems, err := tx.QueryContext(ctx, "SELECT reason, sum(count) FROM problems WHERE source = ? AND minute_ns > ? GROUP BY reason", source, horizon)
 	if err != nil {
 		return out, err
 	}

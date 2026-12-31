@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -99,10 +100,71 @@ func TestKilledWhileWriting(t *testing.T) {
 	}
 }
 
+// Runs the commands from the example units, with ingest stopped.
+func TestCleanupExample(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	db := filepath.Join(home, "flowwatch", "history.db")
+	if err := os.Mkdir(filepath.Dir(db), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unit := func(name string) (string, error) {
+		t.Helper()
+		b, err := os.ReadFile("../../examples/cleanup/flowwatch-history-" + name + ".service")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, line, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", ""), "\nExecStart=%h/flowwatch/flowwatch-history ")
+		line, _, ok := strings.Cut(line, "\n")
+		if !ok || !strings.Contains(string(b), "OnFailure=flowwatch-history-alert@%n.service") {
+			t.Fatalf("%s: unexpected unit", name)
+		}
+		args := strings.Fields(line)
+		for i := range args {
+			args[i] = strings.ReplaceAll(args[i], "%h/flowwatch/history.db", db)
+		}
+		out, err := command(args...).CombinedOutput()
+		return string(out), err
+	}
+	expect := func(name, want string, fails bool) {
+		t.Helper()
+		if out, err := unit(name); (err != nil) != fails || !strings.Contains(out, want) {
+			t.Errorf("%s: %v %q, want %q", name, err, out, want)
+		}
+	}
+	expect("cleanup", "cleanup failed", true) // nothing there, so the job should not be on
+	expect("check", "check failed", true)
+
+	// The oldest window has a bit more than two of its 168 hours left.
+	c := command("ingest", "-db", db, "-source", src, "-retain", "168h")
+	c.Stdin = strings.NewReader(rows(0, 300, time.Now().UTC().Add(-161*time.Hour)))
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%s", out)
+	}
+	expect("check", "cleanup is behind", true)
+
+	lock, err := sql.Open("sqlite", "file:"+filepath.ToSlash(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	lock.SetMaxOpenConns(1)
+	if _, err := lock.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	expect("cleanup", "cleanup failed", true)
+	lock.Exec("ROLLBACK")
+	expect("cleanup", "deleted=2", false)
+	expect("check", "ok: ", false)
+	if out, err := command("check", "-db", db, "-margin", "160h").CombinedOutput(); err == nil {
+		t.Errorf("margin ignored: %s", out)
+	}
+}
+
 func TestNothingRunsWithoutLimits(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "history.db")
 	for _, args := range [][]string{{}, {"ingest"}, {"ingest", "-db", db, "-source", src}, {"ingest", "-db", db, "-retain", "24h"},
-		{"ingest", "-db", db, "-source", src, "-retain", "721h"}, {"report", "-db", db, "-source", src}, {"expire", "-db", db}} {
+		{"ingest", "-db", db, "-source", src, "-retain", "721h"}, {"report", "-db", db, "-source", src}, {"expire", "-db", db}, {"check", "-db", db}, {"check"}} {
 		c := command(args...)
 		var out bytes.Buffer
 		c.Stderr = &out

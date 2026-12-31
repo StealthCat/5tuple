@@ -24,7 +24,7 @@ const (
 	minRetention = time.Hour
 	// maxSkew is how far ahead of this clock a window may end.
 	maxSkew       = 5 * time.Minute
-	schemaVersion = 1
+	schemaVersion = 2 // 1 was never released
 )
 
 // Policy bounds the history. Both limits are required, because storing without a limit is never allowed.
@@ -57,10 +57,19 @@ func CheckSource(id string) error {
 type Store struct {
 	db     *sql.DB
 	policy Policy
+	floor  time.Time // see horizon
 	now    func() time.Time
 }
 
-// Create opens the history at path for writing, creating it if needed, and applies the policy.
+// horizon is the end time up to which everything counts as expired. The floor is the latest
+// horizon that a policy change or a cleanup has used. It is stored and never moves back, so
+// a longer retention cannot bring anything back, neither from the file nor from a replay.
+func (s *Store) horizon(now time.Time) time.Time {
+	return later(now.Add(-s.policy.Retention), s.floor)
+}
+
+// Create opens the history at path for writing, creating it if needed, and applies the policy
+// to everything already stored, for all sources. If that fails, the old policy stays.
 func Create(path string, p Policy) (*Store, error) { return create(path, p, time.Now) }
 
 func create(path string, p Policy, now func() time.Time) (*Store, error) {
@@ -131,9 +140,10 @@ func open(path string, now func() time.Time) (*Store, error) {
 		abs = "/" + abs
 	}
 	// secure_delete overwrites expired rows. The rollback journal is emptied after each
-	// write, so it does not keep them either. synchronous=FULL survives power loss.
+	// write, so it does not keep them either. temp_store avoids other files. synchronous=FULL
+	// survives power loss.
 	dsn := "file://" + (&url.URL{Path: abs}).EscapedPath() + "?_txlock=immediate" +
-		"&_pragma=busy_timeout(5000)&_pragma=journal_mode(TRUNCATE)&_pragma=synchronous(FULL)&_pragma=secure_delete(ON)"
+		"&_pragma=busy_timeout(5000)&_pragma=journal_mode(TRUNCATE)&_pragma=synchronous(FULL)&_pragma=secure_delete(ON)&_pragma=temp_store(MEMORY)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -162,27 +172,111 @@ func (s *Store) migrate() error {
 	if err := tx.QueryRow("SELECT count(*) FROM sqlite_schema").Scan(&tables); err != nil {
 		return err
 	}
-	if v > schemaVersion || v == 0 && tables > 0 {
+	if v != 0 && v != schemaVersion || v == 0 && tables > 0 {
 		return errors.New("history file: not a supported FlowWatch history")
 	}
 	if v == 0 {
 		// Counts are exact decimals in the order of Fields. SQLite integers stop at 2^63 - 1.
 		if _, err := tx.Exec(`
-CREATE TABLE policy (id INTEGER PRIMARY KEY CHECK (id = 1), retention_ns INTEGER NOT NULL, max_windows INTEGER NOT NULL);
+CREATE TABLE policy (id INTEGER PRIMARY KEY CHECK (id = 1), retention_ns INTEGER NOT NULL, max_windows INTEGER NOT NULL,
+  floor_ns INTEGER NOT NULL);
 CREATE TABLE windows (source TEXT NOT NULL, end_ns INTEGER NOT NULL, start_ns INTEGER NOT NULL, seconds REAL NOT NULL,
   counts TEXT NOT NULL, PRIMARY KEY (source, end_ns)) WITHOUT ROWID;
 CREATE INDEX windows_start ON windows (source, start_ns);
-CREATE TABLE problems (source TEXT NOT NULL, day_ns INTEGER NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL,
-  PRIMARY KEY (source, day_ns, reason)) WITHOUT ROWID;
-PRAGMA user_version = 1;`); err != nil {
+CREATE TABLE problems (source TEXT NOT NULL, minute_ns INTEGER NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL,
+  PRIMARY KEY (source, minute_ns, reason)) WITHOUT ROWID;
+PRAGMA user_version = 2;`); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec("INSERT INTO policy VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET retention_ns = excluded.retention_ns, max_windows = excluded.max_windows",
-		int64(s.policy.Retention), s.policy.MaxWindows); err != nil {
+	ctx, now, wanted := context.Background(), s.now(), s.policy
+	if v != 0 {
+		// Whatever the old policy had expired stays expired.
+		if err := s.loadPolicy(ctx, tx, now); err != nil {
+			return err
+		}
+	}
+	s.floor = s.horizon(now)
+	s.policy = wanted
+	s.floor = s.horizon(now)
+	if _, err := tx.Exec("INSERT OR REPLACE INTO policy VALUES (1, ?, ?, ?)", int64(wanted.Retention), wanted.MaxWindows, s.floor.UnixNano()); err != nil {
 		return err
 	}
+	if _, err := purge(ctx, tx, s.floor); err != nil {
+		return err
+	}
+	list, err := sources(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, source := range list {
+		n, err := trim(ctx, tx, source, wanted.MaxWindows)
+		if err != nil {
+			return err
+		}
+		if err := record(ctx, tx, source, now, Tally{Evicted: n}); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+func sources(ctx context.Context, tx *sql.Tx) (list []string, err error) {
+	rows, err := tx.QueryContext(ctx, "SELECT DISTINCT source FROM windows")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var source string
+		if err := rows.Scan(&source); err != nil {
+			return nil, err
+		}
+		list = append(list, source)
+	}
+	return list, rows.Err()
+}
+
+// purge deletes everything that ended by the horizon, for all sources. It returns the number of windows.
+func purge(ctx context.Context, tx *sql.Tx, horizon time.Time) (int64, error) {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM problems WHERE minute_ns <= ?", horizon.UnixNano()); err != nil {
+		return 0, err
+	}
+	r, err := tx.ExecContext(ctx, "DELETE FROM windows WHERE end_ns <= ?", horizon.UnixNano())
+	if err != nil {
+		return 0, err
+	}
+	return r.RowsAffected()
+}
+
+// trim deletes the oldest windows of a source above the limit and returns how many.
+func trim(ctx context.Context, tx *sql.Tx, source string, limit int) (int, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM windows WHERE source = ?", source).Scan(&n); err != nil {
+		return 0, err
+	}
+	over := max(0, n-limit)
+	if over == 0 {
+		return 0, nil
+	}
+	_, err := tx.ExecContext(ctx, `DELETE FROM windows WHERE source = ?1 AND end_ns IN
+		(SELECT end_ns FROM windows WHERE source = ?1 ORDER BY end_ns LIMIT ?2)`, source, over)
+	return over, err
+}
+
+// record adds to the problem counts. Counting per minute bounds the rows and lets the counts
+// expire with the shortest retention. A minute expires as a whole, counted from its start.
+func record(ctx context.Context, tx *sql.Tx, source string, now time.Time, t Tally) error {
+	for reason, n := range t {
+		if n == 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO problems VALUES (?, ?, ?, ?)
+			ON CONFLICT DO UPDATE SET count = count + excluded.count`, source, now.Truncate(time.Minute).UnixNano(), string(reason), n); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) load() error {
@@ -193,7 +287,7 @@ func (s *Store) load() error {
 	if v != schemaVersion {
 		return errors.New("history file: not a supported FlowWatch history")
 	}
-	return s.loadPolicy(context.Background(), s.db)
+	return s.loadPolicy(context.Background(), s.db, s.now())
 }
 
 type queryer interface {
@@ -202,15 +296,20 @@ type queryer interface {
 }
 
 // loadPolicy runs for every read, because the writer may have shortened the retention since.
-func (s *Store) loadPolicy(ctx context.Context, q queryer) error {
+func (s *Store) loadPolicy(ctx context.Context, q queryer, now time.Time) error {
 	var p Policy
-	if err := q.QueryRowContext(ctx, "SELECT retention_ns, max_windows FROM policy").Scan(&p.Retention, &p.MaxWindows); err != nil {
+	var floor int64
+	if err := q.QueryRowContext(ctx, "SELECT retention_ns, max_windows, floor_ns FROM policy").Scan(&p.Retention, &p.MaxWindows, &floor); err != nil {
 		return err
 	}
 	if err := p.check(); err != nil {
 		return fmt.Errorf("history file: %w", err)
 	}
-	s.policy = p
+	s.policy, s.floor = p, time.Unix(0, floor).UTC()
+	if s.floor.After(now) {
+		// The clock is wrong now or was wrong then. Guessing could bring expired data back.
+		return errors.New("history file: data after the current time has already expired; correct the clock, or delete the file if the clock was ahead before")
+	}
 	return nil
 }
 
@@ -248,19 +347,20 @@ func (s *Store) Add(ctx context.Context, source string, batch []Window, extra Ta
 	if err := CheckSource(source); err != nil {
 		return 0, nil, err
 	}
-	now := s.now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, nil, err
 	}
 	defer tx.Rollback()
-	if err := s.loadPolicy(ctx, tx); err != nil {
+	now := s.now() // after any wait for the lock
+	if err := s.loadPolicy(ctx, tx, now); err != nil {
 		return 0, nil, err
 	}
+	horizon := s.horizon(now)
 	added, tally := 0, Tally{}
 	for _, w := range batch {
 		switch {
-		case !w.End.After(now.Add(-s.policy.Retention)):
+		case !w.End.After(horizon):
 			tally[Expired]++
 			continue
 		case w.End.After(now.Add(maxSkew)):
@@ -291,28 +391,17 @@ func (s *Store) Add(ctx context.Context, source string, batch []Window, extra Ta
 		}
 	}
 	if added > 0 {
-		var n int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM windows WHERE source = ?", source).Scan(&n); err != nil {
+		n, err := trim(ctx, tx, source, s.policy.MaxWindows)
+		if err != nil {
 			return 0, nil, err
 		}
-		if over := n - s.policy.MaxWindows; over > 0 {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM windows WHERE source = ?1 AND end_ns IN
-				(SELECT end_ns FROM windows WHERE source = ?1 ORDER BY end_ns LIMIT ?2)`, source, over); err != nil {
-				return 0, nil, err
-			}
-			tally[Evicted] += over
+		if n > 0 {
+			tally[Evicted] = n
 		}
 	}
-	day := now.UTC().Truncate(24 * time.Hour).UnixNano()
 	for _, t := range []Tally{tally, extra} {
-		for reason, n := range t {
-			if n == 0 {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO problems VALUES (?, ?, ?, ?)
-				ON CONFLICT DO UPDATE SET count = count + excluded.count`, source, day, string(reason), n); err != nil {
-				return 0, nil, err
-			}
+		if err := record(ctx, tx, source, now, t); err != nil {
+			return 0, nil, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -322,26 +411,50 @@ func (s *Store) Add(ctx context.Context, source string, batch []Window, extra Ta
 }
 
 // Expire deletes everything past the retention, for all sources.
-func (s *Store) Expire(ctx context.Context) (int64, error) {
+func (s *Store) Expire(ctx context.Context) (int64, error) { return s.Clean(ctx, 0) }
+
+// Clean deletes everything that expires within the lead, for all sources, and returns the
+// number of windows. With a lead, a failed run can be repeated before the retention ends.
+// What it deletes counts as expired from then on, so reads agree and a replay cannot restore it.
+func (s *Store) Clean(ctx context.Context, lead time.Duration) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	if err := s.loadPolicy(ctx, tx); err != nil {
+	now := s.now()
+	if err := s.loadPolicy(ctx, tx, now); err != nil {
 		return 0, err
 	}
-	horizon := s.now().Add(-s.policy.Retention).UnixNano()
-	r, err := tx.ExecContext(ctx, "DELETE FROM windows WHERE end_ns <= ?", horizon)
+	if lead < 0 || lead > s.policy.Retention/2 {
+		return 0, errors.New("the lead must be at most half the retention")
+	}
+	horizon := later(s.floor, now.Add(lead-s.policy.Retention))
+	if _, err := tx.ExecContext(ctx, "UPDATE policy SET floor_ns = ?", horizon.UnixNano()); err != nil {
+		return 0, err
+	}
+	n, err := purge(ctx, tx, horizon)
 	if err != nil {
-		return 0, err
-	}
-	n, err := r.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM problems WHERE day_ns <= ?", horizon); err != nil {
 		return 0, err
 	}
 	return n, tx.Commit()
+}
+
+// Deadline is when the oldest data in the file must be gone, or zero if the file holds none.
+// It looks at what is stored, including rows that reads already hide.
+func (s *Store) Deadline(ctx context.Context) (time.Time, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer tx.Rollback()
+	if err := s.loadPolicy(ctx, tx, s.now()); err != nil {
+		return time.Time{}, err
+	}
+	var oldest sql.NullInt64
+	err = tx.QueryRowContext(ctx, "SELECT min(t) FROM (SELECT min(end_ns) AS t FROM windows UNION ALL SELECT min(minute_ns) FROM problems)").Scan(&oldest)
+	if err != nil || !oldest.Valid {
+		return time.Time{}, err
+	}
+	return time.Unix(0, oldest.Int64).UTC().Add(s.policy.Retention), nil
 }
