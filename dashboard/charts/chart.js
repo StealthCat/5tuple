@@ -22,7 +22,11 @@ var FlowChart = (function (UI, M) {
      prior {name, rows, shift}, onrange(range or null) */
   function create(host, options) {
     var o, data, prior, domain, view = null, focus = false, id = 'fc' + (++serial);
-    var items = [], priorItems = [], step = 0, geo = null, cursor = -1, anchor = -1, half = false, page = 0, frame = 0;
+    var items = [], priorItems = [], step = 0, geo = null, cursor = -1, page = 0, frame = 0;
+
+    // A selection is held as two spans of UTC time, not as points: a refresh renumbers points and can change their size.
+    // anchor is where it started, tail is where the cursor is. half: one end was chosen by click or tap, so selecting never needs a drag.
+    var anchor = null, tail = null, half = false, dragging = false;
 
     // --- Fixed structure ---
     var root = el('div', 'fc'), head = el('div', 'fc-head'), title = el('h3'), legend = el('ul', 'fw-legend');
@@ -50,18 +54,21 @@ var FlowChart = (function (UI, M) {
     var pick = button('Select range', function () {
       var on = pick.getAttribute('aria-pressed') !== 'true';
       hide(); press(pick, on);
-      status.textContent = on ? 'Choose the first point of the range.' : '';
+      tell(on ? 'Choose the first point of the range.' : '');
     });
     var fit = button('Focus on usual values', function () { focus = !focus; draw(); });
     press(pick, false);
     head.append(title, legend);
     box.append(plot, tip);
-    root.append(head, when, box, note, tools, help, details, status);
+    root.append(head, when, box, note, status, tools, help, details);
     host.replaceChildren(root);
 
     // aria-disabled keeps focus on a button that has just switched itself off. ui.js ignores its clicks.
     function able(b, on) { if (on) b.removeAttribute('aria-disabled'); else b.setAttribute('aria-disabled', 'true'); }
     function press(b, on) { b.setAttribute('aria-pressed', String(on)); if (b === pick) plot.classList.toggle('fc-plot--select', on); }
+
+    // Always spoken. Also on screen when the chart changed something the reader was doing.
+    function tell(text, seen) { status.className = seen ? 'fc-status' : 'fw-sr'; status.textContent = text; }
 
     function shown() { return view || domain; }
     function visible() { return items.filter(function (p) { return p.visible; }); }
@@ -87,11 +94,11 @@ var FlowChart = (function (UI, M) {
     // --- Drawing ---
     function draw() {
       cancelAnimationFrame(frame); frame = 0;
-      var keep = cursor >= 0 && items[cursor] ? (items[cursor].start + items[cursor].end) / 2 : null;
-      cursor = anchor = -1; half = false;
+      var keep = cursor >= 0 ? middle(tail) : null, held = anchor && geo ? selection() : null, drawn = !!chosen(), measured = !!held && covers(held);
       tip.hidden = true;
       if (!domain) {
-        items = []; geo = null;
+        items = []; geo = null; cursor = -1;
+        if (anchor) cancel('Selection canceled. There is no data left on the chart.');
         plot.replaceChildren(el('p', 'fw-muted', 'No usable windows. Nothing is known about this period.'));
         plot.setAttribute('aria-label', name() + ', no data'); plot.setAttribute('aria-valuemax', '1'); plot.setAttribute('aria-valuenow', '1'); plot.setAttribute('aria-valuetext', 'No usable windows');
         when.textContent = ''; note.textContent = ''; legend.replaceChildren(); tools.hidden = help.hidden = details.hidden = true;
@@ -100,6 +107,7 @@ var FlowChart = (function (UI, M) {
       tools.hidden = help.hidden = details.hidden = false;
       var width = plot.clientWidth, height = plot.clientHeight, size = parseFloat(getComputedStyle(plot).fontSize), v = shown();
       if (!width) return; // hidden; the resize observer draws it when it appears
+      cursor = -1;
       var top = Math.round(size), bottom = Math.round(size * 2), maxPoints = Math.max(40, Math.floor((width - size * 4) / 3));
       step = M.pickStep(data, v.from, v.to, maxPoints);
       items = M.build(data, v.from, v.to, step, domain);
@@ -172,7 +180,7 @@ var FlowChart = (function (UI, M) {
       // --- Words around the plot ---
       var keys = [[name(), '']];
       if (prior) keys.push([o.prior.name, 'fw-legend--prior']);
-      if (step) keys.push(['Lowest to highest window', 'fc-key-band']);
+      if (step) keys.push(['Lowest to highest ' + (data.average || 'window'), 'fc-key-band']);
       if (partial.length) keys.push(['Partial', 'fc-key-partial']);
       if (holes.childNodes.length) keys.push(['Missing, value unknown', 'fc-key-gap']);
       legend.hidden = keys.length === 1; // the title already names a lone series
@@ -180,8 +188,10 @@ var FlowChart = (function (UI, M) {
       when.textContent = M.MEASURES[o.measure] + ', ' + M.range(v.from, v.to, true) + (view ? ' (zoomed)' : '');
       var words = [];
       if (points.length) {
-        words.push(step ? 'Each point averages up to ' + UI.format.duration(step / 1000) + '.' : 'One point per window.');
-        words.push(max > 0 && peak.high > 0 ? 'Highest window: ' + M.rate(peak.high, o.measure) + ', from ' + M.moment(peak.highAt) + '.' : 'Every window here was idle.');
+        var each = data.average || 'window';
+        words.push(step ? 'Each point averages up to ' + UI.format.duration(step / 1000) + '.' : 'One point per ' + each + '.');
+        words.push(max > 0 && peak.high > 0 ? 'Highest ' + each + ': ' + M.rate(peak.high, o.measure) + ', from ' + M.moment(peak.highAt) + (data.average && peak.highPartial ? ', partly covered.' : '.') : 'Every ' + each + ' here was idle.');
+        if (data.average) words.push('Shorter changes are not visible at this detail.');
       } else words.push('No usable windows in this range. That is unknown, not zero.');
       if (points.some(function (p) { return p.sampled; })) words.push('Some records carried sampling metadata. Values are as observed, not scaled up.');
       if (over.length) words.push('The scale stops at ' + M.rate(scale.max, o.measure) + '. ' + plural(over.length, 'point') + ' marked with a triangle ' + (over.length === 1 ? 'goes' : 'go') + ' higher.');
@@ -193,7 +203,9 @@ var FlowChart = (function (UI, M) {
       plot.setAttribute('aria-valuemax', String(seen.length));
       page = 0;
       if (details.open) table();
-      if (keep !== null && keep >= v.from && keep < v.to && document.activeElement === plot) move(at(keep)); else describe();
+      if (held) resume(held, drawn, measured);
+      if (anchor) show(at(middle(tail)));
+      else if (keep !== null && keep >= v.from && keep < v.to && document.activeElement === plot) move(at(keep)); else describe();
 
       function line(list) {
         var d = '', run = null;
@@ -255,7 +267,7 @@ var FlowChart = (function (UI, M) {
       if (!geo) return;
       var e = edges(), i = cursor < 0 ? e[1] : cursor, p = items[i];
       plot.setAttribute('aria-valuenow', String(i - e[0] + 1));
-      plot.setAttribute('aria-valuetext', say(p) + (anchor >= 0 && anchor !== cursor ? '. Selected ' + M.range(selection().from, selection().to) : ''));
+      plot.setAttribute('aria-valuetext', say(p) + (chosen() ? '. Selected ' + M.range(selection().from, selection().to) : ''));
     }
     function say(p) {
       var q = prior ? priorAt(p) : null;
@@ -268,10 +280,14 @@ var FlowChart = (function (UI, M) {
       return M.notes(p).concat(known.slice(0, 3).map(function (g) { return 'Missing ' + M.range(g.start, g.end); }), known.length > 3 ? [known.length - 3 + ' more missing intervals'] : []);
     }
     function hide() {
-      cursor = anchor = -1; half = false; tip.hidden = true;
+      if (anchor) tell('');
+      cursor = -1; anchor = null; half = false; tip.hidden = true;
       if (geo) [geo.brush, geo.cross, geo.dot].forEach(function (n) { n.setAttribute('visibility', 'hidden'); });
     }
-    function move(i) {
+    function span(i) { return { start: items[i].start, end: items[i].end }; }
+    function middle(s) { return (s.start + s.end) / 2; }
+    function move(i) { if (geo && i >= 0) { tail = span(i); show(i); } }
+    function show(i) {
       if (!geo || i < 0) return;
       cursor = i;
       var p = items[i], a = Math.max(p.start, geo.from), b = Math.min(p.end, geo.to), cx = geo.x((a + b) / 2), q = prior ? priorAt(p) : null;
@@ -279,12 +295,12 @@ var FlowChart = (function (UI, M) {
       geo.cross.setAttribute('visibility', 'visible');
       geo.dot.setAttribute('visibility', p.gap || p.rate > geo.max ? 'hidden' : 'visible');
       if (!p.gap) { geo.dot.setAttribute('cx', px(cx)); geo.dot.setAttribute('cy', px(geo.y(p.rate))); }
-      var sel = anchor >= 0 && (half || anchor !== cursor) ? selection() : null;
+      var sel = chosen();
       geo.brush.setAttribute('visibility', sel ? 'visible' : 'hidden');
       if (sel) { var l = Math.max(geo.left, geo.x(sel.from)); geo.brush.setAttribute('x', px(l)); geo.brush.setAttribute('width', px(Math.min(geo.left + geo.w, geo.x(sel.to)) - l)); }
 
       tip.replaceChildren(el('strong', '', p.gap ? 'Unknown' : M.rate(p.rate, o.measure)), el('span', '', M.range(p.start, p.end)));
-      if (!p.gap && p.windows > 1) tip.append(el('span', '', 'Windows from ' + M.rate(p.low, o.measure) + ' to ' + M.rate(p.high, o.measure)));
+      if (!p.gap && p.windows > 1) tip.append(el('span', '', (data.average ? 'Lowest to highest ' + data.average + ': ' : 'Windows from ') + M.rate(p.low, o.measure) + ' to ' + M.rate(p.high, o.measure)));
       about(p).forEach(function (t) { tip.append(el('span', '', t)); });
       if (prior) tip.append(el('span', 'fc-tip-prior', o.prior.name + ': ' + (q ? M.rate(q.rate, o.measure) : 'Unknown')));
       tip.hidden = false;
@@ -297,8 +313,24 @@ var FlowChart = (function (UI, M) {
 
     // --- Zoom ---
     function selection() {
-      var a = items[Math.min(anchor, cursor)], b = items[Math.max(anchor, cursor)];
-      return { from: Math.max(a.start, geo.from), to: Math.min(Math.max(a.end, b.end), geo.to) };
+      return { from: Math.max(Math.min(anchor.start, tail.start), geo.from), to: Math.min(Math.max(anchor.end, tail.end), geo.to) };
+    }
+    // The selection once it holds more than the point it started on. A refresh can change the size of that point.
+    function chosen() {
+      function inside(a, b) { return a.end > a.start && a.start >= b.start && a.end <= b.end; }
+      return anchor && geo && (half || !(inside(anchor, tail) || inside(tail, anchor))) ? selection() : null;
+    }
+    function covers(sel) { return items.some(function (p) { return !p.gap && p.end > sel.from && p.start < sel.to; }); }
+    function cancel(why) { anchor = null; half = false; press(pick, false); tell(why, true); }
+    // After a redraw: keep what is left of a selection, and say so if that is not all of it.
+    function resume(old, drawn, measured) {
+      var from = Math.max(old.from, geo.from), to = Math.min(old.to, geo.to);
+      if (!(to > from)) return cancel('Selection canceled. Its time is no longer on the chart.');
+      if (measured && !covers({ from: from, to: to })) return cancel('Selection canceled. There is no data left in it.');
+      if (from === old.from && to === old.to) return;
+      function within(t) { return Math.min(to, Math.max(from, t)); }
+      anchor = { start: within(anchor.start), end: within(anchor.end) }; tail = { start: within(tail.start), end: within(tail.end) };
+      if (drawn) tell('Part of the selection is no longer on the chart. It was shortened to ' + M.range(from, to) + '.', true);
     }
     function canZoom() { return step > 0 || visible().length > 1; }
     function zoomAround() {
@@ -316,9 +348,10 @@ var FlowChart = (function (UI, M) {
       }
       var keep = cursor >= 0 ? items[cursor] : null;
       view = range;
+      anchor = null; half = false;
       draw();
       if (keep && document.activeElement === plot) move(at(Math.max(shown().from, Math.min(shown().to - 1, (keep.start + keep.end) / 2))));
-      status.textContent = 'Showing ' + M.range(shown().from, shown().to) + ', ' + plural(visible().filter(function (p) { return !p.gap; }).length, 'point') + '.';
+      tell('Showing ' + M.range(shown().from, shown().to) + ', ' + plural(visible().filter(function (p) { return !p.gap; }).length, 'point') + '.');
       if (o.onrange) o.onrange(view && { from: view.from, to: view.to });
     }
 
@@ -331,35 +364,33 @@ var FlowChart = (function (UI, M) {
       else if (e.key === 'PageUp') to = i + jump;
       else if (e.key === 'Home') to = end[0];
       else if (e.key === 'End') to = end[1];
-      else if (e.key === 'Enter') { e.preventDefault(); if (anchor >= 0 && anchor !== cursor) setView(selection()); else zoomAround(); return; }
-      else if (e.key === 'Escape') { if (anchor >= 0) { anchor = -1; half = false; move(i); } else hide(); return; }
+      else if (e.key === 'Enter') { e.preventDefault(); if (chosen()) setView(selection()); else zoomAround(); return; }
+      else if (e.key === 'Escape') { if (anchor) { anchor = null; half = false; tell(''); move(i); } else hide(); return; }
       else return;
       e.preventDefault();
-      if (e.shiftKey) { if (anchor < 0) anchor = i; } else { anchor = -1; half = false; }
+      if (e.shiftKey) { if (!anchor) { anchor = span(i); tell(''); } } else { anchor = null; half = false; tell(''); }
       move(Math.max(end[0], Math.min(end[1], to)));
     });
     plot.addEventListener('focus', function () { if (cursor < 0 && plot.matches(':focus-visible')) move(edges()[1]); });
     plot.addEventListener('blur', function () { if (!half) hide(); });
 
-    // half: one end of a range is chosen by click or tap, so selecting never needs a drag.
-    var dragging = false;
     function under(e) { return geo ? at(geo.from + (e.clientX - plot.getBoundingClientRect().left - geo.left) / geo.w * (geo.to - geo.from)) : -1; }
     plot.addEventListener('pointerdown', function (e) {
       if (e.button || !geo) return;
       var i = under(e);
       dragging = e.pointerType !== 'touch' || pick.getAttribute('aria-pressed') === 'true';
       if (dragging) plot.setPointerCapture(e.pointerId);
-      if (!half) anchor = dragging ? i : -1;
+      if (!half) { anchor = dragging && i >= 0 ? span(i) : null; tell(''); }
       move(i);
     });
-    plot.addEventListener('pointermove', function (e) { if (geo) { if (!dragging && !half && e.pointerType === 'mouse') anchor = -1; move(under(e)); } });
+    plot.addEventListener('pointermove', function (e) { if (geo) { if (!dragging && !half && e.pointerType === 'mouse') anchor = null; move(under(e)); } });
     plot.addEventListener('pointerup', function (e) {
       if (!dragging) return;
       dragging = false;
-      if (anchor >= 0 && (half || anchor !== cursor)) { press(pick, false); setView(selection()); if (e.pointerType === 'mouse') move(under(e)); } else if (pick.getAttribute('aria-pressed') === 'true') {
+      if (chosen()) { press(pick, false); setView(selection()); if (e.pointerType === 'mouse') move(under(e)); } else if (anchor && pick.getAttribute('aria-pressed') === 'true') {
         half = true; move(cursor);
-        status.textContent = 'Start chosen. Choose the last point.';
-      } else anchor = -1;
+        tell('Start chosen. Choose the last point.');
+      } else { anchor = null; tell(''); }
     });
     plot.addEventListener('pointercancel', function () { dragging = false; hide(); });
     plot.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse' && !dragging && !half && !plot.matches(':focus-visible')) hide(); });
@@ -369,7 +400,7 @@ var FlowChart = (function (UI, M) {
       var list = visible(), pages = Math.max(1, Math.ceil(list.length / PAGE)), t = el('table', 'fw-table'), thead = el('thead'), tbody = el('tbody'), tr = el('tr');
       t.setAttribute('data-density', 'compact');
       page = Math.max(0, Math.min(page, pages - 1));
-      var unit = M.MEASURES[o.measure], cols = [['Start (UTC)'], ['End (UTC)'], [unit, 1], ['Total ' + o.measure, 1], ['Lowest ' + unit, 1], ['Highest ' + unit, 1]];
+      var unit = M.MEASURES[o.measure], cols = [['Start (UTC)'], ['End (UTC)'], [unit, 1], ['Total ' + o.measure, 1], [(data.average ? 'Lowest ' + data.average + ', ' : 'Lowest ') + unit, 1], [(data.average ? 'Highest ' + data.average + ', ' : 'Highest ') + unit, 1]];
       if (prior) cols.push([o.prior.name + ', ' + unit, 1]);
       cols.push(['Notes']);
       cols.forEach(function (c) { var th = el('th', c[1] ? 'fw-num' : '', c[0]); th.scope = 'col'; tr.append(th); });
