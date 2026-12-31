@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- Blocks every network request, even if a bug tried to make one. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="data:,">
+<title>FlowWatch pilot dashboard</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666;
+  --grid: #e7e7e7; --axis: #c2c2c2; --border: rgba(11,11,11,.12);
+  --series: #257de0; --track: #cce3fd; --gap: #dcdcdc; --focus: #1757ac;
+  --button: #1757ac; --button-ink: #ffffff; --notice: #fff6df;
+  --idle: #8a8a8a; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+    --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.14);
+    --series: #338ced; --track: #0e3d7e; --gap: #474747; --focus: #84b9f3;
+    --button: #84b9f3; --button-ink: #0b0b0b; --notice: #2d2614;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c;
+  --grid: #303030; --axis: #474747; --border: rgba(255,255,255,.14);
+  --series: #338ced; --track: #0e3d7e; --gap: #474747; --focus: #84b9f3;
+  --button: #84b9f3; --button-ink: #0b0b0b; --notice: #2d2614;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 20px; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 16px; margin: 0; }
+p { margin: 0; }
+.muted { color: var(--ink-2); font-size: 13px; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.skip { position: absolute; left: -9999px; }
+.skip:focus { left: 12px; top: 12px; background: var(--surface); padding: 8px 12px; z-index: 5; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+header, .row { display: flex; flex-wrap: wrap; gap: 10px 12px; align-items: center; }
+header { justify-content: space-between; margin-bottom: 16px; }
+button, select, input, .file { font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; min-height: 40px; padding: 7px 14px; }
+button, .file { cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+.file { display: inline-block; background: var(--button); color: var(--button-ink); border-color: var(--button); font-weight: 600; }
+.file:focus-within { outline: 3px solid var(--focus); outline-offset: 2px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; min-width: 0; }
+.empty { padding: 40px 20px; text-align: center; }
+.empty .row { justify-content: center; margin-top: 16px; }
+.demo { border: 2px dashed var(--ink-2); border-radius: 12px; padding: 10px 16px; margin-bottom: 16px; }
+.notices { list-style: none; margin: 0 0 16px; padding: 0; display: grid; gap: 8px; }
+.notices li { background: var(--notice); border: 1px solid var(--border); border-left: 4px solid var(--warning); border-radius: 8px; padding: 10px 14px; overflow-wrap: anywhere; }
+.notices li.bad { border-left-color: var(--critical); }
+.notices li.info { background: var(--surface); border-left-color: var(--idle); }
+.filters { margin-bottom: 16px; align-items: end; }
+.filters label { display: grid; gap: 4px; font-size: 13px; color: var(--ink-2); }
+#range-text { overflow-wrap: anywhere; min-width: 0; }
+.filters select, .filters input { font-size: 15px; }
+#custom { display: flex; flex-wrap: wrap; gap: 12px; }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.tile .value { font-size: 30px; font-weight: 600; line-height: 1.25; overflow-wrap: anywhere; }
+.tile .value.time { font-size: 20px; padding: 4px 0; }
+.tile h2 { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0; padding: 0; list-style: none; font-size: 13px; color: var(--ink-2); }
+.key { display: inline-block; margin-right: 6px; vertical-align: middle; width: 18px; height: 2px; background: var(--series); }
+.key.gap { height: 12px; background: var(--gap); border: 1px solid var(--axis); }
+#plot { position: relative; touch-action: pan-y; border-radius: 6px; }
+#plot svg { display: block; width: 100%; }
+svg text { fill: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+#tip { position: absolute; top: 0; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 8px; box-shadow: 0 4px 14px rgba(0,0,0,.18); padding: 8px 12px; font-size: 13px; width: 235px; }
+#tip strong { display: block; font-size: 16px; }
+#tip span { display: block; color: var(--ink-2); }
+.evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 28px; margin-top: 14px; }
+.evidence h3 { font-size: 14px; margin: 0; display: flex; justify-content: space-between; gap: 8px; }
+.meter { height: 8px; border-radius: 4px; background: var(--track); margin: 6px 0; overflow: hidden; }
+.meter.none { background: var(--grid); }
+.meter i { display: block; height: 100%; background: var(--series); }
+details summary { cursor: pointer; font-weight: 600; min-height: 28px; }
+.scroll { overflow: auto; max-height: 440px; margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); font-weight: 600; }
+td.l, th.l { text-align: left; }
+td.wraps { white-space: normal; min-width: 220px; overflow-wrap: anywhere; }
+tr.gaprow td { background: var(--gap); text-align: left; }
+.pager { margin-top: 10px; }
+.drag { outline: 3px dashed var(--focus); outline-offset: -8px; }
+@media (max-width: 860px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) {
+  .wrap { padding: 14px; }
+  .tiles { gap: 10px; }
+  .tiles .card { padding: 12px; margin-bottom: 0; }
+  .tiles { margin-bottom: 16px; }
+  .tile .value { font-size: 25px; }
+  .tile .value.time { font-size: 16px; }
+  .evidence { grid-template-columns: minmax(0, 1fr); }
+  #issues th, #issues td { white-space: normal; }
+  #issues td.wraps { min-width: 0; }
+  #custom, #custom label, #custom input { width: 100%; }
+}
+@media (forced-colors: active) {
+  .meter { border: 1px solid CanvasText; }
+  .meter i, .key { background: Highlight; forced-color-adjust: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>FlowWatch pilot dashboard</h1>
+      <p class="muted">Aggregate IPFIX summary v1. Files stay in this browser. All times are UTC.</p>
+    </div>
+    <div class="row">
+      <label class="file">Open summary file<input class="sr" id="file" type="file"></label>
+      <button id="demo" type="button">Load synthetic demo</button>
+      <label><span class="sr">Theme</span>
+        <select id="theme"><option value="">System theme</option><option value="light">Light theme</option><option value="dark">Dark theme</option></select>
+      </label>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <p id="live" class="sr" role="status"></p>
+    <section id="empty" class="card empty">
+      <h2 id="empty-title">Open a summary v1 file to begin</h2>
+      <p id="empty-text" class="muted">Choose or drop a JSON Lines file written by the collector, or load the synthetic demo.</p>
+    </section>
+    <div id="demo-banner" class="demo" hidden><strong>Synthetic demo.</strong> These numbers are invented and do not come from any network.</div>
+    <ul id="notices" class="notices" aria-label="Data notices" hidden></ul>
+    <details id="issues" class="card" hidden>
+      <summary id="issues-title"></summary>
+      <div class="scroll" tabindex="0" role="region" aria-label="Line issues">
+        <table><thead><tr><th scope="col">Line</th><th scope="col" class="l">Problem</th><th scope="col" class="l">Detail</th></tr></thead><tbody id="issue-rows"></tbody></table>
+      </div>
+      <p id="issues-more" class="muted"></p>
+    </details>
+    <div id="dash" hidden>
+      <div class="row filters">
+        <label>Time range
+          <select id="range">
+            <option value="all">All data in file</option>
+            <option value="900">Last 15 minutes of data</option>
+            <option value="3600">Last hour of data</option>
+            <option value="21600">Last 6 hours of data</option>
+            <option value="86400">Last 24 hours of data</option>
+            <option value="custom">Custom range</option>
+          </select>
+        </label>
+        <div id="custom" hidden>
+          <label>From (UTC)<input id="from" type="datetime-local" step="1"></label>
+          <label>To (UTC)<input id="to" type="datetime-local" step="1"></label>
+        </div>
+        <p class="muted" id="range-text"></p>
+      </div>
+      <div class="tiles" id="tiles"></div>
+      <section class="card" aria-labelledby="chart-title">
+        <h2 id="chart-title">Decoded records per second</h2>
+        <p class="muted">Each window’s records divided by its actual duration.</p>
+        <ul class="legend">
+          <li><span class="key"></span>Records per second (on the baseline means zero)</li>
+          <li><span class="key gap"></span>Gap: no usable window, value unknown</li>
+        </ul>
+        <div id="plot" tabindex="0" role="slider" aria-label="Windows over time. Use arrow keys to move between windows.">
+          <svg id="svg" aria-hidden="true"></svg>
+          <div id="tip" hidden></div>
+        </div>
+      </section>
+      <section class="card" aria-labelledby="evidence-title">
+        <h2 id="evidence-title">What the records contain</h2>
+        <p class="muted">Counts of records carrying each field. The groups overlap and need not add up to the total.</p>
+        <div class="evidence" id="evidence"></div>
+      </section>
+      <details class="card" id="table-card">
+        <summary>Window table</summary>
+        <p class="muted">Raw counts, newest first. Octets are only what records reported; zero can mean the field was absent. They are not a bandwidth measurement.</p>
+        <div class="scroll" tabindex="0" role="region" aria-label="Window table">
+          <table><thead><tr id="table-head"></tr></thead><tbody id="table-rows"></tbody></table>
+        </div>
+        <div class="row pager">
+          <button type="button" id="newer">Newer</button><button type="button" id="older">Older</button>
+          <span class="muted" id="page-text" role="status"></span>
+        </div>
+      </details>
+    </div>
+  </main>
+</div>
+
+<!-- Pure data logic: no DOM access. tests/core.test.js loads this block directly. -->
+<script id="flowwatch-core">
+var FlowWatch = (function () {
+  'use strict';
+  var COUNTS = ['datagrams', 'rejected', 'invalid', 'missing_template', 'templates', 'options',
+    'records', 'ipv4', 'ipv6', 'vlan', 'interfaces', 'sampling', 'octets'];
+  // end_utc may carry whole seconds only, so adjacent windows can appear up to 1 s apart.
+  var TOLERANCE_MS = 1000;
+
+  function parseTime(value) {
+    var m = typeof value === 'string' &&
+      /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?(?:Z|\+00:00)$/i.exec(value);
+    if (!m) return NaN;
+    var ms = Number(((m[7] || '') + '000').slice(0, 3));
+    var t = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], ms);
+    // Date.UTC rolls over impossible dates such as 30 February; reject those.
+    return new Date(t).toISOString().slice(0, 19) === value.slice(0, 19).toUpperCase() ? t : NaN;
+  }
+
+  function show(value) {
+    var s = JSON.stringify(value);
+    return s === undefined ? 'missing' : s.length > 40 ? s.slice(0, 40) + '…' : s;
+  }
+  function has(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+
+  function parse(text) {
+    var rows = [], issues = [], excluded = [], seen = new Set();
+    var lines = text.replace(/^\uFEFF/, '').split('\n');
+    function issue(line, kind, detail) { issues.push({ line: line, kind: kind, detail: detail }); }
+
+    lines.forEach(function (raw, i) {
+      var n = i + 1, s = raw.trim(), o;
+      if (!s) return;
+      try { o = JSON.parse(s); } catch (e) {
+        // split() leaves text in the last element only when there is no final newline.
+        if (i === lines.length - 1) issue(n, 'truncated', 'The last line is cut off, so it was not counted.');
+        else issue(n, 'malformed', 'Not valid JSON.');
+        return;
+      }
+      if (o === null || typeof o !== 'object' || Array.isArray(o)) return issue(n, 'malformed', 'Not a JSON object.');
+      if (o.schema !== 1) return issue(n, 'schema', 'Schema is ' + show(o.schema) + '; only 1 is supported.');
+
+      var missing = ['end_utc', 'seconds'].concat(COUNTS).filter(function (k) { return !has(o, k); });
+      var bad = [];
+      var end = parseTime(o.end_utc);
+      var secondsOk = typeof o.seconds === 'number' && isFinite(o.seconds) && o.seconds > 0;
+      if (has(o, 'end_utc') && isNaN(end)) bad.push('end_utc is not an RFC 3339 UTC time');
+      if (has(o, 'seconds') && !secondsOk) bad.push('seconds must be a number above zero');
+      COUNTS.forEach(function (k) {
+        if (has(o, k) && !(Number.isSafeInteger(o[k]) && o[k] >= 0)) bad.push(k + ' must be a non-negative integer');
+      });
+      if (missing.length || bad.length) {
+        var parts = missing.length ? ['Missing ' + missing.join(', ')] : [];
+        issue(n, missing.length ? 'partial' : 'invalid', parts.concat(bad).join('; ') + '.');
+        if (!isNaN(end) && secondsOk) excluded.push({ line: n, start: end - o.seconds * 1000, end: end });
+        return;
+      }
+
+      var row = { line: n, end: end, start: end - o.seconds * 1000, seconds: o.seconds };
+      COUNTS.forEach(function (k) { row[k] = o[k]; });
+      var id = [end, o.seconds].concat(COUNTS.map(function (k) { return o[k]; })).join();
+      if (seen.has(id)) return issue(n, 'duplicate', 'Repeats an earlier window exactly, so it was not counted again.');
+      seen.add(id);
+
+      var odd = ['ipv4', 'ipv6', 'vlan', 'interfaces'].filter(function (k) { return row[k] > row.records; })
+        .map(function (k) { return k + ' exceeds records'; });
+      if (row.sampling > row.records + row.options) odd.push('sampling exceeds records plus options');
+      if (row.rejected + row.invalid > row.datagrams) odd.push('rejected plus invalid exceeds datagrams');
+      if (row.missing_template > row.datagrams - row.rejected) odd.push('missing_template exceeds datagrams from the exporter');
+      if (odd.length) issue(n, 'inconsistent', odd.join('; ') + '. The window is still counted.');
+      rows.push(row);
+    });
+
+    rows.sort(function (a, b) { return a.end - b.end || a.start - b.start; });
+    var gaps = [], maxEnd = -Infinity;
+    rows.forEach(function (r) {
+      if (maxEnd !== -Infinity && r.start - maxEnd > TOLERANCE_MS) {
+        var g = { gap: true, start: maxEnd, end: r.start };
+        g.lines = excluded.filter(function (x) { return x.end > g.start && x.start < g.end; }).map(function (x) { return x.line; });
+        gaps.push(g);
+      } else if (maxEnd - r.start > TOLERANCE_MS) {
+        issue(r.line, 'overlap', 'Overlaps another window, so totals may count the same traffic twice.');
+      }
+      maxEnd = Math.max(maxEnd, r.end);
+    });
+    issues.sort(function (a, b) { return a.line - b.line; });
+    return { rows: rows, gaps: gaps, issues: issues };
+  }
+
+  // Windows touching the range are kept whole: counts are never prorated.
+  function select(data, from, to) {
+    function touches(x) { return x.start < to && x.end > from; }
+    var rows = data.rows.filter(touches);
+    var gaps = data.gaps.filter(touches).map(function (g) {
+      return { gap: true, start: Math.max(g.start, from), end: Math.min(g.end, to), lines: g.lines };
+    });
+    var items = rows.concat(gaps).sort(function (a, b) { return a.start - b.start || a.end - b.end; });
+    var start = Infinity, end = -Infinity;
+    items.forEach(function (x) { start = Math.min(start, x.start); end = Math.max(end, x.end); });
+    return { rows: rows, gaps: gaps, items: items, start: start, end: end };
+  }
+
+  function totals(rows) {
+    var t = { seconds: 0, idle: 0, lastReceipt: null, lastMissing: null };
+    COUNTS.forEach(function (k) { t[k] = 0; });
+    rows.forEach(function (r) {
+      t.seconds += r.seconds;
+      COUNTS.forEach(function (k) { t[k] += r[k]; });
+      if (r.datagrams === 0) t.idle++;
+      if (r.datagrams > r.rejected) t.lastReceipt = r;
+      if (r.missing_template > 0) t.lastMissing = r;
+    });
+    t.fromExporter = t.datagrams - t.rejected;
+    return t;
+  }
+
+  function median(rows) {
+    var s = rows.map(function (r) { return r.seconds; }).sort(function (a, b) { return a - b; });
+    return s.length ? s[Math.floor(s.length / 2)] : 0;
+  }
+
+  function freshness(rows, now) {
+    var end = -Infinity;
+    rows.forEach(function (r) { end = Math.max(end, r.end); });
+    var limit = Math.max(120000, 3000 * median(rows)), age = now - end;
+    return { end: end, age: age, limit: limit, state: age > limit ? 'stale' : age < -60000 ? 'future' : 'fresh' };
+  }
+
+  function describe(r) {
+    if (r.datagrams === 0) return 'Idle: no datagrams';
+    var out = [];
+    if (r.datagrams === r.rejected) out.push('Other sources only');
+    else if (r.records === 0) out.push('Datagrams received, no records decoded');
+    else out.push('Records decoded');
+    if (r.missing_template) out.push('missing templates');
+    if (r.invalid) out.push('invalid datagrams');
+    if (r.rejected && r.datagrams !== r.rejected) out.push('some from other sources');
+    return out.join('; ');
+  }
+
+  function percent(n, d) {
+    if (!d) return null;
+    var p = 100 * n / d;
+    if (p > 0 && p < 0.1) return '<0.1%';
+    if (p < 100 && p > 99.9) return '>99.9%';
+    return (Number.isInteger(p) ? p : p.toFixed(1)) + '%';
+  }
+
+  // Invented data. Deterministic apart from the end time.
+  function demo(endMs) {
+    var out = [], seed = 7, i, plan = [];
+    function rnd() { seed = (seed * 16807) % 2147483647; return seed / 2147483647; }
+    for (i = 0; i < 90; i++) plan.push(i < 3 ? 'warm' : i >= 28 && i < 40 ? 'idle' : i >= 52 && i < 57 ? 'gap'
+      : i >= 57 && i < 59 ? 'warm' : i >= 70 && i < 74 ? 'bad' : i === 80 ? 'partial' : 'ok');
+    var t = endMs - 23400 - 88 * 60000;
+    plan.forEach(function (kind, n) {
+      var sec = n === 89 ? 23.4 : 60;
+      if (n) t += sec * 1000;
+      if (kind === 'gap') return;
+      var r = { schema: 1, end_utc: new Date(t).toISOString().replace('.000Z', 'Z'), seconds: sec };
+      COUNTS.forEach(function (k) { r[k] = 0; });
+      if (kind !== 'idle') {
+        var d = Math.round((22 + 9 * Math.sin(n / 7) + 6 * rnd()) * sec / 60);
+        r.datagrams = d;
+        if (kind === 'warm') r.missing_template = n === 2 || n === 58 ? Math.floor(d / 2) : d;
+        if (kind === 'bad') r.invalid = Math.floor(d * (0.4 + 0.3 * rnd()));
+        if (n === 20 || n === 64) { r.rejected = 2; r.datagrams += 2; }
+        var good = d - r.missing_template - r.invalid;
+        r.records = good * 5 + Math.floor(rnd() * good);
+        r.templates = n % 10 === 2 || n === 58 ? 3 : 0;
+        r.options = r.templates ? 1 : 0;
+        r.sampling = r.options;
+        r.ipv6 = Math.floor(r.records * (0.18 + 0.08 * rnd()));
+        r.ipv4 = Math.max(0, r.records - r.ipv6 - Math.floor(rnd() * 2));
+        r.interfaces = Math.floor(r.records * 0.87);
+        r.vlan = Math.floor(r.records * 0.12);
+        r.octets = r.records * (3800 + Math.floor(rnd() * 2600));
+      }
+      if (kind === 'partial') { delete r.records; delete r.octets; }
+      out.push(JSON.stringify(r));
+    });
+    return out.join('\n') + '\n';
+  }
+
+  return { COUNTS: COUNTS, parse: parse, parseTime: parseTime, select: select, totals: totals, median: median,
+    freshness: freshness, describe: describe, percent: percent, demo: demo };
+})();
+</script>
+
+<script>
+(function () {
+  'use strict';
+  var F = FlowWatch, $ = function (id) { return document.getElementById(id); };
+  var MAX_BYTES = 100 * 1024 * 1024, PAGE = 100, MAX_ISSUES = 200;
+  var data = null, name = '', isDemo = false, view = null, active = -1, page = 0, loadId = 0, geometry = null;
+
+  // All text, including anything from a file, goes through textContent.
+  function el(tag, text, cls) {
+    var e = document.createElement(tag);
+    if (text !== undefined) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+  function svg(tag, attrs, text) {
+    var e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function num(n) { return n.toLocaleString('en-US'); }
+  function plural(n, one, many) { return num(n) + ' ' + (n === 1 ? one : many || one + 's'); }
+  function iso(ms) { return new Date(ms).toISOString(); }
+  function clock(ms) { var s = iso(ms); return s.slice(11, 19) + (s.slice(19, 23) === '.000' ? '' : s.slice(19, 23)); }
+  function stamp(ms) { return iso(ms).slice(0, 10) + ' ' + clock(ms); }
+  function span(a, b) { return stamp(a) + ' to ' + (iso(a).slice(0, 10) === iso(b).slice(0, 10) ? clock(b) : stamp(b)); }
+  function rate(n) { return n === 0 ? '0' : n < 0.01 ? '<0.01' : n.toLocaleString('en-US', { maximumFractionDigits: 2 }); }
+  function duration(ms) {
+    var s = Math.round(ms / 1000);
+    if (s < 60) return Number((ms / 1000).toFixed(1)) + ' s';
+    if (s < 3600) return Math.floor(s / 60) + ' min' + (s % 60 ? ' ' + s % 60 + ' s' : '');
+    if (s < 172800) return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min';
+    return Math.floor(s / 86400) + ' days';
+  }
+
+  function load(text, label, demo) {
+    data = F.parse(text); name = label; isDemo = demo; active = -1; page = 0;
+    $('range').value = 'all'; $('custom').hidden = true;
+    if (data.rows.length) {
+      var all = F.select(data, -Infinity, Infinity);
+      $('from').value = iso(all.start).slice(0, 19);
+      $('to').value = iso(Math.ceil(all.end / 1000) * 1000).slice(0, 19);
+    }
+    render();
+    $('live').textContent = label + ' loaded. ' + plural(data.rows.length, 'usable window') + ', ' + plural(data.issues.length, 'line issue') + '.';
+  }
+  function fail(label, why) {
+    data = { rows: [], gaps: [], issues: [] }; name = label; isDemo = false;
+    render();
+    $('empty-title').textContent = 'Could not open ' + label;
+    $('empty-text').textContent = $('live').textContent = why;
+  }
+  function open(file) {
+    if (!file) return;
+    var id = ++loadId;
+    if (file.size > MAX_BYTES) return fail(file.name, 'The file is over 100 MB. Split it into smaller files first.');
+    file.arrayBuffer().then(function (buf) {
+      if (id !== loadId) return;
+      var b = new Uint8Array(buf, 0, Math.min(2, buf.byteLength));
+      // Older Windows PowerShell redirection writes UTF-16.
+      var enc = b[0] === 0xFF && b[1] === 0xFE ? 'utf-16le' : b[0] === 0xFE && b[1] === 0xFF ? 'utf-16be' : 'utf-8';
+      load(new TextDecoder(enc).decode(buf), file.name, false);
+    }).catch(function () { if (id === loadId) fail(file.name, 'The browser could not read this file.'); });
+  }
+
+  function bounds() {
+    var v = $('range').value;
+    if (v === 'all') return [-Infinity, Infinity];
+    if (v === 'custom') {
+      var a = Date.parse($('from').value + 'Z'), b = Date.parse($('to').value + 'Z');
+      return [isNaN(a) ? -Infinity : a, isNaN(b) ? Infinity : b];
+    }
+    var end = data.rows[data.rows.length - 1].end;
+    return [end - v * 1000, end];
+  }
+
+  function render() {
+    var usable = data.rows.length > 0;
+    $('empty').hidden = usable;
+    $('dash').hidden = !usable;
+    $('demo-banner').hidden = !isDemo;
+    if (!usable) {
+      $('empty-title').textContent = 'No usable windows in ' + name;
+      $('empty-text').textContent = data.issues.length ? 'Every line was rejected. The reasons are listed below.' : 'The file has no summary rows.';
+    }
+    renderIssues();
+    if (usable) {
+      var b = bounds();
+      view = F.select(data, b[0], b[1]);
+      view.reversed = b[0] >= b[1];
+      view.items2 = view.items.slice().reverse();
+      renderSummary();
+      renderChart();
+      renderTable();
+    }
+    renderNotices();
+  }
+
+  var KINDS = {
+    schema: ['Unsupported schema', 'bad'], malformed: ['Malformed line', 'bad'], partial: ['Partial row', 'bad'],
+    invalid: ['Invalid values', 'bad'], truncated: ['Truncated last line', 'warn'], duplicate: ['Duplicate window', 'warn'],
+    overlap: ['Overlapping windows', 'warn'], inconsistent: ['Inconsistent counts', 'warn']
+  };
+  var KEPT = { overlap: 1, inconsistent: 1 };
+
+  function renderIssues() {
+    var list = data.issues;
+    $('issues').hidden = !list.length;
+    $('issues-title').textContent = 'Line issues (' + num(list.length) + ')';
+    $('issue-rows').replaceChildren.apply($('issue-rows'), list.slice(0, MAX_ISSUES).map(function (x) {
+      var tr = el('tr');
+      tr.append(el('td', num(x.line)), el('td', KINDS[x.kind][0], 'l'), el('td', x.detail, 'l wraps'));
+      return tr;
+    }));
+    $('issues-more').textContent = list.length > MAX_ISSUES ? 'Showing the first ' + MAX_ISSUES + ' of ' + num(list.length) + '.' : '';
+    if (!data.rows.length) $('issues').open = true;
+  }
+
+  function renderNotices() {
+    var out = [], byKind = {};
+    function add(cls, title, text) { var li = el('li', undefined, cls); li.append(el('strong', title + ' '), text); out.push(li); }
+    if (data.rows.length) {
+      var f = F.freshness(data.rows, Date.now());
+      if (f.state === 'stale') add('warn', 'Stale data.', 'The newest window ended ' + duration(f.age) + ' ago, at ' + stamp(f.end) + ' UTC. This page does not show what has happened since.');
+      if (f.state === 'future') add('warn', 'Clock mismatch.', 'The newest window ends ' + duration(-f.age) + ' ahead of this device’s clock, so its age is unknown.');
+      if (view.rows.length && F.totals(view.rows).idle === view.rows.length) add('info', 'All idle.', 'Every window in this range reports zero datagrams. The collector was running but received nothing.');
+      if (view.gaps.length) {
+        var ms = view.gaps.reduce(function (s, g) { return s + g.end - g.start; }, 0);
+        add('warn', plural(view.gaps.length, 'gap') + '.', 'No usable windows cover ' + duration(ms) + ' of this range. Activity then is unknown, not zero.');
+      }
+      var typical = F.median(data.rows), short = view.rows.filter(function (r) { return r.seconds < 0.9 * typical; }).length;
+      if (short) add('info', plural(short, 'short window') + '.', 'Shorter than the usual ' + num(typical) + ' s, as happens at shutdown. Rates use the actual duration.');
+    }
+    data.issues.forEach(function (x) { byKind[x.kind] = (byKind[x.kind] || 0) + 1; });
+    Object.keys(KINDS).forEach(function (k) {
+      if (byKind[k]) add(KINDS[k][1], KINDS[k][0] + '.', plural(byKind[k], 'line') + (KEPT[k] ? ' flagged but still counted.' : ' left out of all figures.') + ' See line issues below.');
+    });
+    $('notices').replaceChildren.apply($('notices'), out);
+    $('notices').hidden = !out.length;
+  }
+
+  function renderSummary() {
+    var t = F.totals(view.rows), any = view.rows.length > 0;
+    $('range-text').textContent = name + ' · ' + (view.reversed ? 'The start must be before the end.'
+      : view.items.length ? span(view.start, view.end) + ' UTC · ' + plural(view.rows.length, 'window') + ', counted whole'
+      : 'No windows in this range.');
+
+    function tile(title, value, lines, time) {
+      var d = el('section', undefined, 'card tile');
+      d.append(el('h2', title), el('p', value, 'value' + (time ? ' time' : '')));
+      lines.forEach(function (l) { d.append(el('p', l, 'muted')); });
+      return d;
+    }
+    var last = t.lastReceipt, exporter = t.fromExporter;
+    $('tiles').replaceChildren(
+      tile('Last receipt window', last ? clock(last.start) + ' to ' + clock(last.end) : any ? 'None in range' : 'No data',
+        last ? [iso(last.end).slice(0, 10) + ' UTC', plural(last.datagrams - last.rejected, 'datagram') + ' from the exporter']
+          : [any ? 'No datagrams from the configured exporter.' : 'No windows to read.'], true),
+      tile('Decoded records', any ? num(t.records) : 'No data', any ? [rate(t.records / t.seconds) + ' per second across ' + duration(t.seconds * 1000) + ' of windows'] : []),
+      tile('Received datagrams', any ? num(t.datagrams) : 'No data', any ? [
+        num(t.rejected) + ' from other sources, discarded',
+        num(t.invalid) + ' invalid' + (exporter ? ' of ' + num(exporter) + ' from the exporter (' + F.percent(t.invalid, exporter) + ')' : '')] : []),
+      tile('Template issues', any ? num(t.missing_template) : 'No data', any ? [
+        exporter ? 'datagrams missing a template, of ' + num(exporter) + ' from the exporter (' + F.percent(t.missing_template, exporter) + ')' : 'No exporter datagrams to check.',
+        t.lastMissing ? 'Last seen in the window ending ' + clock(t.lastMissing.end) : '',
+        plural(t.templates, 'template record') + ' received'].filter(Boolean) : []));
+
+    $('evidence').replaceChildren.apply($('evidence'), [
+      ['IPv4 address', 'ipv4', t.records, 'records'],
+      ['IPv6 address', 'ipv6', t.records, 'records'],
+      ['VLAN identifier', 'vlan', t.records, 'records'],
+      ['Interface identifier', 'interfaces', t.records, 'records'],
+      ['Sampling metadata', 'sampling', t.records + t.options, 'ordinary and options records']
+    ].map(function (e) {
+      var n = t[e[1]], d = e[2], p = F.percent(n, d), box = el('div'), h = el('h3', e[0]), m = el('div', undefined, 'meter' + (d ? '' : ' none')), i = el('i');
+      h.append(el('span', p || 'Not measurable'));
+      m.setAttribute('aria-hidden', 'true');
+      i.style.width = d ? Math.min(100, 100 * n / d) + '%' : '0';
+      m.append(i);
+      box.append(h, m, el('p', d ? num(n) + ' of ' + num(d) + ' ' + e[3] : 'No ' + e[3] + ' in this range.', 'muted'));
+      if (e[1] === 'sampling' && n === 0) box.append(el('p', 'None observed. This does not show whether the gateway samples.', 'muted'));
+      return box;
+    }));
+  }
+
+  function niceStep(raw) {
+    var p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+    return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10) * p;
+  }
+  var LANES = [
+    ['No datagrams (idle)', '--idle', function (r) { return r.datagrams === 0; }],
+    ['Missing template', '--warning', function (r) { return r.missing_template > 0; }],
+    ['Invalid datagrams', '--critical', function (r) { return r.invalid > 0; }],
+    ['Other sources, discarded', '--serious', function (r) { return r.rejected > 0; }]
+  ];
+
+  function renderChart() {
+    var root = $('svg'), W = $('plot').clientWidth, L = 48, R = 8, T = 12, H = 220, LANE = 28;
+    $('tip').hidden = true; active = -1; geometry = null;
+    root.replaceChildren();
+    if (!W) return;
+    var height = T + H + 30 + LANES.length * LANE;
+    root.setAttribute('viewBox', '0 0 ' + W + ' ' + height);
+    root.setAttribute('height', height);
+    var plot = $('plot');
+    plot.setAttribute('aria-valuemin', 1);
+    plot.setAttribute('aria-valuemax', Math.max(1, view.items.length));
+    plot.setAttribute('aria-valuenow', 1);
+    plot.setAttribute('aria-valuetext', view.items.length ? summary(view.items[0]) : 'No windows in this range');
+    if (!view.items.length) { root.append(svg('text', { x: W / 2, y: T + H / 2, 'text-anchor': 'middle' }, 'No windows in this range')); return; }
+
+    var t0 = view.start, t1 = view.end, max = 0, base = T + H;
+    view.rows.forEach(function (r) { max = Math.max(max, r.records / r.seconds); });
+    var step = niceStep((max || 1) / 4), top = Math.max(step, Math.ceil((max || 1) / step - 1e-9) * step);
+    function x(t) { return L + (t - t0) / (t1 - t0) * (W - L - R); }
+    function y(v) { return base - v / top * H; }
+
+    // A band or lane mark narrower than 2px would vanish, so widen it.
+    function block(a, b, yy, h, color) {
+      var w = Math.max(2, x(b) - x(a));
+      return svg('rect', { x: Math.min(x(a), W - R - w).toFixed(2), y: yy, width: w.toFixed(2), height: h, style: 'fill:var(' + color + ')' });
+    }
+    for (var v = 0; v <= top + step / 2; v += step) {
+      root.append(svg('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), style: 'stroke:var(' + (v ? '--grid' : '--axis') + ')' }),
+        svg('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end' }, top >= 10000 ? v / 1000 + 'K' : String(Number(v.toPrecision(6)))));
+    }
+    view.gaps.forEach(function (g) {
+      root.append(block(g.start, g.end, T, H, '--gap'));
+      if (x(g.end) - x(g.start) > 34) root.append(svg('text', { x: (x(g.start) + x(g.end)) / 2, y: T + 16, 'text-anchor': 'middle' }, 'Gap'));
+    });
+
+    var line = '', area = '', prev = null;
+    view.rows.forEach(function (r) {
+      var a = x(r.start).toFixed(2), b = x(r.end).toFixed(2), h = y(r.records / r.seconds).toFixed(2);
+      var joined = prev && Math.abs(r.start - prev.end) <= 1000;
+      line += (joined ? 'L' : 'M') + a + ' ' + h + 'L' + b + ' ' + h;
+      area += 'M' + a + ' ' + base + 'V' + h + 'H' + b + 'V' + base + 'Z';
+      prev = r;
+    });
+    root.append(svg('path', { d: area, style: 'fill:var(--series);opacity:.1' }),
+      svg('path', { d: line, style: 'fill:none;stroke:var(--series);stroke-width:2;stroke-linejoin:round;stroke-linecap:round' }));
+
+    var STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400];
+    var want = (t1 - t0) / 1000 / Math.max(2, Math.floor((W - L - R) / 90)), s = STEPS.find(function (q) { return q >= want; }) || Math.ceil(want / 86400) * 86400;
+    for (var t = Math.ceil(t0 / 1000 / s) * s * 1000; t <= t1; t += s * 1000) {
+      if (x(t) < L + 12 || x(t) > W - R - 18) continue;
+      root.append(svg('line', { x1: x(t), x2: x(t), y1: base, y2: base + 4, style: 'stroke:var(--axis)' }),
+        svg('text', { x: x(t), y: base + 18, 'text-anchor': 'middle' }, s >= 86400 || (t % 86400000 === 0) ? iso(t).slice(5, 10) : iso(t).slice(11, s < 60 ? 19 : 16)));
+    }
+
+    LANES.forEach(function (lane, i) {
+      var yy = base + 30 + i * LANE, run = null, found = false;
+      function flush() { if (run) root.append(block(run[0], run[1], yy + 15, 8, lane[1])); run = null; }
+      root.append(svg('line', { x1: L, x2: W - R, y1: yy + 23, y2: yy + 23, style: 'stroke:var(--grid)' }));
+      view.rows.forEach(function (r) {
+        if (!lane[2](r)) return flush();
+        found = true;
+        if (run && r.start - run[1] <= 1000) run[1] = Math.max(run[1], r.end); else { flush(); run = [r.start, r.end]; }
+      });
+      flush();
+      root.append(svg('text', { x: L, y: yy + 11 }, lane[0] + (found ? '' : ': none')));
+    });
+    var hair = svg('line', { y1: T, y2: height - 5, style: 'stroke:var(--ink-2);display:none' });
+    var dot = svg('circle', { r: 5, style: 'fill:var(--series);stroke:var(--surface);stroke-width:2;display:none' });
+    root.append(hair, dot);
+    geometry = { x: x, y: y, W: W, L: L, R: R, hair: hair, dot: dot, t0: t0, t1: t1 };
+  }
+
+  function details(it) {
+    if (it.gap) return ['Gap: value unknown', span(it.start, it.end), duration(it.end - it.start) + ' without a usable window',
+      it.lines.length ? 'Rejected line' + (it.lines.length > 1 ? 's ' : ' ') + it.lines.slice(0, 5).join(', ') + (it.lines.length > 5 ? '…' : '') + ' covered this time' : ''].filter(Boolean);
+    return [rate(it.records / it.seconds) + ' records/s', span(it.start, it.end),
+      plural(it.records, 'record') + ' in ' + num(it.seconds) + ' s', plural(it.datagrams, 'datagram') + ' received', F.describe(it)];
+  }
+  function summary(it) { return details(it).join('. '); }
+
+  function activate(i) {
+    if (!geometry) return;
+    var it = view.items[i], g = geometry, mid = g.x((it.start + it.end) / 2), tip = $('tip'), d = details(it);
+    active = i;
+    g.hair.setAttribute('x1', mid); g.hair.setAttribute('x2', mid); g.hair.style.display = '';
+    g.dot.style.display = it.gap ? 'none' : '';
+    if (!it.gap) { g.dot.setAttribute('cx', mid); g.dot.setAttribute('cy', g.y(it.records / it.seconds)); }
+    tip.replaceChildren(el('strong', d[0]));
+    d.slice(1).forEach(function (l) { tip.append(el('span', l)); });
+    tip.hidden = false;
+    var w = tip.offsetWidth, left = mid + 14 + w > g.W ? mid - 14 - w : mid + 14;
+    tip.style.left = Math.max(0, Math.min(left, g.W - w)) + 'px';
+    $('plot').setAttribute('aria-valuenow', i + 1);
+    $('plot').setAttribute('aria-valuetext', d.join('. '));
+  }
+  function deactivate() {
+    active = -1; $('tip').hidden = true;
+    if (geometry) geometry.hair.style.display = geometry.dot.style.display = 'none';
+  }
+
+  var COLS = [['records', 'Records'], ['datagrams', 'Datagrams'], ['rejected', 'Other source'], ['invalid', 'Invalid'],
+    ['missing_template', 'Missing template'], ['templates', 'Templates'], ['options', 'Options'], ['ipv4', 'IPv4'], ['ipv6', 'IPv6'],
+    ['vlan', 'VLAN'], ['interfaces', 'Interfaces'], ['sampling', 'Sampling'], ['octets', 'Octets reported']];
+  function renderTable() {
+    if (!$('table-card').open) return;
+    var items = view.items2, pages = Math.max(1, Math.ceil(items.length / PAGE));
+    page = Math.min(page, pages - 1);
+    $('table-rows').replaceChildren.apply($('table-rows'), items.slice(page * PAGE, (page + 1) * PAGE).map(function (r) {
+      var tr = el('tr');
+      if (r.gap) {
+        var td = el('td', details(r).join(' · '));
+        td.colSpan = COLS.length + 4; tr.className = 'gaprow'; tr.append(td);
+        return tr;
+      }
+      tr.append(el('td', stamp(r.end), 'l'), el('td', num(r.seconds)), el('td', rate(r.records / r.seconds)));
+      COLS.forEach(function (c) { tr.append(el('td', num(r[c[0]]))); });
+      tr.append(el('td', F.describe(r), 'l'));
+      return tr;
+    }));
+    $('newer').disabled = page === 0;
+    $('older').disabled = page >= pages - 1;
+    $('page-text').textContent = 'Page ' + (page + 1) + ' of ' + pages;
+  }
+
+  [['Window end (UTC)', 'l'], ['Seconds'], ['Records/s']].concat(COLS.map(function (c) { return [c[1]]; }), [['Observed', 'l']]).forEach(function (h) {
+    var th = el('th', h[0], h[1]); th.scope = 'col'; $('table-head').append(th);
+  });
+
+  $('file').addEventListener('click', function () { this.value = ''; }); // allows reopening the same file
+  $('file').addEventListener('change', function () { open(this.files[0]); });
+  $('demo').addEventListener('click', function () { loadId++; load(F.demo(Math.floor(Date.now() / 1000) * 1000 - 20000), 'Synthetic demo', true); });
+  $('theme').addEventListener('change', function () {
+    if (this.value) document.documentElement.dataset.theme = this.value; else delete document.documentElement.dataset.theme;
+  });
+  $('range').addEventListener('change', function () { $('custom').hidden = this.value !== 'custom'; page = 0; render(); });
+  ['from', 'to'].forEach(function (id) { $(id).addEventListener('change', function () { page = 0; render(); }); });
+  $('table-card').addEventListener('toggle', function () { if (view) renderTable(); });
+  $('newer').addEventListener('click', function () { page--; renderTable(); });
+  $('older').addEventListener('click', function () { page++; renderTable(); });
+
+  function point(e) {
+    if (!geometry) return;
+    var g = geometry, px = e.clientX - $('plot').getBoundingClientRect().left;
+    var t = g.t0 + (px - g.L) / (g.W - g.L - g.R) * (g.t1 - g.t0), lo = 0, hi = view.items.length - 1;
+    while (lo < hi) { var m = (lo + hi + 1) >> 1; if (view.items[m].start <= t) lo = m; else hi = m - 1; }
+    activate(lo);
+  }
+  $('plot').addEventListener('pointermove', point);
+  $('plot').addEventListener('pointerdown', point);
+  $('plot').addEventListener('pointerleave', deactivate);
+  $('plot').addEventListener('blur', deactivate);
+  $('plot').addEventListener('focus', function () { if (this.matches(':focus-visible') && active < 0 && view && view.items.length) activate(0); });
+  $('plot').addEventListener('keydown', function (e) {
+    var last = view.items.length - 1, i = active;
+    if (last < 0) return;
+    if (e.key === 'Escape') return deactivate();
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') i++;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') i--;
+    else if (e.key === 'PageUp') i += 10;
+    else if (e.key === 'PageDown') i -= 10;
+    else if (e.key === 'Home') i = 0;
+    else if (e.key === 'End') i = last;
+    else return;
+    e.preventDefault();
+    activate(Math.max(0, Math.min(last, i)));
+  });
+
+  var depth = 0;
+  function dragging(on) { document.body.classList.toggle('drag', on); }
+  addEventListener('dragenter', function (e) { e.preventDefault(); depth++; dragging(true); });
+  addEventListener('dragover', function (e) { e.preventDefault(); });
+  addEventListener('dragleave', function () { depth = Math.max(0, depth - 1); if (!depth) dragging(false); });
+  addEventListener('drop', function (e) { e.preventDefault(); depth = 0; dragging(false); open(e.dataTransfer.files[0]); });
+  var width = 0;
+  new ResizeObserver(function () {
+    var w = $('plot').clientWidth;
+    if (w && w !== width && view) { width = w; renderChart(); }
+  }).observe($('plot'));
+  setInterval(function () { if (data && data.rows.length) renderNotices(); }, 30000); // a page left open goes stale
+})();
+</script>
+</body>
+</html>
