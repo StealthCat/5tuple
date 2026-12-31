@@ -69,6 +69,8 @@ func dataRecords(body []byte, template any) (int, bool) {
 	return n, n > 0 && !nonzero(body[n:])
 }
 
+// templateRecords also refuses reserved template IDs, which is how surplus
+// padding reads, and options templates without a possible scope.
 func templateRecords(body []byte, options bool) (int, bool) {
 	// A header and one field.
 	header, shortest := 4, 8
@@ -85,6 +87,14 @@ func templateRecords(body []byte, options bool) (int, bool) {
 			return 0, false
 		}
 		count := int(binary.BigEndian.Uint16(rest[2:]))
+		if binary.BigEndian.Uint16(rest) < 256 {
+			return 0, false
+		}
+		if options {
+			if scopes := int(binary.BigEndian.Uint16(rest[4:])); scopes == 0 || scopes > count {
+				return 0, false
+			}
+		}
 		n += header
 		for range count {
 			if len(body)-n < 4 {

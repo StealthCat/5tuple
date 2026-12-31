@@ -26,7 +26,7 @@ An exporter that always sends the same sequence number or export time gives no e
 GoFlow2 v2.2.7 fills a record that runs past the end of its set with whatever bytes are left, and can read padding as another record. The collector therefore finds the whole records in each set first and passes only those bytes to the decoder. Valid records are decoded exactly as before.
 
 - A data set must be one or more whole records, then at most zero padding shorter than the shortest possible record. A variable-length field counts as one byte there.
-- A template set must be one or more whole template records, then at most zero padding shorter than a template with one field: 7 bytes, or 9 for options templates.
+- A template set must be one or more whole template records, then at most zero padding shorter than a template with one field: 7 bytes, or 9 for options templates. Template IDs below 256, and options templates whose scope count is zero or above the field count, are malformed. More zero padding than allowed reads as template ID 0, so it is refused too.
 - Anything else makes the whole message `invalid`. None of its records, templates or restart evidence is kept, including sets before the bad one.
 - A set without a known template cannot be checked. The message counts in `missing_template`, unless another set proves it `invalid`.
 

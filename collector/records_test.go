@@ -70,7 +70,8 @@ func TestRecordBoundaries(t *testing.T) {
 }
 
 func TestTemplateBoundaries(t *testing.T) {
-	options := words(256, 2, 1, 149, 4, 34, 4)
+	plain, options := words(256, 1, 1, 4), words(256, 2, 1, 149, 4, 34, 4)
+	pad := func(b []byte, n int) []byte { return join(b, make([]byte, n)) }
 	for name, tc := range map[string]struct {
 		set       []byte
 		templates uint64 // zero means invalid
@@ -80,21 +81,46 @@ func TestTemplateBoundaries(t *testing.T) {
 		"enterprise field":         {set(2, words(256, 1, 0x8001, 4, 0, 29305)), 1},
 		"padded":                   {set(2, words(256, 1, 1, 4, 0, 0)), 1},
 		"options":                  {set(3, options), 1},
-		"options, padded":          {set(3, append(options, 0, 0, 0, 0, 0, 0, 0, 0)), 1},
+		"most padding":             {set(2, pad(plain, 7)), 1},
+		"options, most padding":    {set(3, pad(options, 9)), 1},
+		"only scopes":              {set(3, words(256, 1, 1, 149, 4)), 1},
 		"field missing":            {set(2, words(256, 2, 1, 4)), 0},
 		"enterprise cut short":     {set(2, words(256, 1, 0x8001, 4, 0)), 0},
 		"trailing bytes":           {set(2, append(words(256, 1, 1, 4), 0, 9)), 0},
 		"options, field missing":   {set(3, words(256, 3, 1, 149, 4, 34, 4)), 0},
 		"options, scope too large": {set(3, words(256, 1, 2, 149, 4)), 0},
+		"options, no scope":        {set(3, words(256, 2, 0, 149, 4, 34, 4)), 0},
+		"options, no fields":       {set(3, words(256, 0, 0)), 0},
+		"too much padding":         {set(2, pad(plain, 8)), 0},
+		"far too much padding":     {set(2, pad(plain, 40)), 0},
+		"options, too much":        {set(3, pad(options, 10)), 0},
+		"options, 12 zeros":        {set(3, pad(options, 12)), 0},
 		"only padding":             {set(2, words(0)), 0},
+		"eight zeros":              {set(2, make([]byte, 8)), 0},
+		"options, twelve zeros":    {set(3, make([]byte, 12)), 0},
+		"reserved ID":              {octetTemplate(255), 0},
+		"options, reserved ID":     {set(3, words(255, 1, 1, 149, 4)), 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			want := summary{Datagrams: 1, Templates: tc.templates}
 			if tc.templates == 0 {
 				want.Invalid = 1
 			}
-			if got := newFeed(t).send(1000, message(1, 0, 0, tc.set)); got != want {
+			f := newFeed(t)
+			if got := f.send(1000, message(1, 0, 0, tc.set)); got != want {
 				t.Fatalf("got %+v\nwant %+v", got, want)
+			}
+			// Alone or after a valid change, a bad set replaces nothing.
+			if tc.templates == 0 {
+				f.send(1000, message(1, 0, 0, otherTemplate(256), otherTemplate(300)))
+				for _, sets := range [][]byte{tc.set, join(octetTemplate(256), octetTemplate(300), octetTemplate(301), tc.set)} {
+					if got := f.send(1000, message(1, 0, 0, sets)); got != want {
+						t.Fatalf("got %+v\nwant %+v", got, want)
+					}
+					f.decoded(f.send(1000, message(1, 0, 0, value(256, 5))), 0)
+					f.decoded(f.send(1000, message(1, 0, 0, value(300, 5))), 0)
+					f.missing(f.send(1000, message(1, 0, 0, value(301, 5))))
+				}
 			}
 		})
 	}
