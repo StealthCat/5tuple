@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Network overview · FlowWatch</title>
+<link rel="icon" href="../ui/mark.svg">
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/components.css">
+<link rel="stylesheet" href="shell.css">
+<script src="../ui/ui.js"></script>
+<script defer src="view.js"></script>
+<script defer src="demo.js"></script>
+<script defer src="shell.js"></script>
+</head>
+<body>
+<a class="fw-skip" id="skip" href="#main">Skip to content</a>
+<header class="fw-header">
+  <div class="fw-header__bar">
+    <button id="menu" class="tool" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="drawer" data-fw-open="drawer">
+      <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+    </button>
+    <a class="fw-brand" data-page="overview" href="#page=overview"><img src="../ui/mark.svg" alt="">FlowWatch</a>
+    <nav class="fw-nav" aria-label="Main">
+      <a data-page="overview" href="#page=overview"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview</a>
+      <a data-page="investigate" href="#page=investigate"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M5 10h2l2-3 2 6 2-3h2"/></svg>Investigate</a>
+      <a data-page="collector" href="#page=collector"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.1M7 17h.1"/></svg>Collector</a>
+    </nav>
+    <div class="fw-header__tools">
+      <button class="tool" id="source" data-fw-open="sources" aria-haspopup="dialog">
+        <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8"/></svg>Synthetic demo
+      </button>
+      <button class="tool" id="settings" aria-label="Appearance and keyboard shortcuts" aria-haspopup="dialog" data-fw-open="preferences">
+        <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h10m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<main id="main" class="fw-main fw-stack" tabindex="-1">
+  <div class="heading">
+    <div>
+      <h1 id="title" tabindex="-1"></h1>
+      <p id="period" class="fw-muted"></p>
+    </div>
+    <div class="controls">
+      <button id="toggle" class="fw-button" aria-keyshortcuts="Alt+Shift+P"></button>
+      <button id="range" class="fw-button" aria-haspopup="dialog" aria-keyshortcuts="Alt+Shift+T">
+        <span data-fw-icon="clock"></span><span id="duration"></span>
+        <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+      <button id="reset" class="fw-button fw-button--quiet" aria-keyshortcuts="Alt+Shift+R">Reset</button>
+    </div>
+  </div>
+  <div id="announcement" class="fw-sr" role="status"></div>
+  <div id="panels" class="fw-stack">
+    <section class="fw-card" id="traffic" aria-labelledby="traffic-title">
+      <div class="fw-row fw-row--between">
+        <h2 id="traffic-title">Decoded records</h2>
+        <span class="fw-muted" id="metric-unit">Records/s</span>
+      </div>
+      <div class="fw-total" id="total"></div>
+      <div id="plot"></div>
+      <div class="fw-row fw-row--between">
+        <span class="fw-muted" id="peak"></span>
+        <a class="fw-button fw-button--quiet" id="drill" href="#page=investigate">Investigate peak <span data-fw-icon="arrow"></span></a>
+      </div>
+    </section>
+    <section class="fw-card" id="health" aria-labelledby="health-title">
+      <div class="fw-row fw-row--between"><h2 id="health-title">Collector</h2><span class="fw-badge" id="fresh"></span></div>
+      <div class="fw-strip" id="strip" aria-hidden="true"></div>
+      <p id="coverage" class="fw-muted"></p>
+      <dl class="fw-metrics">
+        <div><dt>Last receipt in range</dt><dd id="receipt"></dd></div>
+        <div><dt>Datagrams</dt><dd id="datagrams"></dd></div>
+        <div><dt>Missing templates</dt><dd>0</dd></div>
+        <div><dt>Invalid datagrams</dt><dd>0</dd></div>
+      </dl>
+      <a id="details" class="fw-button fw-button--quiet" data-page="collector" href="#page=collector">Collection details <span data-fw-icon="arrow"></span></a>
+    </section>
+  </div>
+  <section class="fw-card" id="breakdown" aria-labelledby="breakdown-title">
+    <div class="fw-row fw-row--between">
+      <h2 id="breakdown-title"></h2>
+      <span id="basis" class="fw-muted"></span>
+    </div>
+    <div id="rows"></div>
+  </section>
+  <footer class="fw-row fw-row--between fw-muted">
+    <span>Observed records only · Sampling unknown</span>
+    <span>IPFIX · Synthetic aggregates</span>
+  </footer>
+</main>
+
+<dialog class="fw-dialog" id="drawer" aria-labelledby="drawer-title">
+  <div class="fw-row fw-row--between"><h2 id="drawer-title">Navigation</h2>
+    <button class="fw-button fw-button--icon" data-fw-close aria-label="Close navigation"><span data-fw-icon="close"></span></button>
+  </div>
+  <nav aria-label="Mobile"></nav>
+  <button class="fw-button fw-button--quiet" id="mobile-settings">Appearance &amp; shortcuts</button>
+</dialog>
+<dialog class="fw-dialog" id="sources" aria-labelledby="sources-title">
+  <div class="fw-row fw-row--between"><h2 id="sources-title">Data source</h2>
+    <button class="fw-button fw-button--icon" data-fw-close aria-label="Close"><span data-fw-icon="close"></span></button>
+  </div>
+  <h3>Synthetic demo · Aggregate only</h3>
+  <p>One simulated window arrives each minute. No gateway or live service is connected.</p>
+  <p>To inspect a summary file on this device, open the standalone viewer. Your file stays separate from the demo.</p>
+  <a class="fw-button" href="../index.html">Open offline viewer <span data-fw-icon="file"></span></a>
+</dialog>
+<dialog class="fw-dialog" id="preferences" aria-labelledby="preferences-title">
+  <div class="fw-row fw-row--between"><h2 id="preferences-title">Appearance &amp; shortcuts</h2>
+    <button class="fw-button fw-button--icon" data-fw-close aria-label="Close"><span data-fw-icon="close"></span></button>
+  </div>
+  <div class="fw-field"><label for="theme">Theme</label>
+    <select id="theme" class="fw-input" data-fw-theme><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  </div>
+  <dl class="fw-metrics">
+    <div><dt>Time range</dt><dd>Alt + Shift + T</dd></div>
+    <div><dt>Pause or resume</dt><dd>Alt + Shift + P</dd></div>
+    <div><dt>Reset view</dt><dd>Alt + Shift + R</dd></div>
+  </dl>
+</dialog>
+<dialog class="fw-dialog" id="picker" aria-labelledby="picker-title">
+  <div class="fw-row fw-row--between"><h2 id="picker-title">Time range</h2>
+    <button class="fw-button fw-button--icon" data-fw-close aria-label="Close"><span data-fw-icon="close"></span></button>
+  </div>
+  <form class="fw-stack" novalidate>
+    <div class="fw-field"><label for="preset">Range</label>
+      <select class="fw-input" id="preset" autofocus>
+        <option value="15">Last 15 minutes</option><option value="60">Last hour</option>
+        <option value="360">Last 6 hours</option><option value="1440">Last 24 hours</option>
+        <option value="10080">Last 7 days</option><option value="custom">Custom range</option>
+      </select>
+    </div>
+    <div class="fw-field"><label for="zone">Time zone</label><select class="fw-input" id="zone"></select></div>
+    <div id="custom" class="fw-stack" hidden>
+      <div class="fw-field"><label for="start">From</label><input type="datetime-local" id="start" class="fw-input" required></div>
+      <div class="fw-field"><label for="end">To</label><input type="datetime-local" id="end" class="fw-input" required></div>
+    </div>
+    <p class="fw-muted" id="hint"></p>
+    <div class="fw-dialog__actions">
+      <button class="fw-button" type="button" data-fw-close>Cancel</button>
+      <button class="fw-button fw-button--primary" type="submit">Apply range</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
