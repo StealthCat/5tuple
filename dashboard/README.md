@@ -56,15 +56,17 @@ On Windows, set `$env:NODE_PATH` to the equivalent absolute `node_modules` path 
 | --- | --- | --- |
 | Viewer | tests/core.test.js | tests/browser.js |
 | Shared UI | ui/tests/ui.test.js | ui/tests/browser.js |
+| Onboarding | onboarding/tests/source.test.js | onboarding/tests/browser.js |
+| Account | account/tests/session.test.js | account/tests/browser.js |
 | Shell | shell/tests/view.test.js | shell/tests/browser.js |
 | Table | Covered in browser | table/tests/browser.js |
 | Charts | charts/tests/model.test.js | charts/tests/browser.js |
 
-The runner prints each entry and stops on failure. Viewer and shared UI are mandatory. Incoming components are enabled as soon as their directory exists, even on the PR that adds them. Missing test files inside an included component fail the command. Remove the corresponding `incoming` flag in `tests/run.js` when a component lands so deleting the entire directory also fails CI.
+The runner prints each entry and stops on failure. Viewer, shared UI, onboarding and account are mandatory. Shell, table and charts run when their directories exist, including on the PR that adds each one. Missing test files inside an included component fail the command. Retire all three `incoming` flags together once all three components are integrated and verified on main (#74).
 
-The viewer checks the documented summary example with LF and CRLF and rejects absent, empty and malformed examples. All browser suites use offline Chromium contexts with synthetic files. Run the package commands instead of invoking individual browser scripts directly. The runner copies the dashboard to a fresh temporary directory, excludes old PNGs, checks fresh output and removes the copy even after failure. Existing chart SVG baselines remain inputs.
+The viewer checks the documented summary example with LF and CRLF and rejects absent, empty and malformed examples. All browser suites use offline Chromium contexts with synthetic files. Run the package commands instead of invoking individual browser scripts directly. The runner copies the dashboard to a fresh temporary directory, excludes old PNGs, requires each browser suite to load a local page and removes the copy even after failure. Viewer, UI, shell, table and chart scripts must produce fresh PNGs inside the copy. Onboarding and account must leave their screenshot directories untouched during ordinary runs. Existing chart SVG baselines remain inputs.
 
-To intentionally refresh tracked PNGs after reviewing a visual change, run `npm run screenshots:update` with the same browser setup and inspect the Git diff. PNGs are copied back only after all suites pass. This command never updates SVG expectations.
+To intentionally refresh tracked PNGs after reviewing a visual change, run `npm run screenshots:update` with the same browser setup and inspect the Git diff. The runner enables `UPDATE_SCREENSHOTS=1` only for onboarding and supplies `--update` only to account. PNGs are copied back only after all suites pass. This command never updates SVG expectations.
 
 ## Screenshots
 
