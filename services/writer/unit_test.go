@@ -198,7 +198,7 @@ func TestAdmission(t *testing.T) {
 		{"expired", time.Date(2026, 1, 1, 12, 45, 0, 0, time.UTC), now, metrics{RejectedExpired: 1}},
 	} {
 		w.stats = metrics{}
-		batch := w.admit(p, []queued{{event: event{observed: c.at, exported: c.exported, row: map[string]any{}}}})
+		batch := w.admit(p, []queued{{event: event{observed: c.at, exported: c.exported, received: now, row: map[string]any{}}}})
 		if w.stats != c.want || (len(batch) == 1) != (c.want == metrics{}) {
 			t.Errorf("%s: %+v, %d admitted", c.name, w.stats, len(batch))
 		}

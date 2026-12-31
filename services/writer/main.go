@@ -67,7 +67,7 @@ func run(ctx context.Context, args []string) error {
 	case "maintain":
 		flags.BoolVar(&once, "once", false, "run once and exit")
 	case "write":
-		flags.BoolVar(&block, "block", false, "slow the input down instead of dropping events when the queue is full")
+		flags.BoolVar(&block, "block", false, "when the queue is full, slow the input down until an event reaches its deadline, instead of dropping it at once")
 	case "migrate", "disable", "reconcile":
 	default:
 		return errors.New(usage)

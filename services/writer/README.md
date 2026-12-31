@@ -34,27 +34,38 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 ## When things go wrong
 
 - **Database slow, full or down:** the writer retries with growing pauses of up to 10 seconds, until the [deadline](#deadlines) of each event. Retries are safe to repeat.
-- **Queue full:** after 50,000 events, new ones are dropped. `-block` slows the input down instead, for files.
+- **Queue full:** after 50,000 events, new ones are dropped. `-block` slows the input down instead, until the event that waits for room reaches its deadline.
 - **Database refuses a batch** for another reason: the writer counts it and exits.
 - **Writer stopped or crashed:** queued events are lost. Nothing is written to disk. A normal stop allows 5 seconds to finish.
 - **Late events:** accepted until 10 minutes before their hour expires, unless they [may repeat an expired event](../../storage/clickhouse/README.md#conflicts-across-hours).
-- **Export time** more than 5 minutes ahead, or before storage was turned on: refused.
+- **Observation or export time** more than 5 minutes ahead, or observation, export or receipt before storage was turned on: refused.
+- **Receipt time** more than 1 second ahead (`rejected_receipt_in_future`), or already 60 seconds ago (`rejected_receipt_too_old`): refused.
 - **Clock differs from the database by more than 20 seconds:** maintenance refuses to run, so the writer stops too.
 
-The writer prints its totals to standard error every minute and at exit, with fixed names and never any input. `received` equals the sum of `written`, `capabilities_skipped`, `rejected_*` and `dropped_*` at exit. `maintain` reports `rows_expired_before_rollup` if events expired before they were counted.
+The writer prints its totals to standard error every minute and at exit, with fixed names and never any input. At exit, `received` equals the sum of `written`, `unconfirmed`, `capabilities_skipped`, `rejected_*` and `dropped_*`. `maintain` reports `rows_expired_before_rollup` if events expired before they were counted.
 
 ## Deadlines
 
 | Deadline | Counted from | Enforced |
 |---|---|---|
-| 60 seconds in memory | The original `received_utc`, so time in the collector's queue counts too. A receipt time in the future counts as now | On arrival, once a second in the queue, before every try, and during pauses and requests, which end at the earliest deadline in the batch |
+| 60 seconds in memory | The original `received_utc`, so time in the collector's queue counts too. A receipt up to 1 second ahead counts as now | On arrival, while waiting for room with `-block`, once a second in the queue, before every try, and during pauses and requests, which end at the earliest deadline in the batch |
 | Retention | The start of the observation hour, under every limit that applied since. The writer stops 10 minutes earlier | Before every try, with the policy read again each time. A retry carries the expiry of the current policy |
 
-An event exactly at its deadline is refused. No retry, delay or reconnect extends either deadline. The collector stops sending after 55 seconds, which leaves at least 5 for the writer. Its own retention check counts from the observation itself, so with the same limit the writer's is stricter.
+An event exactly at its deadline is refused. No retry, delay or reconnect extends either deadline. The time left is worked out once, on arrival, and then measured by the monotonic clock, so setting the host's clock back extends neither. The collector stops sending after 55 seconds, which nominally leaves 5 for the writer. Time in a pipe or socket buffer takes from that. Its own retention check counts from the observation itself, so with the same limit the writer's is stricter.
 
-If a request is cut off at a deadline, the event counts as dropped although the database may still have stored it. A file of old records is refused for the same reason: its receipt times are too old.
+A file of old records is refused, because its receipt times are too old.
 
-`written` means that the database accepted a row, not that it was new. Only `maintain` can tell, and reports `events_admitted`, `events_repeated`, `events_conflicting`, `events_expired_before_check` and `events_refused_as_possible_replay`.
+## What the counts mean
+
+| Count | Meaning |
+|---|---|
+| `written` | The database confirmed the row |
+| `unconfirmed` | At least one try ended without a definite answer, such as a lost reply or a request cut off at the deadline, and no later try was confirmed. The row may or may not be stored |
+| `dropped_*`, `rejected_*` | Certainly not stored |
+
+Each event ends in exactly one of them. When in doubt, the writer says `unconfirmed`. A retry after a lost reply cannot count twice, because the replay key stays the same.
+
+`written` does not mean that the event was new. Only `maintain` can tell, and reports `events_admitted`, `events_repeated`, `events_conflicting`, `events_expired_before_check` and `events_refused_as_possible_replay`.
 
 ## Check
 
@@ -84,7 +95,9 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Conflict across hours | The first delivery still counts alone after its hour is deleted, with maintenance restarted every 20 seconds through the last 9 minutes. A repeat arriving later is refused |
 | Maintenance down through an expiry | The TTL deletes the first delivery's hour. Events, hourly and daily totals stay right before and after maintenance returns, whether the conflict came before or during the outage |
 | Check interrupted | Same result after stopping behind each step, with more deliveries arriving before the next run |
-| Deadlines in the writer | Delayed delivery, retries, a hanging database and a shorter policy between two tries, each with several events of different age |
+| Deadlines in the writer | Exact limits for the receipt time. An event leaves on time from the queue, batch wait, policy check, request and pause, while a younger one in the same batch is stored. A shorter policy applies between two tries |
+| Host clock set back 30 minutes | Neither deadline gets longer, also with a full queue and `-block` |
+| Reply lost after the insert | One stored event and one outcome: `written` if a retry is confirmed, otherwise `unconfirmed`, also after opt-out or a stop |
 | Unverified exporters | Never in a stored total and not readable by the totals role. Verifying and taking it back moves the totals; nothing is left after 24 hours |
 | Changing limits | Without any maintenance run, 24 → 2 → 24 hours hides a three-hour-old event at once and for good, and 30 → 3 → 30 days does the same to totals. New events for the expired hour are refused |
 | Deadlines | The database and the program agree for 10 random policy histories and every hour or day in range |
@@ -106,4 +119,5 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 
 ## Known limits
 
+- The monotonic clock stands still while the host is suspended. Events in memory then stay for that time too.
 - "First" is the first delivery that maintenance checked. Within one maintenance run it follows the writer's clock, so if that was set back between two starts, a later conflicting delivery can win.

@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	maxLine = 64 << 10 // flow v1 limit, including the line ending
-	maxSkew = 5 * time.Minute
+	maxLine = 64 << 10        // flow v1 limit, including the line ending
+	maxSkew = 5 * time.Minute // of the exporter
+	// The collector runs on the same host, so its clock should be the same.
+	maxReceiptSkew = time.Second
 	// sealMargin is how long before expiry an hour is deleted. It leaves time to
 	// remove the files.
 	sealMargin = 5 * time.Minute
@@ -37,11 +39,18 @@ type metrics struct {
 	RejectedExpired      uint64 `json:"rejected_expired"`
 	RejectedFuture       uint64 `json:"rejected_future"`
 	RejectedBeforeEnable uint64 `json:"rejected_before_enable"`
+	// Judged by the collector's receipt time on arrival.
+	RejectedReceiptFuture uint64 `json:"rejected_receipt_in_future"`
+	RejectedReceiptOld    uint64 `json:"rejected_receipt_too_old"`
 
 	DroppedQueueFull uint64 `json:"dropped_queue_full"`
 	DroppedTooOld    uint64 `json:"dropped_too_long_in_queue"`
 	DroppedRefused   uint64 `json:"dropped_refused_by_database"`
 	DroppedDisabled  uint64 `json:"dropped_disabled_or_stopped"`
+
+	// Sent at least once without a definite answer, and never confirmed. These may or
+	// may not be stored. The dropped and rejected events above certainly are not.
+	Unconfirmed uint64 `json:"unconfirmed"`
 
 	Batches uint64 `json:"batches"`
 	Retries uint64 `json:"retries"`
@@ -49,20 +58,34 @@ type metrics struct {
 
 type queued struct {
 	event
-	deadline time.Time // when it must have left memory
+	arrived  time.Time     // by the host's clock
+	since    time.Duration // the same moment by the monotonic clock
+	deadline time.Duration // when it must have left memory, by the monotonic clock
+	// maybeStored is set once a try ended without a definite answer.
+	maybeStored bool
+}
+
+// clock returns the host's time, but never an earlier one than its arrival time plus
+// the time that has really passed. Setting the clock back extends nothing.
+func (q queued) clock(now time.Time, mono time.Duration) time.Time {
+	if least := q.arrived.Add(mono - q.since); least.After(now) {
+		return least
+	}
+	return now
 }
 
 type writer struct {
 	db     *client
 	schema *jsonschema.Schema
-	now    func() time.Time
+	now    func() time.Time     // may be set back or forward at any time
+	mono   func() time.Duration // only ever moves forward
 
 	batchSize int
 	batchWait time.Duration
 	queueAge  time.Duration // time in memory since the collector received the record
 	timeout   time.Duration // per request
 	backoff   time.Duration // first retry delay
-	block     bool          // wait for room instead of dropping, for offline files
+	block     bool          // wait for room instead of dropping
 
 	queue *queue
 	stop  chan struct{} // closed to finish what is queued and return
@@ -77,7 +100,8 @@ func newWriter(db *client) (*writer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &writer{db: db, schema: schema, now: time.Now, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
+	start := time.Now()
+	return &writer{db: db, schema: schema, now: time.Now, mono: func() time.Duration { return time.Since(start) }, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
 		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, queue: newQueue(50000), stop: make(chan struct{})}, nil
 }
 
@@ -129,24 +153,32 @@ func (w *writer) read(ctx context.Context, r io.Reader) error {
 }
 
 // enqueue adds an event with its deadline. The limit covers the collector's queue too,
-// so it counts from the original receipt. A receipt time in the future gains nothing.
+// so it counts from the original receipt. The time left is worked out once, here, and
+// from then on measured by the monotonic clock.
 func (w *writer) enqueue(ctx context.Context, e event) {
-	now := w.now()
-	from := now
-	if e.received.Before(now) {
-		from = e.received
-	}
-	q := queued{e, from.Add(w.queueAge)}
-	if !now.Before(q.deadline) {
-		w.count(func(m *metrics) { m.DroppedTooOld++ })
+	now, mono := w.now(), w.mono()
+	age := max(now.Sub(e.received), 0) // a receipt slightly in the future gains nothing
+	switch {
+	case e.received.After(now.Add(maxReceiptSkew)):
+		w.count(func(m *metrics) { m.RejectedReceiptFuture++ })
+		return
+	case age >= w.queueAge:
+		w.count(func(m *metrics) { m.RejectedReceiptOld++ })
 		return
 	}
-	switch w.queue.put(ctx, q, w.block) {
-	case errQueueFull:
-		w.count(func(m *metrics) { m.DroppedQueueFull++ })
-	case nil:
-	default:
+	left := w.queueAge - age
+	wait := time.Duration(0)
+	if w.block {
+		wait = left
+	}
+	switch err := w.queue.put(ctx, queued{event: e, arrived: now, since: mono, deadline: mono + left}, wait); {
+	case err == nil:
+	case ctx.Err() != nil:
 		w.count(func(m *metrics) { m.DroppedDisabled++ })
+	case w.block:
+		w.count(func(m *metrics) { m.DroppedTooOld++ })
+	default:
+		w.count(func(m *metrics) { m.DroppedQueueFull++ })
 	}
 }
 
@@ -191,7 +223,7 @@ func (w *writer) run(ctx context.Context) error {
 		for {
 			select {
 			case <-tick.C:
-				n := w.queue.expire(w.now())
+				n := w.queue.expire(w.mono()) // nothing in the queue was ever sent
 				w.count(func(m *metrics) { m.DroppedTooOld += uint64(n) })
 			case <-sweeping.Done():
 				return
@@ -216,13 +248,13 @@ func (w *writer) run(ctx context.Context) error {
 func (w *writer) settle() {
 	w.count(func(m *metrics) {
 		m.DroppedDisabled += m.Received - m.Written - m.Capabilities - m.RejectedInvalid - m.RejectedExpired -
-			m.RejectedFuture - m.RejectedBeforeEnable - m.DroppedQueueFull - m.DroppedTooOld - m.DroppedRefused - m.DroppedDisabled
+			m.RejectedFuture - m.RejectedBeforeEnable - m.RejectedReceiptFuture - m.RejectedReceiptOld - m.Unconfirmed - m.DroppedQueueFull - m.DroppedTooOld - m.DroppedRefused - m.DroppedDisabled
 	})
 }
 
 // deliver retries one batch until it is stored, refused or too old. Neither a wait nor
-// a request outlasts the first deadline in the batch. An event whose request was cut
-// off may still have been stored. That is harmless: maintenance ignores repeats.
+// a request outlasts the first deadline in the batch. Trying again after a lost answer is
+// harmless: maintenance ignores repeats.
 func (w *writer) deliver(ctx context.Context, batch []queued) error {
 	delay := w.backoff
 	for {
@@ -233,7 +265,7 @@ func (w *writer) deliver(ctx context.Context, batch []queued) error {
 		p, err := w.permitted(attempt)
 		if errors.Is(err, errDisabled) {
 			cancel()
-			w.count(func(m *metrics) { m.DroppedDisabled += uint64(len(batch)) })
+			w.lose(batch, func(m *metrics) *uint64 { return &m.DroppedDisabled })
 			return err
 		}
 		if err == nil {
@@ -246,6 +278,11 @@ func (w *writer) deliver(ctx context.Context, batch []queued) error {
 			var body []byte
 			if body, err = encode(batch); err == nil {
 				_, err = w.db.do(attempt, "INSERT INTO flowwatch.incoming FORMAT JSONEachRow", nil, body)
+				if err != nil && !surelyNotStored(err, hours(batch)) {
+					for i := range batch {
+						batch[i].maybeStored = true
+					}
+				}
 			}
 		}
 		cancel()
@@ -254,11 +291,11 @@ func (w *writer) deliver(ctx context.Context, batch []queued) error {
 			return nil
 		}
 		if ctx.Err() != nil {
-			w.count(func(m *metrics) { m.DroppedDisabled += uint64(len(batch)) })
+			w.lose(batch, func(m *metrics) *uint64 { return &m.DroppedDisabled })
 			return ctx.Err()
 		}
 		if !retryable(err) {
-			w.count(func(m *metrics) { m.DroppedRefused += uint64(len(batch)) })
+			w.lose(batch, func(m *metrics) *uint64 { return &m.DroppedRefused })
 			return err
 		}
 		w.count(func(m *metrics) { m.Retries++ })
@@ -282,18 +319,44 @@ func (w *writer) deliver(ctx context.Context, batch []queued) error {
 func (w *writer) untilDeadline(batch []queued) time.Duration {
 	first := batch[0].deadline
 	for _, q := range batch {
-		if q.deadline.Before(first) {
-			first = q.deadline
-		}
+		first = min(first, q.deadline)
 	}
-	return first.Sub(w.now())
+	return first - w.mono()
 }
 
 // expire drops events that have reached their deadline.
 func (w *writer) expire(batch []queued) []queued {
-	kept := keepFresh(batch, w.now())
-	w.count(func(m *metrics) { m.DroppedTooOld += uint64(len(batch) - len(kept)) })
+	now, kept := w.mono(), batch[:0]
+	for _, q := range batch {
+		if now < q.deadline {
+			kept = append(kept, q)
+		} else {
+			w.lose([]queued{q}, func(m *metrics) *uint64 { return &m.DroppedTooOld })
+		}
+	}
 	return kept
+}
+
+// lose gives events their final count: the given one, or unconfirmed if an earlier try
+// may have stored them.
+func (w *writer) lose(lost []queued, counter func(*metrics) *uint64) {
+	w.count(func(m *metrics) {
+		for _, q := range lost {
+			if q.maybeStored {
+				m.Unconfirmed++
+			} else {
+				*counter(m)++
+			}
+		}
+	})
+}
+
+func hours(batch []queued) int {
+	seen := map[time.Time]bool{}
+	for _, q := range batch {
+		seen[q.hour()] = true
+	}
+	return len(seen)
 }
 
 func encode(batch []queued) ([]byte, error) {
@@ -309,18 +372,19 @@ func encode(batch []queued) ([]byte, error) {
 
 // admit applies the retention policy and completes the rows that pass.
 func (w *writer) admit(p policy, batch []queued) []queued {
-	kept, now := batch[:0], w.now()
+	kept, wall, mono := batch[:0], w.now(), w.mono()
 	for _, q := range batch {
+		now := q.clock(wall, mono)
 		expires := p.deadline(events, q.hour())
 		switch {
 		case q.observed.After(now.Add(maxSkew)), q.exported.After(now.Add(maxSkew)):
-			w.count(func(m *metrics) { m.RejectedFuture++ })
+			w.lose([]queued{q}, func(m *metrics) *uint64 { return &m.RejectedFuture })
 			continue
 		case !now.Before(expires.Add(-acceptMargin)):
-			w.count(func(m *metrics) { m.RejectedExpired++ })
+			w.lose([]queued{q}, func(m *metrics) *uint64 { return &m.RejectedExpired })
 			continue
-		case q.observed.Before(p.since()), q.exported.Before(p.since().Truncate(time.Second)):
-			w.count(func(m *metrics) { m.RejectedBeforeEnable++ })
+		case q.received.Before(p.since()), q.observed.Before(p.since()), q.exported.Before(p.since().Truncate(time.Second)):
+			w.lose([]queued{q}, func(m *metrics) *uint64 { return &m.RejectedBeforeEnable })
 			continue
 		}
 		if q.row["ingest_order"] == nil { // the same on every retry

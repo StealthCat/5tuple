@@ -32,9 +32,11 @@ func notify(c chan struct{}) {
 	}
 }
 
-// put adds an event. If the queue is full it waits for room or returns errQueueFull.
-// Only one goroutine may call it.
-func (q *queue) put(ctx context.Context, e queued, wait bool) error {
+// put adds an event. If the queue is full it waits for room for at most the given time
+// and then returns errQueueFull. Only one goroutine may call it.
+func (q *queue) put(ctx context.Context, e queued, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	for {
 		q.mu.Lock()
 		if len(q.items) < q.limit {
@@ -44,11 +46,13 @@ func (q *queue) put(ctx context.Context, e queued, wait bool) error {
 			return nil
 		}
 		q.mu.Unlock()
-		if !wait {
+		if wait <= 0 {
 			return errQueueFull
 		}
 		select {
 		case <-q.room:
+		case <-timer.C:
+			return errQueueFull
 		case <-ctx.Done():
 			return ctx.Err()
 		}
@@ -93,24 +97,20 @@ func (q *queue) take(n int, wait time.Duration, stop <-chan struct{}) ([]queued,
 }
 
 // expire removes every event whose deadline has come and returns their number.
-func (q *queue) expire(now time.Time) int {
+func (q *queue) expire(now time.Duration) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	before := len(q.items)
-	q.items = keepFresh(q.items, now)
-	if len(q.items) < before {
-		notify(q.room)
-	}
-	return before - len(q.items)
-}
-
-func keepFresh(events []queued, now time.Time) []queued {
-	kept := events[:0]
-	for _, e := range events {
-		if now.Before(e.deadline) {
+	kept := q.items[:0]
+	for _, e := range q.items {
+		if now < e.deadline {
 			kept = append(kept, e)
 		}
 	}
-	clear(events[len(kept):])
-	return kept
+	expired := len(q.items) - len(kept)
+	clear(q.items[len(kept):])
+	q.items = kept
+	if expired > 0 {
+		notify(q.room)
+	}
+	return expired
 }
