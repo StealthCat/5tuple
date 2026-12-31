@@ -40,14 +40,26 @@ func run(ctx context.Context) error {
 		return errors.New("cannot bind UDP 2055, check local address and port availability")
 	}
 	defer sock.Close()
-	return collect(ctx, sock, exporter, interval, os.Stdout)
+	flows, err := flowOutputFromEnv()
+	if err != nil {
+		// The summary path does not depend on it.
+		fmt.Fprintln(os.Stderr, "flow output disabled:", err)
+	}
+	if flows != nil {
+		flows.start()
+		defer func() {
+			flows.close()
+			flows.report(os.Stderr)
+		}()
+	}
+	return collect(ctx, sock, exporter, interval, os.Stdout, flows)
 }
 
-func collect(ctx context.Context, sock *net.UDPConn, exporter netip.Addr, interval time.Duration, w io.Writer) error {
+func collect(ctx context.Context, sock *net.UDPConn, exporter netip.Addr, interval time.Duration, w io.Writer, flows *flowOutput) error {
 	stop := context.AfterFunc(ctx, func() { sock.Close() })
 	defer stop()
 	enc := json.NewEncoder(w)
-	c := collector{exporter: exporter}
+	c := collector{exporter: exporter, flows: flows}
 	buf := make([]byte, 65535)
 	start := time.Now()
 	for {
@@ -75,6 +87,9 @@ func collect(ctx context.Context, sock *net.UDPConn, exporter netip.Addr, interv
 		}
 		if ctx.Err() != nil {
 			return nil
+		}
+		if flows != nil {
+			flows.report(os.Stderr)
 		}
 		start = end
 		c.window = summary{}

@@ -1,6 +1,10 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
+	"maps"
+	"slices"
 	"time"
 
 	nf "github.com/netsampler/goflow2/v2/decoders/netflow"
@@ -22,6 +26,10 @@ const (
 	// export time by a few seconds. Beyond that, continuity is uncertain.
 	reorderRecords = 4096
 	reorderSeconds = 60
+
+	// Revision numbers outlive their template. Past this many IDs the stream
+	// continues under a new session token instead.
+	maxRevisions = 4096
 )
 
 // A stream is one observation domain within one UDP source port's transport
@@ -39,12 +47,47 @@ type stream struct {
 	used      uint64
 	sequence  uint32
 	exported  uint32
+
+	// Identity for flow output. See flows.go.
+	session   string            // set when first needed
+	revisions map[uint16]uint32 // last one used per ID
+	sampling  samplingScopes
 }
 
 type storedTemplate struct {
 	record   any
 	received time.Time
 	used     uint64
+
+	id       uint16
+	revision uint32 // zero if a delayed message defined it for itself only
+	defined  uint32 // export time of the first message with this revision
+	snapshot *snapshot
+}
+
+func newSession() string {
+	var b [16]byte
+	rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// renumber starts a new session when revision numbers can no longer be kept.
+func (st *stream) renumber() {
+	old := st.revisions
+	st.session, st.revisions = "", make(map[uint16]uint32)
+	for key, scope := range st.sampling.scopes {
+		if t := st.templates[scope.template]; t != nil && t.revision == scope.revision {
+			scope.revision = 1
+		} else {
+			scope.revision = 0
+		}
+		st.sampling.scopes[key] = scope
+	}
+	for id, t := range st.templates {
+		if old[id] == t.revision {
+			t.revision, st.revisions[id], t.snapshot = 1, 1, new(snapshot)
+		}
+	}
 }
 
 // templateStore holds bounded template state for the one allowed exporter.
@@ -67,6 +110,7 @@ func (s *templateStore) expire(now time.Time) {
 				delete(st.templates, id)
 			}
 		}
+		st.sampling.expire(now)
 		if (len(st.templates) == 0 && now.Sub(st.resetAt) > reorderSeconds*time.Second) || now.Sub(st.seen) > streamIdle {
 			delete(s.streams, key)
 		}
@@ -93,7 +137,11 @@ func (s *templateStore) begin(key streamKey, sequence, exported uint32, now time
 		m.late = exported <= st.exported && st.exported-exported <= reorderSeconds
 		return m
 	}
+	if len(st.revisions) > maxRevisions {
+		st.renumber()
+	}
 	m.late = st.late(sequence, exported)
+	m.older = m.late || int32(sequence-st.sequence) < 0
 	m.stream = st
 	return m
 }
@@ -134,47 +182,94 @@ type messageTemplates struct {
 	sequence uint32
 	exported uint32
 	late     bool
+	older    bool // sent before the newest message, by any distance
 	reset    bool
 	touched  []*storedTemplate
 	now      time.Time
-	added    map[uint16]any // a nil record makes the ID unknown
+	added    map[uint16]*storedTemplate // nil makes the ID unknown
 	order    []uint16
+	defined  []*storedTemplate // same order
+	revised  map[uint16]uint32
 }
 
 func (m *messageTemplates) AddTemplate(_ uint16, _ uint32, id uint16, record any) error {
 	if id < 256 {
 		return nil
 	}
-	if !usable(record) {
-		record = nil
+	var t *storedTemplate
+	if usable(record) {
+		t = m.define(id, record)
 	}
 	if m.added == nil {
-		m.added = make(map[uint16]any)
+		m.added = make(map[uint16]*storedTemplate)
 	}
-	m.added[id] = record
+	m.added[id] = t
 	m.order = append(m.order, id)
+	m.defined = append(m.defined, t)
+	return nil
+}
+
+// define gives a definition its revision. A refresh keeps the current one.
+func (m *messageTemplates) define(id uint16, record any) *storedTemplate {
+	t := &storedTemplate{record: record, received: m.now, id: id, defined: m.exported}
+	if last := m.current(id); last != nil && sameTemplate(last.record, record) {
+		t.revision, t.defined, t.snapshot = last.revision, last.defined, last.snapshot
+		return t
+	}
+	if m.late {
+		return t
+	}
+	last, ok := m.revised[id]
+	if !ok && m.stream != nil {
+		last = m.stream.revisions[id]
+	}
+	if m.revised == nil {
+		m.revised = make(map[uint16]uint32)
+	}
+	t.revision, t.snapshot = last+1, new(snapshot)
+	m.revised[id] = t.revision
+	return t
+}
+
+func (m *messageTemplates) current(id uint16) *storedTemplate {
+	if t, ok := m.added[id]; ok {
+		return t
+	}
+	if m.stream != nil {
+		if t := m.stream.templates[id]; t != nil && m.now.Sub(t.received) <= templateLifetime {
+			return t
+		}
+	}
 	return nil
 }
 
 func (m *messageTemplates) GetTemplate(_ uint16, _ uint32, id uint16) (any, error) {
-	if record, ok := m.added[id]; ok {
-		if record == nil {
-			return nil, nf.ErrorTemplateNotFound
-		}
-		return record, nil
+	t := m.current(id)
+	if t == nil {
+		return nil, nf.ErrorTemplateNotFound
 	}
-	if m.stream != nil {
-		if t := m.stream.templates[id]; t != nil && m.now.Sub(t.received) <= templateLifetime {
-			m.touched = append(m.touched, t)
-			return t.record, nil
-		}
+	if _, ok := m.added[id]; !ok {
+		m.touched = append(m.touched, t)
 	}
-	return nil, nf.ErrorTemplateNotFound
+	return t.record, nil
+}
+
+func sameTemplate(a, b any) bool {
+	switch a := a.(type) {
+	case nf.TemplateRecord:
+		b, ok := b.(nf.TemplateRecord)
+		return ok && slices.Equal(a.Fields, b.Fields)
+	case nf.IPFIXOptionsTemplateRecord:
+		b, ok := b.(nf.IPFIXOptionsTemplateRecord)
+		return ok && slices.Equal(a.Scopes, b.Scopes) && slices.Equal(a.Options, b.Options)
+	}
+	return false
 }
 
 // commit keeps what a well-formed message taught us. Only messages carrying a
-// usable template create a stream, so other traffic cannot evict one.
-func (m *messageTemplates) commit() {
+// usable template create a stream, so other traffic cannot evict one. The
+// result is the stream the message belongs to, or nil if that is uncertain.
+func (m *messageTemplates) commit() *stream {
 	s, st := m.store, m.stream
 	// A reordered definition can describe data in that datagram but must
 	// never supersede the layout used by subsequent in-order data.
@@ -182,18 +277,22 @@ func (m *messageTemplates) commit() {
 		if m.reset {
 			s.invalidate(m.key, m.now)
 		}
-		return
+		return m.stream
 	}
 	for _, t := range m.touched {
 		t.used = s.tick()
 	}
 	if st == nil {
 		delete(s.streams, m.key)
-		st = &stream{templates: make(map[uint16]*storedTemplate)}
+		st = &stream{
+			templates: make(map[uint16]*storedTemplate),
+			revisions: make(map[uint16]uint32),
+		}
 		if m.reset {
 			st.resetAt, st.resetTime = m.now, m.exported
 		}
 	}
+	maps.Copy(st.revisions, m.revised)
 	order := m.order
 	if len(order) > maxTemplates {
 		order = order[len(order)-maxTemplates:]
@@ -203,22 +302,24 @@ func (m *messageTemplates) commit() {
 	}
 	for _, id := range order {
 		delete(st.templates, id)
-		if m.added[id] == nil {
+		t := m.added[id]
+		if t == nil {
 			continue
 		}
 		if len(st.templates) >= maxTemplates {
 			evict(st.templates, func(t *storedTemplate) uint64 { return t.used })
 		}
-		st.templates[id] = &storedTemplate{m.added[id], m.now, s.tick()}
+		t.used = s.tick()
+		st.templates[id] = t
 	}
 	if len(st.templates) == 0 && (st.resetAt.IsZero() || m.now.Sub(st.resetAt) > reorderSeconds*time.Second) {
 		delete(s.streams, m.key)
-		return
+		return st
 	}
 	st.seen, st.used = m.now, s.tick()
 	st.sequence, st.exported = m.sequence, m.exported
 	if m.stream != nil {
-		return
+		return st
 	}
 	if len(s.streams) >= maxStreams {
 		evict(s.streams, func(st *stream) uint64 { return st.used })
@@ -227,6 +328,7 @@ func (m *messageTemplates) commit() {
 		s.streams = make(map[streamKey]*stream)
 	}
 	s.streams[m.key] = st
+	return st
 }
 
 // invalidate forgets a stream's templates but not its place in the sequence,

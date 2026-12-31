@@ -32,6 +32,7 @@ type collector struct {
 	exporter  netip.Addr
 	templates templateStore
 	window    summary
+	flows     *flowOutput // nil unless explicitly enabled
 }
 
 // The listener and exporter IPs are fixed, so template state is keyed by UDP
@@ -56,7 +57,11 @@ func (c *collector) decode(p []byte, port uint16, now time.Time) bool {
 	templates := c.templates.begin(streamKey{port, domain}, be.Uint32(p[8:]), be.Uint32(p[4:]), now)
 	s := c.window
 	missing := false
+	var sets []decodedSet
+	index := -1
 	for p = p[16:]; len(p) > 0; {
+		index++
+		defined := len(templates.defined)
 		id, end := be.Uint16(p), int(be.Uint16(p[2:]))
 		body := p[4:end]
 		var n int
@@ -82,13 +87,19 @@ func (c *collector) decode(p []byte, port uint16, now time.Time) bool {
 			return false
 		}
 		s.count(set)
+		if c.flows != nil {
+			sets = append(sets, decodedSet{index, templates.current(id), templates.defined[defined:], set})
+		}
 		p = p[end:]
 	}
 	if missing {
 		s.Missing++
 	}
-	templates.commit()
+	st := templates.commit()
 	c.window = s
+	if c.flows != nil {
+		c.flows.emit(templates, st, sets)
+	}
 	return true
 }
 

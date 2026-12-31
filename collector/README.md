@@ -2,6 +2,8 @@
 
 IPFIX data cannot be read without the template that describes it. The collector keeps templates in memory, keyed by UDP source port, observation domain and template ID. Summary v1 is unchanged.
 
+Detailed records can be sent to a private sink, see [optional flow output](FLOW_OUTPUT.md). That is off by default.
+
 | Rule | Value |
 | --- | --- |
 | Streams (source port and domain pairs) | 32, least recently used evicted first |

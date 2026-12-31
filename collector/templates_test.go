@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"math/rand"
 	"net/netip"
 	"os"
@@ -430,6 +431,8 @@ func FuzzReceive(f *testing.F) {
 	f.Add(entry(message(1, 0, 0, set(2, words(256, 0))), nil, words(10, 0)))
 	f.Fuzz(func(t *testing.T, in []byte) {
 		feed := newFeed(t)
+		detailed := newFeed(t)
+		detailed.flows = newFlowOutput(testExporter, 24*time.Hour, noSink)
 		known := map[[2]uint32]bool{}
 		for len(in) >= 2 {
 			n := min(int(binary.BigEndian.Uint16(in)), len(in)-2)
@@ -440,6 +443,19 @@ func FuzzReceive(f *testing.F) {
 			}
 			feed.now = feed.now.Add(time.Minute)
 			s := feed.send(1000, p)
+			detailed.now = feed.now
+			if other := detailed.send(1000, p); other != s {
+				t.Fatalf("flow output changed the summary: %+v, %+v", s, other)
+			}
+			for _, r := range detailed.flows.queue[:min(len(detailed.flows.queue), 32)] {
+				if r.Session == "" || r.Revision == 0 || (r.Flow == nil) == (r.Capabilities == nil) {
+					t.Fatalf("incomplete row: %+v", r)
+				}
+				if _, err := json.Marshal(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			detailed.flows.queue = nil
 			if s.Datagrams != 1 || s.Invalid+s.Missing > 1 {
 				t.Fatalf("%+v", s)
 			}
