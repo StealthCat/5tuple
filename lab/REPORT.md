@@ -4,7 +4,7 @@
 
 ## Environment
 
-- Commit tested: `17efdcc77ef10aa76b783084b35ad0b56f823874` (collector from `main` b7dd301, plus this harness)
+- Commit tested: `1638ed0491adf822b8ee0fd3ef1997bd6f4e6de2` (this harness merged with `main` 6ea72fd)
 - Cloud Linux VM, x86_64, kernel 6.18.44, 4 CPUs
 - Python 3.13.18, Docker Engine 29.10.2, Compose 5.8.1
 
@@ -31,8 +31,8 @@ No defects were found in decoding, windows, binding, privileges, logging, shutdo
 | --- | --- |
 | Compose `collector` service | 43 passed, 2 failed (above); no containers, volumes or networks left |
 | Collector binary without Docker | 43 passed, 2 untested because they need a container |
-| Harness self-tests | 10 of 10 passed. Includes 9 stand-ins with one deliberate fault each, all caught |
-| Compose run against the stand-in (`lab/stub/`) | 45 of 45 passed, at harness commit c790ec4 |
+| Harness self-tests | 11 of 11 passed. Includes the shared `contracts/summary-v1` cases and 9 stand-ins with one deliberate fault each, all caught |
+| Compose run against the stand-in (`lab/stub/`) | 45 of 45 passed |
 | Collector's own `go test ./...` | Passed |
 
 ## Deviation in the image build
