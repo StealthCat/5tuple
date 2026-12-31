@@ -172,7 +172,7 @@ var FlowChartModel = (function (UI) {
     if (p.gap) return ['No usable window for ' + d(p.end - p.start)];
     if (p.partial) out.push('Partial: covers ' + UI.format.duration(p.seconds) + ' of ' + d(p.span));
     if (Number(p.count) === 0) out.push('Idle: measured, nothing seen');
-    if (p.sampled) out.push('Sampling reported, value as observed');
+    if (p.sampled) out.push('Sampling metadata seen, value as observed');
     if (p.overlap) out.push('Windows overlap, average shown');
     return out;
   }

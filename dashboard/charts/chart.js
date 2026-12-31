@@ -22,12 +22,12 @@ var FlowChart = (function (UI, M) {
      prior {name, rows, shift}, onrange(range or null) */
   function create(host, options) {
     var o, data, prior, domain, view = null, focus = false, id = 'fc' + (++serial);
-    var items = [], priorItems = [], step = 0, geo = null, cursor = -1, anchor = -1, page = 0, frame = 0;
+    var items = [], priorItems = [], step = 0, geo = null, cursor = -1, anchor = -1, half = false, page = 0, frame = 0;
 
     // --- Fixed structure ---
     var root = el('div', 'fc'), head = el('div', 'fc-head'), title = el('h3'), legend = el('ul', 'fw-legend');
     var when = el('p', 'fw-muted'), box = el('div', 'fc-box'), plot = el('div', 'fc-plot'), tip = el('div', 'fc-tip');
-    var note = el('p', 'fw-muted fc-note'), help = el('p', 'fw-muted', 'Drag across the chart to zoom. With the keyboard: arrows move, Shift+arrows select, Enter zooms, Escape cancels.');
+    var note = el('p', 'fw-muted fc-note'), help = el('p', 'fw-muted', 'Drag across the chart to zoom, or press Select range and choose two points. With the keyboard: arrows move, Shift+arrows select, Enter zooms, Escape cancels.');
     var tools = el('div', 'fw-row'), details = el('details', 'fc-data'), tableBox = el('div'), status = el('p', 'fw-sr');
     title.id = id + '-title'; help.id = id + '-help';
     plot.tabIndex = 0;
@@ -47,9 +47,12 @@ var FlowChart = (function (UI, M) {
     }
     var zoomIn = button('Zoom in', function () { zoomAround(); });
     var reset = button('Reset zoom', function () { setView(null); });
-    var pick = button('Select range', function () { press(pick, pick.getAttribute('aria-pressed') !== 'true'); });
+    var pick = button('Select range', function () {
+      var on = pick.getAttribute('aria-pressed') !== 'true';
+      hide(); press(pick, on);
+      status.textContent = on ? 'Choose the first point of the range.' : '';
+    });
     var fit = button('Focus on usual values', function () { focus = !focus; draw(); });
-    pick.classList.add('fc-touch');
     press(pick, false);
     head.append(title, legend);
     box.append(plot, tip);
@@ -85,7 +88,7 @@ var FlowChart = (function (UI, M) {
     function draw() {
       cancelAnimationFrame(frame); frame = 0;
       var keep = cursor >= 0 && items[cursor] ? (items[cursor].start + items[cursor].end) / 2 : null;
-      cursor = anchor = -1;
+      cursor = anchor = -1; half = false;
       tip.hidden = true;
       if (!domain) {
         items = []; geo = null;
@@ -131,12 +134,23 @@ var FlowChart = (function (UI, M) {
       var marks = svg('g', { 'clip-path': 'url(#' + id + '-clip)' });
       if (prior) { marks.append(svg('path', { d: line(priorItems), 'class': 'fw-trace fw-trace--prior' })); breaks(marks, priorItems, false); }
       marks.append(svg('path', { d: area(items, step), 'class': step ? 'fc-band' : 'fc-wash' }), svg('path', { d: line(items), 'class': 'fw-trace' }));
-      breaks(marks, items, true);
+      // Above the markers, or a marker beside a thin gap would close it.
+      var holes = svg('g', { 'clip-path': 'url(#' + id + '-clip)' });
+      breaks(holes, items, true);
       // Holes the source reports inside a point it still returned.
-      o.missing.forEach(function (g) { if (g.end > v.from && g.start < v.to && items.some(function (p) { return !p.gap && p.holed && p.start < g.end && p.end > g.start; })) hole(marks, g, true); });
+      o.missing.forEach(function (g) { if (g.end > v.from && g.start < v.to && items.some(function (p) { return !p.gap && p.holed && p.start < g.end && p.end > g.start; })) hole(holes, g, true); });
       var dots = svg('g'); // not clipped, so a marker at the edge stays whole
       var partial = points.filter(function (p) { return p.partial; });
-      partial.forEach(function (p) { var c = x((p.start + p.end) / 2); if (p.rate <= scale.max && c >= left && c <= left + w) dots.append(svg('circle', { cx: px(c), cy: px(y(p.rate)), r: 3.5, 'class': 'fc-partial' })); });
+      partial.forEach(function (p) {
+        var c = x((p.start + p.end) / 2);
+        // Move a marker that would overlap a gap to the edge of that gap, on its own side.
+        items.forEach(function (g) {
+          if (!g.gap) return;
+          var e = extent(g);
+          if (p.start >= g.end && c < e[1] + 5) c = e[1] + 5; else if (p.end <= g.start && c > e[0] - 5) c = e[0] - 5;
+        });
+        if (p.rate <= scale.max && c >= left && c <= left + w) dots.append(svg('circle', { cx: px(c), cy: px(y(p.rate)), r: 3.5, 'class': 'fc-partial' }));
+      });
       var over = points.filter(function (p) { return p.high > scale.max; });
       over.forEach(function (p) { var c = x((p.start + p.end) / 2); marks.append(svg('path', { d: 'M' + px(c - 6) + ' ' + (top + 10) + 'L' + px(c) + ' ' + top + 'L' + px(c + 6) + ' ' + (top + 10) + 'z', 'class': 'fc-over' })); });
       geo.brush = svg('rect', { y: top, height: h, x: left, width: 0, 'class': 'fc-brush' });
@@ -144,7 +158,7 @@ var FlowChart = (function (UI, M) {
       geo.dot = svg('circle', { r: 4.5, 'class': 'fc-dot' });
       [geo.brush, geo.cross, geo.dot].forEach(function (n) { n.setAttribute('visibility', 'hidden'); });
       marks.append(geo.brush);
-      s.append(marks, dots, geo.cross, geo.dot);
+      s.append(marks, dots, holes, geo.cross, geo.dot);
       plot.replaceChildren(s);
 
       // --- Words around the plot ---
@@ -161,7 +175,7 @@ var FlowChart = (function (UI, M) {
         words.push(step ? 'Each point averages up to ' + UI.format.duration(step / 1000) + '.' : 'One point per window.');
         words.push(max > 0 && peak.high > 0 ? 'Highest window: ' + M.rate(peak.high, o.measure) + ', from ' + M.moment(peak.highAt) + '.' : 'Every window here was idle.');
       } else words.push('No usable windows in this range. That is unknown, not zero.');
-      if (points.some(function (p) { return p.sampled; })) words.push('The exporter reported sampling. Values are as observed, not scaled up.');
+      if (points.some(function (p) { return p.sampled; })) words.push('Some records carried sampling metadata. Values are as observed, not scaled up.');
       if (over.length) words.push('The scale stops at ' + M.rate(scale.max, o.measure) + '. ' + plural(over.length, 'point') + ' marked with a triangle ' + (over.length === 1 ? 'goes' : 'go') + ' higher.');
       if (data.skipped) words.push(plural(data.skipped, 'unusable row') + ' left out.');
       note.textContent = words.join(' ');
@@ -201,9 +215,13 @@ var FlowChart = (function (UI, M) {
         return d;
       }
       function breaks(g, list, hatched) { list.forEach(function (p) { if (p.gap) hole(g, p, hatched); }); }
-      // At least 3 px wide and painted over the trace, so a short gap still visibly breaks the line.
+      function extent(p) {
+        var a = Math.max(left, x(p.start)), b = Math.min(left + w, x(p.end)), mid = (a + b) / 2, wide = Math.max(5, b - a), from = Math.max(left, Math.min(mid, left + w - 2.5) - wide / 2);
+        return [from, from + wide];
+      }
+      // At least 5 px wide and painted over the trace, so a short gap still visibly breaks the line.
       function hole(g, p, hatched) {
-        var a = Math.max(left, x(p.start)), b = Math.min(left + w, x(p.end)), mid = (a + b) / 2, wide = Math.max(3, b - a), box = { x: px(Math.max(left, Math.min(mid, left + w - 1.5) - wide / 2)), y: top - 3, width: px(wide), height: h + 6 };
+        var e = extent(p), box = { x: px(e[0]), y: top - 3, width: px(e[1] - e[0]), height: h + 6 };
         g.append(svg('rect', Object.assign({ 'class': 'fc-cover' }, box)));
         if (!hatched) return;
         g.append(svg('rect', Object.assign({ fill: 'url(#' + id + '-hatch)' }, box)), svg('path', { d: 'M' + box.x + ' ' + (top + h) + 'h' + box.width, 'class': 'fc-gap-foot' }));
@@ -237,7 +255,7 @@ var FlowChart = (function (UI, M) {
         (prior ? '. ' + o.prior.name + ': ' + (q ? M.rate(q.rate, o.measure) : 'Unknown') : '');
     }
     function hide() {
-      cursor = anchor = -1; tip.hidden = true;
+      cursor = anchor = -1; half = false; tip.hidden = true;
       if (geo) [geo.brush, geo.cross, geo.dot].forEach(function (n) { n.setAttribute('visibility', 'hidden'); });
     }
     function move(i) {
@@ -248,7 +266,7 @@ var FlowChart = (function (UI, M) {
       geo.cross.setAttribute('visibility', 'visible');
       geo.dot.setAttribute('visibility', p.gap || p.rate > geo.max ? 'hidden' : 'visible');
       if (!p.gap) { geo.dot.setAttribute('cx', px(cx)); geo.dot.setAttribute('cy', px(geo.y(p.rate))); }
-      var sel = anchor >= 0 && anchor !== cursor ? selection() : null;
+      var sel = anchor >= 0 && (half || anchor !== cursor) ? selection() : null;
       geo.brush.setAttribute('visibility', sel ? 'visible' : 'hidden');
       if (sel) { var l = Math.max(geo.left, geo.x(sel.from)); geo.brush.setAttribute('x', px(l)); geo.brush.setAttribute('width', px(Math.min(geo.left + geo.w, geo.x(sel.to)) - l)); }
 
@@ -301,15 +319,16 @@ var FlowChart = (function (UI, M) {
       else if (e.key === 'Home') to = end[0];
       else if (e.key === 'End') to = end[1];
       else if (e.key === 'Enter') { e.preventDefault(); if (anchor >= 0 && anchor !== cursor) setView(selection()); else zoomAround(); return; }
-      else if (e.key === 'Escape') { if (anchor >= 0) { anchor = -1; move(i); } else hide(); return; }
+      else if (e.key === 'Escape') { if (anchor >= 0) { anchor = -1; half = false; move(i); } else hide(); return; }
       else return;
       e.preventDefault();
-      if (e.shiftKey) { if (anchor < 0) anchor = i; } else anchor = -1;
+      if (e.shiftKey) { if (anchor < 0) anchor = i; } else { anchor = -1; half = false; }
       move(Math.max(end[0], Math.min(end[1], to)));
     });
     plot.addEventListener('focus', function () { if (cursor < 0 && plot.matches(':focus-visible')) move(edges()[1]); });
-    plot.addEventListener('blur', hide);
+    plot.addEventListener('blur', function () { if (!half) hide(); });
 
+    // half: one end of a range is chosen by click or tap, so selecting never needs a drag.
     var dragging = false;
     function under(e) { return geo ? at(geo.from + (e.clientX - plot.getBoundingClientRect().left - geo.left) / geo.w * (geo.to - geo.from)) : -1; }
     plot.addEventListener('pointerdown', function (e) {
@@ -317,17 +336,20 @@ var FlowChart = (function (UI, M) {
       var i = under(e);
       dragging = e.pointerType !== 'touch' || pick.getAttribute('aria-pressed') === 'true';
       if (dragging) plot.setPointerCapture(e.pointerId);
-      anchor = dragging ? i : -1;
+      if (!half) anchor = dragging ? i : -1;
       move(i);
     });
-    plot.addEventListener('pointermove', function (e) { if (geo) { if (!dragging && e.pointerType === 'mouse') anchor = -1; move(under(e)); } });
+    plot.addEventListener('pointermove', function (e) { if (geo) { if (!dragging && !half && e.pointerType === 'mouse') anchor = -1; move(under(e)); } });
     plot.addEventListener('pointerup', function (e) {
       if (!dragging) return;
       dragging = false;
-      if (anchor >= 0 && anchor !== cursor) { press(pick, false); setView(selection()); if (e.pointerType === 'mouse') move(under(e)); } else anchor = -1;
+      if (anchor >= 0 && (half || anchor !== cursor)) { press(pick, false); setView(selection()); if (e.pointerType === 'mouse') move(under(e)); } else if (pick.getAttribute('aria-pressed') === 'true') {
+        half = true; move(cursor);
+        status.textContent = 'Start chosen. Choose the last point.';
+      } else anchor = -1;
     });
     plot.addEventListener('pointercancel', function () { dragging = false; hide(); });
-    plot.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse' && !dragging && !plot.matches(':focus-visible')) hide(); });
+    plot.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse' && !dragging && !half && !plot.matches(':focus-visible')) hide(); });
 
     // --- Table: the same points as the plot, built only when opened ---
     function table() {

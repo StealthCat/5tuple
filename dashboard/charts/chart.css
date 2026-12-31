@@ -7,8 +7,6 @@
 .fc-plot--select { touch-action: none; }
 .fc-plot svg { display: block; overflow: visible; }
 .fc-plot text { fill: var(--fw-text-2); font-size: inherit; }
-.fc-touch { display: none; }
-@media (any-pointer: coarse) { .fc-touch { display: inline-flex; } }
 
 .fc-grid { fill: none; stroke: var(--fw-rule); }
 .fc-wash, .fc-band { fill: var(--fw-observed); opacity: .1; }

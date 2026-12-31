@@ -93,7 +93,7 @@ test('buckets keep the extremes and exact totals', () => {
 
 test('idle, sampled and overlapping windows say so', () => {
   const [p] = pts(run([win(0, 0, { sampled: true }), { ...win(0, 0), start: T + 20000 }], HOUR));
-  assert.deepEqual(M.notes(p), ['Partial: covers 2 min of 1 h', 'Idle: measured, nothing seen', 'Sampling reported, value as observed', 'Windows overlap, average shown']);
+  assert.deepEqual(M.notes(p), ['Partial: covers 2 min of 1 h', 'Idle: measured, nothing seen', 'Sampling metadata seen, value as observed', 'Windows overlap, average shown']);
 });
 
 test('unusable rows become gaps', () => {

@@ -168,6 +168,18 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     await swipe(100, 220);
     assert.ok(await range(page, 'hour'), 'drag zooms once Select range is on');
     assert.equal(await page.getAttribute('#hour button:has-text("Select range")', 'aria-pressed'), 'false');
+    // Two taps select a range without any drag.
+    await page.tap('#hour button:has-text("Reset zoom")');
+    await page.tap('#hour button:has-text("Select range")');
+    await page.locator(plot('hour')).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+    Object.assign(box, await page.locator(plot('hour')).boundingBox());
+    await page.touchscreen.tap(box.x + 100, box.y + 90);
+    assert.equal(await range(page, 'hour'), null);
+    assert.equal(await page.getAttribute('#hour .fc-brush', 'visibility'), 'visible');
+    assert.match(await page.textContent('#hour > .fc > [role=status]'), /Choose the last point/);
+    await page.touchscreen.tap(box.x + 220, box.y + 90);
+    const two = await range(page, 'hour');
+    assert.ok(two && two.to - two.from > 10 * 60000 && two.to - two.from < 40 * 60000, JSON.stringify(two));
   }
 
   async function table() {
@@ -225,6 +237,34 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     assert.equal(out.left, 0);
   }
 
+  // Looks at pixels: something drawn later could cover a gap that is right in the SVG.
+  async function gaps() {
+    const page = await visit(), decoder = await browser.newPage();
+    for (const [minutes, lost] of [[60, 30], [1440, 700], [43200, 25000]]) {
+      const box = await page.evaluate(([n, i]) => {
+        const rows = FlowChart.fromSummary(FlowSynthetic.windows(n, { drop: (k) => k === i, rate: () => 500 }), 'records');
+        window.charts.hour.update({ rows, prior: null, from: undefined, to: undefined });
+        const line = document.querySelector('#hour .fw-trace'), s = line.ownerSVGElement.getBoundingClientRect(), g = line.getBBox();
+        return { x: s.left + scrollX + g.x + g.width * (i + 0.5) / n, y: s.top + scrollY + g.y };
+      }, [minutes, lost]);
+      const png = await page.screenshot({ fullPage: true, clip: { x: Math.round(box.x) - 30, y: Math.round(box.y) - 6, width: 60, height: 12 } });
+      const open = await decoder.evaluate(async (data) => {
+        const img = new Image(); img.src = 'data:image/png;base64,' + data; await img.decode();
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+        const p = g.getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let x = 0; x < c.width; x++) { // columns with no trace-colored pixel (#009980)
+          let ink = false;
+          for (let y = 0; y < c.height; y++) { const i = (y * c.width + x) * 4; if (p[i] < 60 && p[i + 1] > 130 && p[i + 1] < 175) ink = true; }
+          if (!ink) n++;
+        }
+        return n;
+      }, png.toString('base64'));
+      assert.ok(open >= 4, `one missing minute in ${minutes} leaves only ${open} px open`);
+    }
+  }
+
   async function layout() {
     const page = await visit();
     for (const width of [320, 390, 640, 900, 1440]) {
@@ -256,7 +296,7 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'reflows with 200% text');
   }
 
-  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), updates(), layout()];
+  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), updates(), gaps(), layout()];
   if (!process.env.NO_SCREENSHOTS) checks.push(screenshots());
   await Promise.all(checks);
   assert.deepEqual(problems, []);

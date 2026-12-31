@@ -35,12 +35,12 @@ chart.range(); chart.destroy();
 
 ## What the drawing means
 
-- **A line never crosses missing time.** Points are cut at every gap of one second or more. Even a gap thinner than a pixel is drawn 3 px wide, hatched, with a mark on the baseline.
+- **A line never crosses missing time.** Points are cut at every gap of one second or more. Even a gap thinner than a pixel is drawn 5 px wide, hatched, with a mark on the baseline.
 - **Unknown is not zero.** Missing time reads "Unknown". A measured idle window sits on the baseline and reads "Idle".
 - **Long ranges are averaged, and say so.** When there are too many windows to draw, each point is records divided by covered seconds for a UTC-aligned bucket. The shading spans the lowest to the highest window, so a short spike stays visible. Zoom in for single windows. Bucket size depends on the width of the chart.
-- **Partial points** have an open marker and state how much time they cover.
+- **Partial points** have an open marker and state how much time they cover. Beside a gap the marker moves a few pixels sideways, to keep the gap open.
 - **The scale is linear and starts at zero.** When a few points are over five times the usual level, a button limits the scale to the rest. Points above it get a triangle, and the text gives the limit and the true highest value.
-- **Sampled values are shown as observed**, labeled, never multiplied.
+- **Values are as observed.** Windows with sampling metadata are labeled, which does not prove the gateway samples. Nothing is multiplied.
 - **Octets are refused.** Octets per second would read as bandwidth, which these windows do not measure.
 - Times are UTC. Totals are exact at any size.
 
@@ -48,8 +48,8 @@ chart.range(); chart.destroy();
 
 | | Point | Select and zoom | Undo |
 |---|---|---|---|
-| Mouse | hover | drag | Reset zoom |
-| Touch | tap or swipe | **Select range**, then drag; or **Zoom in** | Reset zoom |
+| Mouse | hover | drag; or **Select range**, then click two points | Reset zoom |
+| Touch | tap or swipe | **Select range**, then tap two points or drag | Reset zoom |
 | Keyboard | arrows, Page Up/Down, Home, End | Shift+arrows, then Enter; Enter alone zooms in | Escape, Reset zoom |
 
 The plot is a slider to assistive technology, so each move announces the same facts as the readout. The data table holds the same points, 100 a page.
@@ -66,7 +66,7 @@ node charts/tests/measure.js     # draw time and memory
 
 `npm test` and CI do not run these yet, because `package.json` is shared with other open work.
 
-`tests/snapshots/` holds the drawing for each theme as SVG with final colors. Layout does not depend on fonts, so the files are identical from run to run and can be reviewed as a text diff or opened as pictures. After an intended change, run the browser tests with `UPDATE_SNAPSHOTS=1` and review the diff. They cover the plot, not the text and buttons around it.
+`tests/snapshots/` holds the drawing for each theme as SVG with final colors. Layout does not depend on fonts, so the files are identical from run to run and can be reviewed as a text diff or opened as pictures. After an intended change, run the browser tests with `UPDATE_SNAPSHOTS=1` and review the diff. They cover the plot, not the text and buttons around it. A separate test counts screen pixels to confirm that one missing minute stays visible at 1 hour, 24 hours and 30 days.
 
 ### Draw time and memory
 
@@ -74,10 +74,10 @@ One-minute windows, Chromium 159 in a Linux container, 31 December 2026. First d
 
 | View | Range | Windows | Points | SVG elements | First draw | Redraw, median / worst | Pointer move | Chart memory |
 |---|---|---|---|---|---|---|---|---|
-| Desktop | 24 h | 1,392 | 281 | 41 | 5.5 ms | 1.4 / 2.2 ms | 0.3 ms | 0.3 MB |
-| Desktop | 30 d | 41,187 | 348 | 48 | 17.9 ms | 6.9 / 18.4 ms | 0.3 ms | 3.4 MB |
-| Phone | 24 h | 1,392 | 50 | 31 | 25.0 ms | 5.4 / 12.8 ms | 1.8 ms | 0.3 MB |
-| Phone | 30 d | 41,187 | 63 | 39 | 82.2 ms | 32.2 / 67.4 ms | 1.7 ms | 3.3 MB |
+| Desktop | 24 h | 1,392 | 281 | 42 | 6.5 ms | 1.7 / 2.6 ms | 0.3 ms | 0.3 MB |
+| Desktop | 30 d | 41,187 | 348 | 49 | 22.9 ms | 7.8 / 22.8 ms | 0.3 ms | 3.4 MB |
+| Phone | 24 h | 1,392 | 50 | 32 | 64.3 ms | 7.8 / 20.5 ms | 2.6 ms | 0.3 MB |
+| Phone | 30 d | 41,187 | 63 | 40 | 97.9 ms | 55.9 / 114.0 ms | 3.0 ms | 3.3 MB |
 
 The 30-day rows themselves use another 3.0 MB.
 
