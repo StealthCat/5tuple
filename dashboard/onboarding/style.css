@@ -1,0 +1,34 @@
+main.fw-main { max-width: 1080px; padding-top: clamp(26px, 6vh, 66px); }
+.fw-header__bar { justify-content: space-between; padding-block: 10px; }
+#help { color: inherit; font: 600 var(--fw-size-body) var(--fw-font); display: flex; align-items: center; gap: 8px; min-height: var(--fw-target); background: none; border: none; cursor: pointer; }
+#help:hover { color: var(--fw-header-active); }
+.intro { color: var(--fw-text-2); margin: 8px 0 26px; }
+.layout { display: grid; grid-template-columns: 2fr 3fr; gap: 28px; align-items: start; }
+.choices { min-width: 0; }
+.choices section { gap: 12px; }
+.choice { cursor: pointer; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 14px; text-align: left; color: inherit; font: 600 1rem var(--fw-font); padding: 21px 18px; }
+.choice > span { margin: 0; }
+.choice .fw-icon { width: 23px; height: 23px; color: var(--fw-action); }
+.choice small { display: block; font-size: var(--fw-size-small); margin-top: 5px; color: var(--fw-text-2); font-weight: 400; line-height: 1.4; }
+.choice::after { content: ""; width: 16px; height: 16px; border-radius: 50%; border: 1px solid var(--fw-control); }
+.choice:hover, .choice[aria-pressed=true] { background: var(--fw-soft); border-color: var(--fw-action); }
+.choice[aria-pressed=true]::after { border: 5px solid var(--fw-action); }
+#metrics { margin-block: 22px 18px; }
+#total { margin-block: 5px 0; }
+.fw-metrics { margin-top: 18px; }
+#advice, .fw-dialog p { font-size: var(--fw-size-body); }
+.privacy { padding-inline: 4px; }
+#explore { margin-top: 22px; }
+@media(max-width: 800px) {
+  .layout { grid-template-columns: minmax(0, 1fr); gap: var(--fw-gap); }
+  .choice { padding: 13px; gap: 10px; font-size: .9375rem; }
+  .choices section { gap: 8px; }
+  .intro { margin-bottom: 18px; }
+  .fw-header__bar { min-height: 62px; }
+  .fw-brand img { height: 30px; width: 30px; }
+  #explore { width: 100%; }
+}
+@media(forced-colors: active) {
+  .choice[aria-pressed=true] { outline: 2px solid Highlight; }
+  .choice[aria-pressed=true]::after { border-color: Highlight; }
+}
