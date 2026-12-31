@@ -7,6 +7,7 @@
 | `collector` | module verification, gofmt, vet, race tests | see below |
 | `image` | Linux image builds, is not root, and refuses to start without settings | `docker build -t flowwatch-ci .` |
 | `contract` | summary v1 cases and real collector output | `go test ./...` and `go run .` in `contracts/summary-v1` |
+| `flow-contract` | flow v1 module verification, vet, valid and rejected fixtures, and the checker on `valid.jsonl` | see below |
 | `dashboard` | parser tests, contract cases, then browser tests in Chromium (Node 24) | `npm test` and `npm run test:browser` in `dashboard`; `node --test dashboard.test.cjs` in `contracts/summary-v1` |
 | `lab` | black-box test of the Compose service | `python3 lab/run.py` |
 | `ci` | every job above succeeded | |
@@ -17,11 +18,17 @@ For `collector`, from the repository root (the race detector needs a C compiler)
 go mod verify && test -z "$(gofmt -l .)" && go vet ./... && go test -race -count=1 ./...
 ```
 
-## The lab is waiting for its code
+For `flow-contract`, from `contracts/flow-v1`. Root Go commands skip this separate module:
 
-The `lab` job looks for `lab/run.py` first. While that file is missing, the job passes with a "not run" notice, so **a green `lab` does not yet mean the lab ran**. It starts running once the file lands. Then remove the lookup, so that deleting the lab fails the job.
+```bash
+go mod verify && go vet ./... && go test -count=1 ./... && go run . valid.jsonl
+```
 
-The lab exits 2 when a check is untested. CI treats that as a failure.
+The job also sends the checker a bad row and confirms that it reports only a fixed reason, never the input.
+
+## The lab is mandatory
+
+The `lab` job always runs `lab/run.py`, so removing the lab fails CI. The lab exits 2 when a check is untested, and CI treats that as a failure too.
 
 ## Blocking merges
 
