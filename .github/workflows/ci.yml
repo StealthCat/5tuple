@@ -140,6 +140,71 @@ jobs:
           echo "exit $status: $output"
           [ "$status" -eq 1 ] && [ "$output" = 'line 1: schema violation' ]
 
+  modules:
+    name: Go checks (${{ matrix.module }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - module: api
+            required: TestIdleExpiry TestRevocation TestSignOutRace TestRoles TestRun
+          - module: contracts/api
+            required: TestExamples TestResponsesRejected TestRequests
+          - module: mocks/api
+            required: TestExamples TestEveryScenarioFollowsTheContract TestAccessIsCheckedBeforeInput TestPaging TestPagingAtTheRetentionEdge TestCursorRules
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the Go version from the Dockerfile
+        id: go
+        run: |
+          version=$(grep -oP '^FROM golang:\K[0-9.]+' Dockerfile)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - name: Require module and verify dependencies
+        working-directory: ${{ matrix.module }}
+        run: |
+          # Without go.mod the Go tool could silently select the parent module.
+          test -s go.mod && test -s go.sum || exit 1
+          go mod download
+          go mod verify
+      - name: Vet
+        working-directory: ${{ matrix.module }}
+        run: go vet ./...
+      - name: Run uncached race tests and require coverage of key cases
+        working-directory: ${{ matrix.module }}
+        env:
+          REQUIRED: ${{ matrix.required }}
+        run: |
+          # Only report test names and counts. Keep raw fixture and request data out of logs.
+          go test -race -count=1 -json ./... | python3 -c '
+          import json, os, sys
+          passed = set()
+          skipped = failed = 0
+          for line in sys.stdin:
+              event = json.loads(line)
+              action, name = event["Action"], event.get("Test")
+              if action == "skip":
+                  skipped += 1
+              elif action == "fail":
+                  failed += 1
+              elif action == "pass" and name:
+                  passed.add(name)
+          required = set(os.environ["REQUIRED"].split())
+          missing = required - passed
+          print("Required tests passed:", *sorted(required & passed))
+          print("Skipped:", skipped, "Failed:", failed)
+          if missing:
+              print("Missing passes:", *sorted(missing))
+          sys.exit(1 if not required or missing or skipped or failed else 0)
+          '
+
   dashboard:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -183,7 +248,7 @@ jobs:
   # One stable name to require in branch protection.
   ci:
     if: always()
-    needs: [collector, image, contract, flow-contract, dashboard, lab]
+    needs: [collector, modules, image, contract, flow-contract, dashboard, lab]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
