@@ -5,7 +5,7 @@ services:
     environment:
       FLOWWATCH_BIND: ${FLOWWATCH_BIND:?Set the collector host private IPv4}
       FLOWWATCH_EXPORTER: ${FLOWWATCH_EXPORTER:?Set the gateway source IPv4}
-      FLOWWATCH_INTERVAL: ${FLOWWATCH_INTERVAL:-60s}
+      FLOWWATCH_INTERVAL: ${FLOWWATCH_INTERVAL:?Set the summary interval (for example 60s)}
     read_only: true
     cap_drop: [ALL]
     security_opt:

@@ -61,11 +61,11 @@ Expected counts are hand-written in `flowlab/scenarios.py`.
 
 Traffic only goes between `127.0.0.x` addresses. Each run uses its own Compose project, `flowwatch-lab-<pid>`, ignores any `.env` file, and removes only that project's containers, volumes, networks and locally built images.
 
-## Interpretations to confirm
+## Pilot rules
 
-The brief and contract leave these open. The lab takes the strict reading:
+These rules apply to the current collector and Compose profile.
 
-1. `FLOWWATCH_INTERVAL` is required, with no default. `compose.yaml` currently defaults it to 60s, so two checks fail; see [REPORT.md](REPORT.md).
+1. `FLOWWATCH_INTERVAL` must be present and nonempty. `.env.example` recommends `60s`. See the [original lab report](REPORT.md) for the mismatch that led to this decision.
 2. `FLOWWATCH_BIND` rejects wildcard addresses.
 3. A graceful stop exits 0.
 4. "No addresses in normal logs" covers stderr too, including a startup line such as `listening on 127.0.0.1:2055`.

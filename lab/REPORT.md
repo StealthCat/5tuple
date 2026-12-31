@@ -1,4 +1,6 @@
-# Lab run report, 2026-12-31
+# Initial lab run, 2026-12-31
+
+This report describes the pre-fix revision below. Review of [PR #60](https://github.com/StealthCat/FlowWatch/pull/60) resolved the interval question. Compose now requires all three settings explicitly, with `60s` recommended in `.env.example`. Use the latest Linux lab job on the PR for current results.
 
 **Integration: FAIL, 43 of 45 checks passed.** Both failures have one cause, described below. The run used synthetic loopback traffic only, so it says nothing about real gateway hardware.
 
@@ -12,12 +14,9 @@
 
 The brief asks for fail-closed startup when settings are missing. `compose.yaml` has `${FLOWWATCH_INTERVAL:-60s}`, so the service starts with a 60-second window when the variable is unset or empty. The collector binary itself refuses both cases.
 
-Severity is low: the listener address and allowed exporter are still required. The default looks deliberate, so the owner should choose:
+The previous default affected window length only. The listener address and allowed exporter were already mandatory.
 
-- change it to `${FLOWWATCH_INTERVAL:?...}`, or
-- keep the default, and relax the two lab checks and the brief.
-
-Reproduce with Docker running and UDP 2055 free, from the repository root. Expected: a nonzero exit. Actual: it keeps running until Ctrl-C.
+To reproduce on the original commit, run with Docker running and UDP 2055 free, from the repository root. Expected: a nonzero exit. Actual: it keeps running until Ctrl-C.
 
 ```bash
 env -u FLOWWATCH_INTERVAL FLOWWATCH_BIND=127.0.0.1 FLOWWATCH_EXPORTER=127.0.0.2 docker compose --env-file /dev/null -p flowwatch-lab-repro run --build --rm collector
