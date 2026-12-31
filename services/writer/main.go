@@ -19,6 +19,7 @@ import (
 const usage = `usage: flowwatch-store COMMAND
   migrate     create or update the schema
   enable      turn storage on, or change retention: -raw-hours N -hourly-days N -daily-days N
+  gateway     confirm that an exporter is a shared gateway: -verify ID, or take that back: -remove ID
   disable     block reads and delete all stored data
   write       store flow v1 JSON Lines from standard input
   maintain    enforce expiry and update rollups until stopped, or once with -once
@@ -47,6 +48,7 @@ func run(ctx context.Context, args []string) error {
 	var p policy
 	var once, block bool
 	var s sizing
+	var verify, remove string
 	switch args[0] {
 	case "size":
 		flags.Float64Var(&s.RecordsPerSecond, "records-per-second", 0, "average observed flow records per second (required)")
@@ -59,6 +61,9 @@ func run(ctx context.Context, args []string) error {
 		flags.IntVar(&p.RawHours, "raw-hours", 0, "keep raw events for 2 to 24 hours (required)")
 		flags.IntVar(&p.HourlyDays, "hourly-days", 0, "keep hourly totals for 3 to 30 days (required)")
 		flags.IntVar(&p.DailyDays, "daily-days", 0, "keep daily totals for 3 to 30 days (required)")
+	case "gateway":
+		flags.StringVar(&verify, "verify", "", "exporter ID that serves a whole site and gets hourly and daily totals")
+		flags.StringVar(&remove, "remove", "", "exporter ID whose hourly and daily totals must go")
 	case "maintain":
 		flags.BoolVar(&once, "once", false, "run once and exit")
 	case "write":
@@ -72,6 +77,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if flags.NArg() > 0 {
 		return errors.New(usage)
+	}
+	if args[0] == "gateway" && (verify == "") == (remove == "") {
+		return errors.New("give either -verify or -remove")
 	}
 	if args[0] == "write" {
 		// Checked before anything touches the database.
@@ -100,6 +108,8 @@ func run(ctx context.Context, args []string) error {
 		return err
 	case "enable":
 		return enable(ctx, db, p, time.Now())
+	case "gateway":
+		return setGateway(ctx, db, verify+remove, verify != "", time.Now())
 	case "disable":
 		return disable(ctx, db, time.Now())
 	case "reconcile":

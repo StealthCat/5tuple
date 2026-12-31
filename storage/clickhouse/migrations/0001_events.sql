@@ -63,12 +63,14 @@ TTL expires_at DELETE
 SETTINGS ttl_only_drop_parts = 1, merge_with_ttl_timeout = 600, old_parts_lifetime = 60,
     min_free_disk_ratio_to_perform_insert = 0.1;
 
--- Append-only. The newest row is the policy. No row means storage is off.
+-- Append-only. The newest row is the policy. No row means storage is off. Older rows
+-- still count: see flowwatch.cutoffs.
 CREATE TABLE IF NOT EXISTS flowwatch.policy
 (
     revision UInt64,
     enabled Bool,
     enabled_since DateTime64(3, 'UTC') COMMENT 'Older observations are refused',
+    changed_at DateTime64(3, 'UTC'),
     raw_hours UInt8,
     hourly_days UInt8,
     daily_days UInt8,
@@ -77,17 +79,19 @@ CREATE TABLE IF NOT EXISTS flowwatch.policy
 ENGINE = MergeTree
 ORDER BY revision;
 
--- The expiry of each partition. The earliest value counts, so a later policy can
--- shorten a lifetime but never extend it.
-CREATE TABLE IF NOT EXISTS flowwatch.expiry
+-- Hours that are about to be deleted, or have been. Once its events are gone, nothing
+-- can show whether an event exported by then repeats one of them with a different
+-- observation hour, so the writer refuses such events. Holds times only.
+CREATE TABLE IF NOT EXISTS flowwatch.closed
 (
-    tier Enum8('events' = 1, 'hourly' = 2, 'daily' = 3),
-    start DateTime('UTC'),
-    expires_at SimpleAggregateFunction(min, DateTime('UTC'))
+    hour DateTime('UTC'),
+    exported_until DateTime('UTC') COMMENT 'Latest export time among the events of the hour',
+    closed_at DateTime64(3, 'UTC'),
+    deleted Bool COMMENT 'Never show or count this hour again'
 )
-ENGINE = AggregatingMergeTree
-ORDER BY (tier, start)
-TTL start + INTERVAL 40 DAY DELETE;
+ENGINE = MergeTree
+ORDER BY hour
+TTL hour + INTERVAL 40 DAY DELETE;
 
 -- One row per completed maintenance run. The writer stops when these stop.
 CREATE TABLE IF NOT EXISTS flowwatch.maintenance

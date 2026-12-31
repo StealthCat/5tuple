@@ -22,6 +22,10 @@ const (
 	sealMargin = 5 * time.Minute
 	// Refuse events earlier than that, so that they still get rolled up.
 	acceptMargin = 2 * sealMargin
+	// Between these two, record which exports the hour contains. The writer checks
+	// that record before every try, so after closeWait no try can have missed it.
+	closeMargin = 8 * time.Minute
+	closeWait   = 2 * time.Minute
 	// The writer stops if expiry has not been enforced for this long.
 	maintenanceLimit = 5 * time.Minute
 )
@@ -37,6 +41,8 @@ type metrics struct {
 	RejectedExpired      uint64 `json:"rejected_expired"`
 	RejectedFuture       uint64 `json:"rejected_future"`
 	RejectedBeforeEnable uint64 `json:"rejected_before_enable"`
+	// Exported before a deleted hour ended, so it may repeat a deleted event.
+	RejectedUndecidable uint64 `json:"rejected_possible_replay_of_deleted"`
 
 	DroppedQueueFull uint64 `json:"dropped_queue_full"`
 	DroppedTooOld    uint64 `json:"dropped_too_long_in_queue"`
@@ -140,13 +146,20 @@ func (w *writer) read(ctx context.Context, r io.Reader) error {
 
 var errDisabled = errors.New("detailed storage is disabled")
 
-// permitted returns the policy, or an error if writing must stop. A database that
+// rules decide which events may be stored.
+type rules struct {
+	policy
+	closedUntil time.Time // see flowwatch.closed
+}
+
+// permitted returns the current rules, or an error if writing must stop. A database that
 // cannot be reached is a different error and may be retried.
-func (w *writer) permitted(ctx context.Context) (policy, error) {
+func (w *writer) permitted(ctx context.Context) (rules, error) {
 	ctx, cancel := context.WithTimeout(ctx, w.timeout)
 	defer cancel()
-	p, err := loadPolicy(ctx, w.db)
-	if err != nil {
+	var p rules
+	var err error
+	if p.policy, err = loadPolicy(ctx, w.db); err != nil {
 		return p, err
 	}
 	if !p.Enabled || p.check() != nil {
@@ -155,13 +168,26 @@ func (w *writer) permitted(ctx context.Context) (policy, error) {
 	type run struct {
 		At int64 `json:"at"`
 	}
-	rows, err := query[run](ctx, w.db, "SELECT toUnixTimestamp64Milli(max(completed_at)) AS at FROM flowwatch.maintenance", nil)
+	rows, err := query[run](ctx, w.db, `SELECT toUnixTimestamp64Milli(max(completed_at)) AS at
+		FROM flowwatch.maintenance WHERE completed_at <= fromUnixTimestamp64Milli({latest:Int64}, 'UTC')`,
+		params{"latest": w.now().Add(time.Minute).UnixMilli()}) // a run in the future proves nothing
 	if err != nil {
 		return p, err
 	}
 	if len(rows) != 1 || w.now().Sub(time.UnixMilli(rows[0].At)) > maintenanceLimit {
 		return p, errors.Join(errDisabled, errors.New("maintenance has not run in the last 5 minutes, so expiry is not enforced"))
 	}
+	type closed struct {
+		Until int64 `json:"until"`
+	}
+	until, err := query[closed](ctx, w.db, "SELECT toInt64(toUnixTimestamp(max(exported_until))) AS until FROM flowwatch.closed", nil)
+	if err != nil {
+		return p, err
+	}
+	if len(until) != 1 {
+		return p, errors.New("unexpected reply from ClickHouse")
+	}
+	p.closedUntil = time.Unix(until[0].Until, 0)
 	return p, nil
 }
 
@@ -211,7 +237,7 @@ func (w *writer) run(ctx context.Context) error {
 func (w *writer) settle() {
 	w.count(func(m *metrics) {
 		m.DroppedDisabled += m.Received - m.Written - m.Capabilities - m.RejectedInvalid - m.RejectedExpired -
-			m.RejectedFuture - m.RejectedBeforeEnable - m.DroppedQueueFull - m.DroppedTooOld - m.DroppedRefused - m.DroppedDisabled
+			m.RejectedFuture - m.RejectedBeforeEnable - m.RejectedUndecidable - m.DroppedQueueFull - m.DroppedTooOld - m.DroppedRefused - m.DroppedDisabled
 	})
 }
 
@@ -273,19 +299,22 @@ func (w *writer) expire(batch []queued, rows [][]byte) ([]queued, [][]byte) {
 }
 
 // admit applies the retention policy and encodes the rows that pass.
-func (w *writer) admit(p policy, batch []queued, rows [][]byte) ([]queued, [][]byte) {
+func (w *writer) admit(p rules, batch []queued, rows [][]byte) ([]queued, [][]byte) {
 	n, now := 0, w.now()
 	for i, q := range batch {
-		expires := q.hour().Add(time.Duration(p.RawHours) * time.Hour)
+		expires := p.deadline(events, q.hour())
 		switch {
-		case q.observed.After(now.Add(maxSkew)):
+		case q.observed.After(now.Add(maxSkew)), q.exported.After(now.Add(maxSkew)):
 			w.count(func(m *metrics) { m.RejectedFuture++ })
 			continue
 		case !now.Before(expires.Add(-acceptMargin)):
 			w.count(func(m *metrics) { m.RejectedExpired++ })
 			continue
-		case q.observed.Before(p.since()):
+		case q.observed.Before(p.since()), q.exported.Before(p.since().Truncate(time.Second)):
 			w.count(func(m *metrics) { m.RejectedBeforeEnable++ })
+			continue
+		case !q.exported.After(p.closedUntil):
+			w.count(func(m *metrics) { m.RejectedUndecidable++ })
 			continue
 		}
 		if rows[i] == nil {

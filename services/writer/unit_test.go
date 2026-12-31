@@ -182,21 +182,25 @@ func TestAdmission(t *testing.T) {
 	}
 	now := time.Date(2026, 1, 2, 12, 30, 0, 0, time.UTC)
 	w.now = func() time.Time { return now }
-	p := policy{RawHours: 24, SinceMilli: now.Add(-23 * time.Hour).UnixMilli()}
+	p := rules{policy{RawHours: 24, SinceMilli: now.Add(-23 * time.Hour).UnixMilli()}, now.Add(-20 * time.Hour)}
 	for _, c := range []struct {
-		name string
-		at   time.Time
-		want metrics
+		name         string
+		at, exported time.Time
+		want         metrics
 	}{
-		{"current", now, metrics{}},
-		{"small skew", now.Add(4 * time.Minute), metrics{}},
-		{"future", now.Add(6 * time.Minute), metrics{RejectedFuture: 1}},
-		{"before enable", now.Add(-23*time.Hour - time.Second), metrics{RejectedBeforeEnable: 1}},
+		{"current", now, now, metrics{}},
+		{"small skew", now.Add(4 * time.Minute), now, metrics{}},
+		{"future", now.Add(6 * time.Minute), now, metrics{RejectedFuture: 1}},
+		{"future export", now, now.Add(6 * time.Minute), metrics{RejectedFuture: 1}},
+		{"before enable", now.Add(-23*time.Hour - time.Second), now, metrics{RejectedBeforeEnable: 1}},
+		{"exported before enable", now, now.Add(-23*time.Hour - time.Second), metrics{RejectedBeforeEnable: 1}},
+		{"exported before a deleted hour ended", now, now.Add(-20 * time.Hour), metrics{RejectedUndecidable: 1}},
+		{"exported just after", now, now.Add(-20*time.Hour + time.Second), metrics{}},
 		// Its whole hour expires at 12:00, although the event itself is younger than 24 hours.
-		{"expired", time.Date(2026, 1, 1, 12, 45, 0, 0, time.UTC), metrics{RejectedExpired: 1}},
+		{"expired", time.Date(2026, 1, 1, 12, 45, 0, 0, time.UTC), now, metrics{RejectedExpired: 1}},
 	} {
 		w.stats = metrics{}
-		batch, rows := w.admit(p, []queued{{event{c.at, map[string]any{}}, now}}, make([][]byte, 1))
+		batch, rows := w.admit(p, []queued{{event{c.at, c.exported, map[string]any{}}, now}}, make([][]byte, 1))
 		if w.stats != c.want || (len(batch) == 1) != (c.want == metrics{}) || len(rows) != len(batch) {
 			t.Errorf("%s: %+v, %d admitted", c.name, w.stats, len(batch))
 		}
@@ -226,5 +230,29 @@ func TestSizing(t *testing.T) {
 	}
 	if (sizing{policy: s.policy}).print(&bytes.Buffer{}) == nil {
 		t.Error("accepted a missing rate")
+	}
+}
+
+func TestGatewayArguments(t *testing.T) {
+	t.Setenv("FLOWWATCH_CLICKHOUSE_URL", "http://127.0.0.1:1") // nothing listens here
+	t.Setenv("FLOWWATCH_CLICKHOUSE_USER", "TEST-ONLY")
+	id := strings.Repeat("0", 31) + "1"
+	for _, args := range [][]string{{}, {"-verify", id, "-remove", id}, {"-verify", strings.Repeat("0", 32)}, {"-verify", "gateway-1"}, {"-remove", strings.Repeat("A", 32)}} {
+		err := run(context.Background(), append([]string{"gateway"}, args...))
+		if err == nil || strings.Contains(err.Error(), "ClickHouse") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestDeadline(t *testing.T) {
+	at := func(h int) time.Time { return time.Date(2026, 1, 1, h, 0, 0, 0, time.UTC) }
+	long, short := policy{RawHours: 24}, policy{RawHours: 2, Changed: at(10).UnixMilli()}
+	p := policy{RawHours: 24, Changed: at(12).UnixMilli()}
+	p.history = []policy{long, short, p} // 2 hours applied from 10:00 to 12:00
+	for start, want := range map[int]int{5: 7, 11: 13, 12: 14, 13: 13 + 24} {
+		if got := p.deadline(events, at(start)); !got.Equal(at(want)) {
+			t.Errorf("hour %d expires at %s, want hour %d", start, got, want)
+		}
 	}
 }

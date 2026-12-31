@@ -22,6 +22,7 @@ Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` 
 |---|---|---|
 | `migrate` | administrator | Creates or updates the schema. Safe to repeat |
 | `enable -raw-hours 24 -hourly-days 30 -daily-days 30` | policy | Turns storage on, or changes the limits |
+| `gateway -verify ID` or `-remove ID` | policy | Says whether an exporter is a [shared gateway](../../storage/clickhouse/README.md#exporters). Without this it gets no stored totals |
 | `maintain` | maintenance | Deletes expired data and updates totals every 10 seconds. Run exactly one |
 | `write` | writer | Stores flow v1 JSON Lines from standard input |
 | `reconcile` | maintenance | Compares totals between tiers; exits 1 if they differ. Stop the writer and run `maintain -once` first |
@@ -36,7 +37,8 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 - **Queue full:** after 50,000 events, new ones are dropped. `-block` slows the input down instead, for files.
 - **Database refuses a batch** for another reason: the writer counts it and exits.
 - **Writer stopped or crashed:** queued events are lost. Nothing is written to disk. A normal stop allows 5 seconds to finish.
-- **Late events:** accepted until 10 minutes before their hour expires.
+- **Late events:** accepted until 10 minutes before their hour expires, unless they [may repeat a deleted event](../../storage/clickhouse/README.md#conflicts-across-hours).
+- **Export time** more than 5 minutes ahead, or before storage was turned on: refused.
 - **Clock differs from the database by more than 20 seconds:** maintenance refuses to run, so the writer stops too.
 
 The writer prints its totals to standard error every minute and at exit, with fixed names and never any input. `received` equals the sum of `written`, `capabilities_skipped`, `rejected_*` and `dropped_*` at exit. `maintain` reports `rows_expired_before_rollup` if events expired before they were counted. Replays count as `written`, because the writer cannot read events.
@@ -66,23 +68,27 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Replay, late arrival, restart | Totals unchanged by a full replay, new maintenance process and forced merges; a late event counts once; conflicts are listed and excluded |
 | Reconciliation | Tiers agree; a deliberately wrong total is found |
 | Expiry | Events present 6 minutes before their deadline and deleted 4 minutes before; totals outlive them; a straggler does not damage them |
-| Expiry without maintenance | Views hide data at the deadline; TTL alone deletes the row |
+| Conflict across hours | The first delivery still counts alone after its hour is deleted, with maintenance restarted every 20 seconds through the last 9 minutes. A repeat arriving later is refused. The test fails if either protection is removed |
+| Unverified exporters | Never in a stored total and not readable by the totals role. Verifying and taking it back moves the totals; nothing is left after 24 hours |
+| Changing limits | Without any maintenance run, 24 → 2 → 24 hours hides a three-hour-old event at once and for good, and 30 → 3 → 30 days does the same to totals. New events for the expired hour are refused |
+| Deadlines | The database and the program agree for 10 random policy histories and every hour or day in range |
+| Expiry by the database alone | TTL deletes the row without maintenance |
 | Withdrawal | Reads stop, a batch landing afterwards is deleted, and old events are refused after turning storage on again |
 | Files | Gone from disk about 60 seconds after deletion |
 | Database killed during writing | All 20,000 events stored and counted once after a restart |
 | Disk full | Events refused, retried and counted as dropped; totals and deletion still work; writing resumes when space returns |
-| Migrations | Same schema and grants after stopping behind each of 40 statements and running again |
+| Migrations | Same schema and grants after stopping behind each of 50 statements and running again |
 | Access | Each role is denied everything outside its job |
 | Logs | A marker address is in no log or text file, even after a failing query that names it |
 | Size and speed | 57 bytes per event; about 13,000 events per second for one writer; 0.6 seconds to total 500,000 events |
 
 ## Not tested
 
-- Waiting out a real 24 hours or 30 days. Tests move the program's clock; view and TTL tests use the real clock with a deadline seconds away.
+- Waiting out a real 24 hours or 30 days. Tests move the program's clock. The views use the database's real clock, and are tested with older data and shorter limits. The TTL test uses a deadline seconds away.
 - Power loss, damaged files, TLS, replicas, several writers and long runs at high rates.
 - Real records, which may be larger or compress differently.
 
 ## Known limits
 
-- If a replay key arrives twice with different observation *hours*, the conflict is only known while both hours are stored. After the first hour is deleted, the second delivery can be counted as its own event.
+- If maintenance is down while an hour expires and the database deletes that hour by itself, a conflicting delivery already stored in another hour can be counted. The writer has stopped by then, so nothing new gets in.
 - "First" delivery follows the writer's clock. If the clock is set back between two runs, a later conflicting delivery can win.

@@ -1,4 +1,15 @@
--- Site-wide totals without addresses, ports, VLANs, interfaces or sessions.
+-- Append-only, set by an operator. The newest row per exporter counts. An exporter
+-- without a row may be one person's device, so it never gets the totals below.
+CREATE TABLE IF NOT EXISTS flowwatch.gateways
+(
+    revision UInt64,
+    exporter_id UUID,
+    verified Bool COMMENT 'Confirmed to be a shared gateway, not a device of one person'
+)
+ENGINE = MergeTree
+ORDER BY (exporter_id, revision);
+
+-- Totals of verified gateways, without addresses, ports, VLANs, interfaces or sessions.
 -- Maintenance recalculates whole buckets, and the highest version wins. There is
 -- no materialized view on purpose: it would count a repeated insert twice.
 --

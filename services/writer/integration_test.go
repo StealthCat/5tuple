@@ -107,6 +107,17 @@ func (s *server) setUp() {
 		s.exec("CREATE USER test_" + role + " IDENTIFIED BY 'TEST-ONLY' DEFAULT ROLE flowwatch_" + role)
 		s.exec("GRANT flowwatch_" + role + " TO test_" + role)
 	}
+	s.gateway(gatewayID, true)
+}
+
+const gatewayID = "00000000000000000000000000000001" // also the exporter of the contract fixtures
+const otherID = "00000000000000000000000000000009"
+
+func (s *server) gateway(id string, verified bool) {
+	s.t.Helper()
+	if err := setGateway(context.Background(), s.client("test_policy"), id, verified, time.Now()); err != nil {
+		s.t.Fatal(err)
+	}
 }
 
 func (s *server) exec(sql string) {
@@ -175,6 +186,15 @@ func feed(w *writer, input string) error {
 	return err
 }
 
+func waitFor(t *testing.T, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+	}
+}
+
 func (s *server) store(now time.Time, input string) metrics {
 	s.t.Helper()
 	w := s.writer(now)
@@ -201,6 +221,8 @@ type flowSpec struct {
 	direction string
 	sampling  string // JSON value, empty for absent
 	src       string
+	exporter  string
+	exported  time.Time // default: a minute after the flow ended
 }
 
 func (f flowSpec) line() string {
@@ -218,9 +240,15 @@ func (f flowSpec) line() string {
 	if f.sampling != "" {
 		flow["sampling"] = json.RawMessage(f.sampling)
 	}
-	// Exported a minute after the flow ended, so that hours overlap in export time.
-	at := f.at.Add(time.Minute).UTC().Format("2006-01-02T15:04:05Z")
-	b, err := json.Marshal(map[string]any{"schema": "flow-v1", "kind": "flow", "exporter_id": strings.Repeat("0", 31) + "1",
+	// By default hours overlap in export time.
+	if f.exported.IsZero() {
+		f.exported = f.at.Add(time.Minute)
+	}
+	if f.exporter == "" {
+		f.exporter = gatewayID
+	}
+	at := f.exported.UTC().Format("2006-01-02T15:04:05Z")
+	b, err := json.Marshal(map[string]any{"schema": "flow-v1", "kind": "flow", "exporter_id": f.exporter,
 		"session_id": strings.Repeat("0", 31) + "2", "observation_domain": 42, "template_id": 256, "template_revision": 1,
 		"export_utc": at, "received_utc": at, "sequence": f.sequence, "set_index": 0, "record_index": 0, "flow": flow})
 	if err != nil {
@@ -312,7 +340,7 @@ func TestStore(t *testing.T) {
 			}
 		}
 		// The database enforces the ceiling as well.
-		if err := s.admin.exec(ctx, "INSERT INTO flowwatch.policy VALUES (1, true, now(), 48, 30, 30)", nil); err == nil {
+		if err := s.admin.exec(ctx, "INSERT INTO flowwatch.policy VALUES (1, true, now(), now(), 48, 30, 30)", nil); err == nil {
 			t.Error("the database accepted 48 hours")
 		}
 	})
@@ -321,10 +349,12 @@ func TestStore(t *testing.T) {
 		s := &server{t, s.container, s.url, s.admin}
 		for user, statements := range map[string][]string{
 			"test_writer": {"SELECT count() FROM flowwatch.events", "SELECT count() FROM flowwatch.live_flows", "TRUNCATE TABLE flowwatch.events",
-				"INSERT INTO flowwatch.hourly SELECT * FROM flowwatch.hourly", "INSERT INTO flowwatch.policy VALUES (1, true, now(), 24, 30, 30)"},
-			"test_maintenance": {"INSERT INTO flowwatch.policy VALUES (1, true, now(), 24, 30, 30)", "DROP TABLE flowwatch.events", "INSERT INTO flowwatch.events (sequence) VALUES (1)"},
+				"INSERT INTO flowwatch.hourly SELECT * FROM flowwatch.hourly", "INSERT INTO flowwatch.policy VALUES (1, true, now(), now(), 24, 30, 30)",
+				"INSERT INTO flowwatch.gateways VALUES (1, generateUUIDv4(), true)", "TRUNCATE TABLE flowwatch.closed"},
+			"test_maintenance": {"INSERT INTO flowwatch.policy VALUES (1, true, now(), now(), 24, 30, 30)", "DROP TABLE flowwatch.events", "INSERT INTO flowwatch.events (sequence) VALUES (1)",
+				"INSERT INTO flowwatch.gateways VALUES (1, generateUUIDv4(), true)"},
 			"test_policy":      {"SELECT count() FROM flowwatch.events", "SELECT count() FROM flowwatch.hourly"},
-			"test_read_totals": {"SELECT count() FROM flowwatch.live_flows", "SELECT count() FROM flowwatch.live_conflicts", "SELECT count() FROM flowwatch.hourly", "SELECT count() FROM flowwatch.events"},
+			"test_read_totals": {"SELECT count() FROM flowwatch.live_flows", "SELECT count() FROM flowwatch.live_conflicts", "SELECT count() FROM flowwatch.live_unverified_hourly", "SELECT count() FROM flowwatch.hourly", "SELECT count() FROM flowwatch.events"},
 			"test_read_flows":  {"SELECT count() FROM flowwatch.events", "TRUNCATE TABLE flowwatch.events", "SELECT count() FROM flowwatch.policy"},
 		} {
 			for _, sql := range statements {
@@ -349,6 +379,7 @@ func TestStore(t *testing.T) {
 		if err := disable(ctx, s.client("test_policy"), now); err != nil {
 			t.Fatal(err)
 		}
+		s.exec("TRUNCATE TABLE flowwatch.maintenance") // other tests ran it in the future
 		s.enable(keep, now.Add(-24*time.Hour))
 		s.maintain(s.maintainer(now)) // the writer needs a recent run
 		return s
@@ -356,9 +387,14 @@ func TestStore(t *testing.T) {
 
 	t.Run("stale maintenance stops the writer", func(t *testing.T) {
 		s := fresh(t)
-		w := s.writer(now.Add(6 * time.Minute))
-		if err := feed(w, flowSpec{sequence: 1, at: now, bytes: `"1"`}.line()); err == nil || w.metrics().Written != 0 {
-			t.Errorf("%v, %+v", err, w.metrics())
+		for _, future := range []bool{false, true} { // a wrong clock may have left a run in the future
+			if future {
+				s.exec("INSERT INTO flowwatch.maintenance SELECT now() + INTERVAL 1 HOUR")
+			}
+			w := s.writer(now.Add(6 * time.Minute))
+			if err := feed(w, flowSpec{sequence: 1, at: now, bytes: `"1"`}.line()); err == nil || w.metrics().Written != 0 {
+				t.Errorf("%v, %+v", err, w.metrics())
+			}
 		}
 	})
 
@@ -487,6 +523,7 @@ func TestStore(t *testing.T) {
 		event := flowSpec{sequence: 1, at: first.Add(time.Minute), bytes: `"10"`}
 		s.store(now, event.line()+flowSpec{sequence: 2, at: hour, bytes: `"20"`}.line())
 		s.maintain(s.maintainer(now))
+		s.exec("CREATE OR REPLACE TABLE flowwatch.test_copy ENGINE = Memory AS SELECT * FROM flowwatch.events WHERE sequence = 1")
 		rows := "SELECT count() FROM flowwatch.events"
 
 		// Six minutes before its hour expires the event is there. Four minutes before, it is gone.
@@ -499,8 +536,13 @@ func TestStore(t *testing.T) {
 		s.expect("test_read_flows", "SELECT count() FROM flowwatch.live_flows", "1")
 		s.expect("test_read_totals", hourlyTotals, "2\t2\t30") // totals outlive the event
 
-		// A straggler for the deleted hour must not replace its total.
-		s.store(now, event.line())
+		// The writer refuses a repeat of the deleted event. A straggler that gets in
+		// anyway must not replace the hour's total.
+		if got := s.store(now, event.line()); got.RejectedUndecidable != 1 || got.Written != 0 {
+			t.Errorf("%+v", got)
+		}
+		s.exec("INSERT INTO flowwatch.events SELECT * FROM flowwatch.test_copy")
+		s.exec("DROP TABLE flowwatch.test_copy SYNC")
 		s.expect("test_admin", rows, "2")
 		if r := s.maintain(s.maintainer(first.Add(24*time.Hour - 3*time.Minute))); r.Dropped != 1 || r.RowsNotCounted != 1 {
 			t.Errorf("%+v", r)
@@ -530,34 +572,181 @@ func TestStore(t *testing.T) {
 	t.Run("changing retention", func(t *testing.T) {
 		s := fresh(t)
 		at := hour.Add(-3 * time.Hour)
-		s.store(now, flowSpec{sequence: 1, at: at, bytes: `"10"`}.line())
+		old := now.Truncate(day).Add(-10 * day)
+		s.store(now, flowSpec{sequence: 1, at: at, bytes: `"10"`}.line()+flowSpec{sequence: 2, at: hour, bytes: `"20"`}.line())
 		s.maintain(s.maintainer(now))
-		s.expect("test_read_flows", "SELECT count() FROM flowwatch.live_flows", "1")
-		s.enable(policy{RawHours: 2, HourlyDays: 30, DailyDays: 30}, now)
+		// Totals from ten days ago, which the shorter limits below must remove too.
+		s.exec("INSERT INTO flowwatch.hourly SELECT toDateTime('" + dateTime(old) + "', 'UTC') AS day, day, exporter_id, direction, sampling, 100, 0, 0, 0, 0, 1, day + INTERVAL 30 DAY FROM flowwatch.hourly LIMIT 1")
+		s.exec("INSERT INTO flowwatch.daily SELECT toDateTime('" + dateTime(old) + "', 'UTC') AS day, exporter_id, direction, sampling, 100, 0, 0, 0, 0, 1, day + INTERVAL 31 DAY FROM flowwatch.daily LIMIT 1")
+		flows := "SELECT groupArray(sequence) FROM (SELECT sequence FROM flowwatch.live_flows ORDER BY sequence)"
+		s.expect("test_read_flows", flows, "[1,2]")
+		s.expect("test_read_totals", hourlyTotals, "102\t2\t30")
+		s.expect("test_read_totals", dailyTotals, "102\t2\t30")
+
+		// No maintenance runs from here on. The shorter limits hide data at once, and
+		// the longer ones do not bring it back.
+		for _, p := range []policy{{RawHours: 2, HourlyDays: 3, DailyDays: 3}, keep} {
+			s.enable(p, time.Now())
+			s.expect("test_read_flows", flows, "[2]")
+			s.expect("test_read_totals", hourlyTotals, "2\t2\t30")
+			s.expect("test_read_totals", dailyTotals, "2\t2\t30")
+		}
+		s.expect("test_admin", "SELECT count() FROM flowwatch.events", "2") // hidden, not yet deleted
+
+		// Nor does the writer accept anything for the expired hour.
+		if got := s.store(now, flowSpec{sequence: 3, at: at, exported: now, bytes: `"5"`}.line()); got.RejectedExpired != 1 || got.Written != 0 {
+			t.Errorf("%+v", got)
+		}
+
+		// Events are deleted when writers have had time to notice, totals at once.
 		s.maintain(s.maintainer(now))
-		s.expect("test_admin", "SELECT count() FROM flowwatch.events", "0")
-		// A longer policy must not reopen the hour.
-		s.enable(keep, now)
-		s.store(now, flowSpec{sequence: 2, at: at, bytes: `"5"`}.line())
-		s.expect("test_admin", "SELECT count() FROM flowwatch.events", "1")
+		s.expect("test_admin", "SELECT count() FROM flowwatch.hourly WHERE flows = 100", "0")
+		s.expect("test_admin", "SELECT count() FROM flowwatch.daily WHERE flows = 100", "0")
+		s.maintain(s.maintainer(now.Add(closeWait)))
+		s.expect("test_admin", "SELECT groupArray(sequence) FROM flowwatch.events", "[2]")
+		s.expect("test_read_totals", hourlyTotals, "2\t2\t30")
+	})
+
+	t.Run("program and database agree on deadlines", func(t *testing.T) {
+		s := fresh(t)
+		r := rand.New(rand.NewSource(2))
+		for range 10 {
+			s.exec("TRUNCATE TABLE flowwatch.policy")
+			since := time.Now().Add(-60 * day)
+			changed := since
+			for i := range 1 + r.Intn(5) {
+				p := policy{Enabled: true, SinceMilli: since.UnixMilli(), RawHours: 2 + r.Intn(23), HourlyDays: 3 + r.Intn(28), DailyDays: 3 + r.Intn(28)}
+				if err := savePolicy(ctx, s.client("test_policy"), p, changed); err != nil {
+					t.Fatal(err)
+				}
+				// Changes hours or days apart, up to the present.
+				changed = changed.Add(time.Duration(r.Int63n(int64(time.Since(changed)))))
+				if i%2 == 0 {
+					changed = changed.Truncate(time.Hour) // exactly at the start of an hour
+				}
+			}
+			p, err := loadPolicy(ctx, s.client("test_policy"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, tier := range map[string]tier{"events": events, "hourly": hourly, "daily": daily} {
+				step, n := day, 70
+				if tier == events {
+					step, n = time.Hour, 60*24
+				}
+				cutoff, err := time.Parse("2006-01-02 15:04:05", s.value("test_admin", "SELECT "+name+" FROM flowwatch.cutoffs"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				db := time.Now()
+				for i := range n {
+					start := db.UTC().Truncate(step).Add(-time.Duration(i) * step)
+					if live := start.After(cutoff); live != p.deadline(tier, start).After(db) {
+						t.Fatalf("%s starting %s: database says live=%v, program says %s, policies %+v", name, start, live, p.deadline(tier, start), p.history)
+					}
+				}
+			}
+		}
+		s.exec("TRUNCATE TABLE flowwatch.policy") // off again for the next test
+	})
+
+	t.Run("conflict across hours when the first hour goes", func(t *testing.T) {
+		s := fresh(t)
+		h := hour.Add(-3 * time.Hour)
+		exported := h.Add(61 * time.Minute)
+		first := flowSpec{sequence: 1, at: h.Add(59 * time.Minute), exported: exported, bytes: `"10"`}
+		second := flowSpec{sequence: 1, at: h.Add(60 * time.Minute), exported: exported, bytes: `"999"`} // same key, next hour
+		winner := flowSpec{sequence: 2, at: h.Add(60 * time.Minute), exported: exported, bytes: `"20"`}
+		loser := flowSpec{sequence: 2, at: h.Add(59 * time.Minute), exported: exported, bytes: `"888"`} // the reverse: the later hour was first
+		s.store(now, first.line()+second.line()+winner.line()+loser.line())
+		want := "2\t2\t30"
+		s.maintain(s.maintainer(now))
+		s.expect("test_read_totals", hourlyTotals, want)
+		s.expect("test_read_flows", "SELECT count() FROM flowwatch.live_conflicts", "2")
+		s.expect("test_read_flows", "SELECT groupArray(bytes_delta) FROM (SELECT bytes_delta FROM flowwatch.live_flows ORDER BY sequence)", "[10,20]")
+
+		// Run as in production, every few seconds, through the hour's last minutes.
+		// Every run is a restart that recalculates all it can.
+		gone := h.Add(24 * time.Hour)
+		at := gone.Add(-9 * time.Minute)
+		s.maintain(s.maintainer(at))
+		for ; at.Before(gone.Add(-4 * time.Minute)); at = at.Add(20 * time.Second) {
+			s.maintain(s.maintainer(at))
+			s.expect("test_read_totals", hourlyTotals, want)
+			s.expect("test_read_totals", dailyTotals, want)
+			s.expect("test_read_flows", "SELECT countIf(bytes_delta > 20) FROM flowwatch.live_flows", "0")
+		}
+		s.expect("test_admin", "SELECT groupArray((sequence, bytes_delta)) FROM flowwatch.events", "[(2,20)]")
+
+		// The second delivery arrives, or arrives again, after the first is gone.
+		got := s.store(at, second.line()+
+			flowSpec{sequence: 3, at: exported, exported: exported.Add(time.Second), bytes: `"5"`}.line()) // unrelated and newer: accepted
+		if got.RejectedUndecidable != 1 || got.Written != 1 {
+			t.Errorf("%+v", got)
+		}
+		s.maintain(s.maintainer(at))
+		s.expect("test_read_totals", hourlyTotals, "3\t3\t35")
+		s.expect("test_read_totals", dailyTotals, "3\t3\t35")
+	})
+
+	t.Run("a hidden first delivery is not replaced", func(t *testing.T) {
+		s := fresh(t)
+		h := hour.Add(-2 * time.Hour)
+		for _, minute := range []int{59, 60} {
+			s.store(now, flowSpec{sequence: 1, at: h.Add(time.Duration(minute) * time.Minute), exported: h.Add(time.Hour), bytes: `"10"`}.line())
+		}
+		s.maintain(s.maintainer(now))
+		s.enable(policy{RawHours: 2, HourlyDays: 30, DailyDays: 30}, now) // hides only the first
 		s.expect("test_read_flows", "SELECT count() FROM flowwatch.live_flows", "0")
+	})
+
+	t.Run("unverified exporters", func(t *testing.T) {
+		s := fresh(t)
+		h := hour.Add(-3 * time.Hour)
+		s.store(now, flowSpec{sequence: 1, at: h, bytes: `"10"`}.line()+
+			flowSpec{sequence: 1, at: h, bytes: `"7"`, exporter: otherID}.line()+flowSpec{sequence: 2, at: h, exporter: otherID}.line())
 		s.maintain(s.maintainer(now))
+		other := "SELECT sum(flows), sum(flows_with_bytes), sum(bytes) FROM flowwatch.live_unverified_hourly"
+		storedOther := "SELECT (SELECT count() FROM flowwatch.hourly WHERE exporter_id = '" + uuid(otherID) + "') + (SELECT count() FROM flowwatch.daily WHERE exporter_id = '" + uuid(otherID) + "')"
+		s.expect("test_read_totals", hourlyTotals, "1\t1\t10")
+		s.expect("test_read_totals", dailyTotals, "1\t1\t10")
+		s.expect("test_read_flows", other, "2\t1\t7")
+		s.expect("test_admin", storedOther, "0")
+		s.reconcile(s.maintainer(now), 2)
+
+		// Verified: totals appear in the long tiers and leave the short one.
+		s.gateway(otherID, true)
+		m := s.maintainer(now)
+		s.maintain(m)
+		s.expect("test_read_totals", hourlyTotals, "3\t2\t17")
+		s.expect("test_read_flows", other, "0\t0\t0")
+		s.reconcile(m, 2)
+
+		// Taken back: hidden at once, then deleted by the same running process.
+		s.gateway(otherID, false)
+		s.expect("test_read_totals", hourlyTotals, "1\t1\t10")
+		s.expect("test_read_totals", dailyTotals, "1\t1\t10")
+		s.expect("test_read_flows", other, "2\t1\t7")
+		s.maintain(m)
+		s.expect("test_admin", storedOther, "0")
+		s.reconcile(m, 2)
+
+		// After 24 hours nothing about it is left. The gateway's totals are.
+		s.maintain(s.maintainer(h.Add(24 * time.Hour)))
 		s.expect("test_admin", "SELECT count() FROM flowwatch.events", "0")
+		s.expect("test_admin", storedOther, "0")
+		s.expect("test_read_flows", other, "0\t0\t0")
 		s.expect("test_read_totals", hourlyTotals, "1\t1\t10")
 	})
 
-	t.Run("reads stop at expiry without maintenance", func(t *testing.T) {
+	t.Run("no exporter is a gateway by default", func(t *testing.T) {
 		s := fresh(t)
+		s.gateway(gatewayID, false)
+		defer s.gateway(gatewayID, true)
 		s.store(now, flowSpec{sequence: 1, at: now, bytes: `"10"`}.line())
 		s.maintain(s.maintainer(now))
-		s.expect("test_read_flows", "SELECT count() FROM flowwatch.live_flows", "1")
-		s.expect("test_read_totals", hourlyTotals, "1\t1\t10")
-		s.exec("INSERT INTO flowwatch.expiry SELECT tier, start, now() + 2 FROM flowwatch.expiry")
-		time.Sleep(3 * time.Second)
-		s.expect("test_admin", "SELECT count() FROM flowwatch.events", "1")
-		s.expect("test_read_flows", "SELECT count() FROM flowwatch.live_flows", "0")
+		s.expect("test_admin", "SELECT (SELECT count() FROM flowwatch.hourly) + (SELECT count() FROM flowwatch.daily)", "0")
 		s.expect("test_read_totals", hourlyTotals, "0\t0\t0")
-		s.expect("test_read_totals", dailyTotals, "0\t0\t0")
 	})
 
 	t.Run("database expiry works alone", func(t *testing.T) {
@@ -657,9 +846,7 @@ func TestDatabaseCrash(t *testing.T) {
 	w.batchSize, w.queueAge, w.timeout, w.now = 200, 2*time.Minute, 5*time.Second, time.Now
 	done := make(chan error, 1)
 	go func() { done <- feed(w, input.String()) }()
-	for w.metrics().Written < n/10 {
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitFor(t, func() bool { return w.metrics().Written >= n/10 })
 	docker(t, "kill", "-s", "KILL", s.container)
 	written := w.metrics().Written
 	if written >= n {
@@ -714,10 +901,10 @@ func TestDiskPressure(t *testing.T) {
 	w = s.writer(now)
 	w.now, w.queueAge = time.Now, time.Minute
 	done := make(chan error, 1)
-	go func() { done <- feed(w, flowSpec{sequence: 3, at: now.Add(-2 * time.Hour), bytes: `"5"`}.line()) }()
-	for w.metrics().Retries < 2 {
-		time.Sleep(10 * time.Millisecond)
-	}
+	go func() {
+		done <- feed(w, flowSpec{sequence: 3, at: now.Add(-2 * time.Hour), exported: now.Add(2 * time.Minute), bytes: `"5"`}.line())
+	}()
+	waitFor(t, func() bool { return w.metrics().Retries >= 2 })
 	docker(t, "exec", s.container, "rm", "/var/lib/clickhouse/filler")
 	if err := <-done; err != nil || w.metrics().Written != 1 {
 		t.Errorf("%v, %+v", err, w.metrics())

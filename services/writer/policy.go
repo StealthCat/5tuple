@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -14,6 +16,41 @@ type policy struct {
 	HourlyDays int    `json:"hourly_days"`
 	DailyDays  int    `json:"daily_days"`
 	Revision   uint64 `json:"revision"`
+	Changed    int64  `json:"changed"` // Unix milliseconds
+
+	history []policy // every policy since storage was last off, this one last
+}
+
+type tier int
+
+const (
+	events tier = iota
+	hourly
+	daily
+)
+
+func (p policy) limit(t tier) time.Duration {
+	switch t {
+	case events:
+		return time.Duration(p.RawHours) * time.Hour
+	case hourly:
+		return time.Duration(p.HourlyDays) * day
+	}
+	return time.Duration(p.DailyDays+1) * day // counted from the end of the day
+}
+
+// deadline is when an hour (events) or day (totals) expires. Each limit applies to
+// everything that started before the limit was replaced, and the shortest one wins.
+// The view flowwatch.cutoffs is the same rule.
+func (p policy) deadline(t tier, start time.Time) time.Time {
+	at := start.Add(p.limit(t))
+	for i := 0; i+1 < len(p.history); i++ {
+		replaced := time.UnixMilli(p.history[i+1].Changed).Truncate(time.Second)
+		if d := start.Add(p.history[i].limit(t)); !start.After(replaced) && d.Before(at) {
+			at = d
+		}
+	}
+	return at
 }
 
 func (p policy) since() time.Time { return time.UnixMilli(p.SinceMilli).UTC() }
@@ -31,12 +68,19 @@ func (p policy) check() error {
 }
 
 func loadPolicy(ctx context.Context, db *client) (policy, error) {
-	rows, err := query[policy](ctx, db, `SELECT revision, enabled, toUnixTimestamp64Milli(enabled_since) AS since, raw_hours, hourly_days, daily_days
-		FROM flowwatch.policy ORDER BY revision DESC LIMIT 1`, nil)
+	rows, err := query[policy](ctx, db, `SELECT revision, enabled, toUnixTimestamp64Milli(enabled_since) AS since,
+		toUnixTimestamp64Milli(changed_at) AS changed, raw_hours, hourly_days, daily_days FROM flowwatch.policy ORDER BY revision`, nil)
 	if err != nil || len(rows) == 0 {
 		return policy{}, err
 	}
-	return rows[0], nil
+	p := rows[len(rows)-1]
+	for _, r := range rows {
+		p.history = append(p.history, r)
+		if !r.Enabled {
+			p.history = nil
+		}
+	}
+	return p, nil
 }
 
 func savePolicy(ctx context.Context, db *client, p policy, now time.Time) error {
@@ -45,9 +89,10 @@ func savePolicy(ctx context.Context, db *client, p policy, now time.Time) error 
 		return err
 	}
 	return db.exec(ctx, `INSERT INTO flowwatch.policy SELECT {revision:UInt64}, {enabled:Bool}, fromUnixTimestamp64Milli({since:Int64}, 'UTC'),
-		{raw:UInt8}, {hourly:UInt8}, {daily:UInt8}`, params{
+		fromUnixTimestamp64Milli({changed:Int64}, 'UTC'), {raw:UInt8}, {hourly:UInt8}, {daily:UInt8}`, params{
 		"revision": max(uint64(now.UnixNano()), current.Revision+1), "enabled": p.Enabled, "since": p.SinceMilli,
-		"raw": p.RawHours, "hourly": p.HourlyDays, "daily": p.DailyDays})
+		"changed": max(now.UnixMilli(), current.Changed),
+		"raw":     p.RawHours, "hourly": p.HourlyDays, "daily": p.DailyDays})
 }
 
 // enable turns storage on or changes the retention. Turning it on starts empty
@@ -78,8 +123,29 @@ func disable(ctx context.Context, db *client, now time.Time) error {
 	return purge(ctx, db)
 }
 
+// setGateway records whether an exporter is a verified gateway. Only those get
+// hourly and daily totals; see the privacy section of the storage README.
+func setGateway(ctx context.Context, db *client, id string, verified bool, now time.Time) error {
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(id) || strings.Trim(id, "0") == "" {
+		return errors.New("the exporter ID must be 32 lowercase hex digits and not zero")
+	}
+	type last struct {
+		Revision uint64 `json:"revision"`
+	}
+	rows, err := query[last](ctx, db, "SELECT max(revision) AS revision FROM flowwatch.gateways", nil)
+	if err != nil {
+		return err
+	}
+	revision := uint64(now.UnixNano())
+	if len(rows) == 1 {
+		revision = max(revision, rows[0].Revision+1)
+	}
+	return db.exec(ctx, "INSERT INTO flowwatch.gateways SELECT {revision:UInt64}, {id:UUID}, {verified:Bool}",
+		params{"revision": revision, "id": uuid(id), "verified": verified})
+}
+
 func purge(ctx context.Context, db *client) error {
-	for _, table := range []string{"events", "hourly", "daily", "expiry"} {
+	for _, table := range []string{"events", "hourly", "daily", "closed"} {
 		if err := db.exec(ctx, "TRUNCATE TABLE flowwatch."+table, nil); err != nil {
 			return err
 		}

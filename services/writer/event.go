@@ -43,6 +43,7 @@ var (
 // event is one validated flow, ready to insert.
 type event struct {
 	observed time.Time
+	exported time.Time
 	row      map[string]any // column values, except those set at insert time
 }
 
@@ -149,7 +150,7 @@ func parseEvent(schema *jsonschema.Schema, line []byte) (event, error) {
 	}
 	row["export_at"] = dateTime(exported)
 
-	e := event{observed: exported, row: row}
+	e := event{observed: exported, exported: exported.Truncate(time.Second), row: row}
 	row["observed_from"] = "export"
 	var start, end time.Time
 	for _, f := range []struct {
