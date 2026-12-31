@@ -343,6 +343,144 @@ func TestCloseWithdraws(t *testing.T) {
 	}
 }
 
+// slow is a PTR source whose answers wait until the test releases them, in any order.
+type slow struct {
+	started chan chan slowAnswer
+}
+
+type slowAnswer struct {
+	name string
+	ttl  time.Duration
+}
+
+func (s slow) LookupPTR(context.Context, netip.Addr) ([]string, time.Duration, error) {
+	c := make(chan slowAnswer)
+	s.started <- c
+	a := <-c
+	return []string{a.name}, a.ttl, nil
+}
+
+// ask starts a request for the current time and waits until its PTR lookup is running.
+func (s slow) ask(r *Resolver, f *fake) (release chan slowAnswer, result chan Identity) {
+	result = make(chan Identity, 1)
+	at := f.now()
+	go func() { result <- r.Resolve(ctx, one, at, at) }()
+	return <-s.started, result
+}
+
+func setupSlow(t *testing.T, leases ...Lease) (slow, *Resolver, *fake) {
+	s := slow{make(chan chan slowAnswer)}
+	r, f := setup(t, func(c *Config) { c.PTR, c.Timeout = s, time.Minute })
+	f.leases = leases
+	return s, r, f
+}
+
+func TestReassignedDuringLookup(t *testing.T) {
+	a := lease(one, macA, "laptop", -time.Hour, time.Hour)
+	b := lease(one, macB, "camera", time.Minute, time.Hour)
+	old, current := slowAnswer{"laptop.invalid.", 10 * time.Minute}, slowAnswer{"camera.invalid.", 10 * time.Minute}
+	const good = "resolved camera/dhcp/high camera.invalid/ptr/low"
+
+	t.Run("old answer last", func(t *testing.T) {
+		s, r, f := setupSlow(t, a)
+		releaseA, first := s.ask(r, f)
+		f.add(2 * time.Minute)
+		f.set(func() { f.leases = []Lease{b} })
+		releaseB, second := s.ask(r, f)
+		releaseB <- current
+		expect(t, "new holder", <-second, good)
+		releaseA <- old
+		expect(t, "old request", <-first, "none")
+		expect(t, "afterwards", r.Resolve(ctx, one, f.now(), f.now()), good) // from the cache, or this would hang
+	})
+	t.Run("old answer first, nothing newer cached", func(t *testing.T) {
+		s, r, f := setupSlow(t, a)
+		releaseA, first := s.ask(r, f)
+		f.add(2 * time.Minute)
+		f.set(func() { f.leases = []Lease{b} })
+		releaseB, second := s.ask(r, f)
+		releaseA <- old
+		expect(t, "old request", <-first, "none")
+		if len(r.labels) != 0 {
+			t.Error("the old answer was kept")
+		}
+		releaseB <- current
+		expect(t, "new holder", <-second, good)
+	})
+	t.Run("back to the first holder", func(t *testing.T) {
+		s, r, f := setupSlow(t, a)
+		releaseA, first := s.ask(r, f)
+		for _, l := range []Lease{b, a} {
+			f.add(time.Minute)
+			f.set(func() { f.leases = []Lease{l} })
+			release, result := s.ask(r, f)
+			release <- current
+			<-result
+		}
+		f.add(time.Minute)
+		r.Resolve(ctx, one, f.now(), f.now()) // reads the leases again, with no change this time
+		releaseA <- old
+		<-first
+		if l := r.labels[one]; len(l.names) != 1 || l.names[0] != "camera.invalid" {
+			t.Errorf("kept %v", l.names)
+		}
+	})
+	t.Run("same holder", func(t *testing.T) {
+		s, r, f := setupSlow(t, a)
+		release, result := s.ask(r, f)
+		f.add(30 * time.Second)
+		release <- old
+		expect(t, "an ordinary slow answer", <-result, "resolved laptop/dhcp/high laptop.invalid/ptr/low")
+	})
+}
+
+func TestExpiredDuringLookup(t *testing.T) {
+	t.Run("PTR", func(t *testing.T) {
+		s, r, f := setupSlow(t)
+		release, result := s.ask(r, f)
+		f.add(2 * time.Second)
+		release <- slowAnswer{"nas.invalid.", time.Second}
+		expect(t, "outlived", <-result, "unavailable")
+		if len(r.labels) != 0 {
+			t.Error("an expired name was kept")
+		}
+		// At the exact end it is over, just before it is not.
+		for wait, want := range map[time.Duration]string{time.Second: "unavailable", time.Second - 1: "resolved nas.invalid/ptr/low"} {
+			s, r, f := setupSlow(t)
+			release, result := s.ask(r, f)
+			f.add(wait)
+			release <- slowAnswer{"nas.invalid.", time.Second}
+			got := <-result
+			expect(t, wait.String(), got, want)
+			for _, n := range got.Names {
+				if !n.To.After(f.now()) || n.From.After(f.now()) {
+					t.Errorf("%s: not valid now: %+v", wait, n)
+				}
+			}
+		}
+	})
+	t.Run("lease", func(t *testing.T) {
+		s, r, f := setupSlow(t, lease(one, macA, "nas", -time.Hour, time.Second))
+		release, result := s.ask(r, f)
+		f.add(2 * time.Second)
+		release <- slowAnswer{"nas.invalid.", time.Minute}
+		got := <-result
+		expect(t, "only the PTR name is left", got, "resolved nas.invalid/ptr/low")
+		if got.device != "" {
+			t.Error("an ended lease still proves a device")
+		}
+	})
+	t.Run("lease for the past", func(t *testing.T) {
+		s, r, f := setupSlow(t, lease(one, macA, "nas", -time.Hour, time.Hour))
+		result := make(chan Identity, 1)
+		go func() { result <- r.Resolve(ctx, one, noon.Add(-30*time.Minute), noon.Add(-30*time.Minute)) }()
+		release := <-s.started
+		f.add(2 * time.Second)
+		release <- slowAnswer{"other.invalid.", time.Second}
+		expect(t, "a valid lease stays without the label", <-result, "resolved nas/dhcp/high")
+	})
+}
+
 func TestCallerLeavingIsNotAFailure(t *testing.T) {
 	r, f := setup(t, nil)
 	f.ptr[one] = []string{"nas.invalid."}

@@ -115,6 +115,13 @@ type label struct {
 	until time.Time
 }
 
+// request is one Resolve call that is waiting. A change of holder marks it, so that a PTR
+// answer from before the change is neither kept nor returned.
+type request struct {
+	address    netip.Addr
+	reassigned bool
+}
+
 type snapshot struct {
 	at     time.Time
 	leases map[netip.Addr][]Lease
@@ -133,6 +140,7 @@ type Resolver struct {
 	leases     *snapshot
 	leaseRetry time.Time
 	labels     map[netip.Addr]label
+	requests   map[*request]bool
 	ptrRetry   time.Time
 	tokens     float64
 	filled     time.Time
@@ -143,7 +151,7 @@ func New(c Config) (*Resolver, error) {
 	if c.now == nil {
 		c.now = time.Now
 	}
-	r := &Resolver{c: c, busy: make(chan struct{}, 1), labels: map[netip.Addr]label{}}
+	r := &Resolver{c: c, busy: make(chan struct{}, 1), labels: map[netip.Addr]label{}, requests: map[*request]bool{}}
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	if !c.Enabled {
 		r.closed = true
@@ -235,11 +243,26 @@ func (r *Resolver) Resolve(ctx context.Context, a netip.Addr, from, to time.Time
 	defer cancel()
 	defer context.AfterFunc(r.ctx, cancel)()
 
-	held, asOf, leasesOK := r.held(ctx, a, from, to)
-	l, ptrOK := r.label(ctx, a)
-	if r.isClosed() {
+	leasesOK := r.refresh(ctx)
+	q := &request{address: a}
+	r.mu.Lock()
+	r.requests[q] = true
+	r.mu.Unlock()
+	l, ptrOK := r.label(ctx, q)
+
+	// Waiting takes time, so judge all evidence by the clock and the holder as they are now.
+	r.mu.Lock()
+	delete(r.requests, q)
+	now, closed := r.c.now(), r.closed
+	held, asOf, known := r.held(a, from, to, now)
+	if q.reassigned || len(l.names) > 0 && !l.until.After(now) {
+		l, ptrOK = label{}, false
+	}
+	r.mu.Unlock()
+	if closed {
 		return off
 	}
+	leasesOK = leasesOK && known
 
 	out := Identity{State: None, Names: []Name{}}
 	var devices, names []string
@@ -262,7 +285,7 @@ func (r *Resolver) Resolve(ctx context.Context, a netip.Addr, from, to time.Time
 	}
 
 	// A PTR name says what the address is called now, not who had it earlier.
-	current := !to.Before(r.c.now().Add(-recent))
+	current := !to.Before(now.Add(-recent))
 	agrees := false
 	for _, n := range l.names {
 		agrees = agrees || slices.ContainsFunc(names, func(d string) bool { return n == d || strings.HasPrefix(n, d+".") })
@@ -308,15 +331,11 @@ func (r *Resolver) opaque(device string) string {
 }
 
 // held returns the leases of an address that touch the requested time, and when the source
-// was asked. It is false if the source could not be asked again when it was due.
-func (r *Resolver) held(ctx context.Context, a netip.Addr, from, to time.Time) (out []Lease, asOf time.Time, ok bool) {
+// was asked. It is false if there is no recent lease list. The caller holds the lock.
+func (r *Resolver) held(a netip.Addr, from, to, now time.Time) (out []Lease, asOf time.Time, ok bool) {
 	if r.c.Leases == nil {
 		return nil, asOf, true
 	}
-	ok = r.refresh(ctx)
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	now := r.c.now()
 	if r.leases == nil || now.Sub(r.leases.at) >= keep {
 		return nil, asOf, false
 	}
@@ -325,10 +344,14 @@ func (r *Resolver) held(ctx context.Context, a netip.Addr, from, to time.Time) (
 			out = append(out, l)
 		}
 	}
-	return out, r.leases.at, ok
+	return out, r.leases.at, true
 }
 
+// refresh asks for the leases when that is due. It is false if that failed.
 func (r *Resolver) refresh(ctx context.Context) bool {
+	if r.c.Leases == nil {
+		return true
+	}
 	select {
 	case r.busy <- struct{}{}:
 		defer func() { <-r.busy }()
@@ -364,10 +387,16 @@ func (r *Resolver) refresh(ctx context.Context) bool {
 		return false
 	}
 	// A PTR answer from before a reassignment may name the previous holder.
+	changed := func(a netip.Addr) bool {
+		return r.leases == nil || holders(r.leases.leases[a]) != holders(next.leases[a])
+	}
 	for a := range r.labels {
-		if r.leases == nil || holders(r.leases.leases[a]) != holders(next.leases[a]) {
+		if changed(a) {
 			delete(r.labels, a)
 		}
+	}
+	for q := range r.requests {
+		q.reassigned = q.reassigned || changed(q.address)
 	}
 	r.leases = next
 	return true
@@ -382,7 +411,9 @@ func holders(list []Lease) string {
 	return strings.Join(slices.Compact(ids), "\n")
 }
 
-func (r *Resolver) label(ctx context.Context, a netip.Addr) (label, bool) {
+// label returns the current PTR names. It is false if they are not known.
+func (r *Resolver) label(ctx context.Context, q *request) (label, bool) {
+	a := q.address
 	if r.c.PTR == nil {
 		return label{}, true
 	}
@@ -413,14 +444,15 @@ func (r *Resolver) label(ctx context.Context, a netip.Addr) (label, bool) {
 		}
 		return label{}, false
 	}
-	l = label{at: now, until: now.Add(min(max(ttl, 0), keep))}
+	// The time to live counts from the question, so a slow answer never holds too long.
+	l = label{at: r.c.now(), until: now.Add(min(max(ttl, 0), keep))}
 	for _, n := range found {
 		if n = cleanName(n); n != "" && !slices.Contains(l.names, n) && len(l.names) < maxNames {
 			l.names = append(l.names, n)
 		}
 	}
 	slices.Sort(l.names)
-	if !r.closed && l.until.After(now) {
+	if !r.closed && !q.reassigned && l.until.After(l.at) {
 		if len(r.labels) >= r.c.MaxNames {
 			for old := range r.labels { // any one; this is a limit, not a ranking
 				delete(r.labels, old)

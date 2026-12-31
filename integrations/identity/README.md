@@ -14,6 +14,7 @@ It is off by default, and nothing in FlowWatch uses it yet. Until the site owner
 
 - **A PTR name is never used for the past.** For an older flow it is only in `Labels`, which is not part of the JSON.
 - **Before the current lease starts, the holder is unknown.** The lease server only lists current leases, so there is no proof for earlier flows. If the server moves the start at every renewal, this covers less time but is never wrong.
+- **Evidence is judged after waiting.** If a name or lease ends while a lookup runs, or the address gets another holder, the late answer is neither returned nor kept. A PTR name with a time to live of zero is therefore not used.
 - **Two devices are never joined by name.** `SameDevice` needs a lease for both addresses. A temporary IPv6 address with a familiar PTR name stays separate.
 
 | State | Meaning |
@@ -21,7 +22,7 @@ It is off by default, and nothing in FlowWatch uses it yet. Until the site owner
 | `resolved` | One name, or several that agree. `nas` and `nas.example` agree. |
 | `conflict` | More than one holder, a PTR name that does not match the lease, or several PTR names and no lease name. Show the address. |
 | `none` | The sources answered, but had no name for that time |
-| `unavailable` | A source failed and no name was found |
+| `unavailable` | No name was found, and a source failed or its answer came too late |
 | `disabled` | Switched off, or the address is outside the approved networks. Nothing was asked. |
 
 States, names and JSON follow the [read API contract](../../contracts/api/README.md).
