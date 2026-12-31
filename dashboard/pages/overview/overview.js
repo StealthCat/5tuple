@@ -1,0 +1,466 @@
+/* Live overview. Needs ui/ui.js, shell/view.js, charts/model.js, charts/chart.js, read-api/client.js and model.js.
+   See README.md for the interface the shell uses. */
+const FlowOverview = (() => {
+  'use strict';
+  const M = OverviewModel, UI = FlowUI, F = FlowUI.format, KEY = 'flowFilter', CLEAR = ['signed_out', 'denied'];
+
+  function el(tag, cls, ...children) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    n.append(...children.filter(c => c !== null && c !== undefined));
+    return n;
+  }
+  function button(text, act, cls = '') {
+    const b = el('button', 'fw-button ' + cls, text);
+    b.type = 'button';
+    b.addEventListener('click', act);
+    return b;
+  }
+  function link(text, view, id) {
+    const a = el('a', 'fw-button fw-button--quiet', text, ' ', UI.icon('arrow'));
+    a.dataset.page = view.page; // the shell turns clicks on [data-page] into navigation
+    a.href = FlowView.link(view);
+    if (id) a.id = id;
+    return a;
+  }
+  const ago = seconds => F.duration(seconds) + ' ago';
+
+  // --- Words for each finding: [title, explanation] ---
+  const TEXT = {
+    signed_out: () => ['Sign in to see your data', 'Your session has ended. Nothing from it is kept on this page.'],
+    denied: () => ['You don’t have access to this page', 'Ask an administrator if you need it.'],
+    unavailable: () => ['The service is not available', 'Collection may still be running. This page can’t tell.'],
+    timeout: () => ['The service took too long', 'A shorter range may load faster.'],
+    offline: () => ['Can’t reach the service', 'Check that it is running and that you are connected.'],
+    throttled: () => ['Too many requests', 'The service asked this page to wait.'],
+    expired: () => ['This data is no longer kept', 'Choose a more recent range.'],
+    broken: () => ['The answer could not be read', 'The page and the service may be different versions.'],
+    nothing_stored: () => ['No data has arrived yet', 'Nothing is stored. Check that the collector is running and receives traffic.'],
+    data_stopped: (f, c) => ['Data stopped arriving', 'The newest window ended ' + c.stamp(f.last) + '. The time since then is unknown, not idle.'],
+    range_unknown: () => ['Nothing is known about this range', 'No window covers it. That is not the same as no traffic.'],
+    missing_templates: f => ['Some datagrams could not be decoded', share(f) + ' had no template yet. Records in them are not counted.'],
+    unreadable_input: f => ['Some datagrams could not be read', share(f) + ' were invalid. Records in them are not counted.'],
+    time_missing: f => ['Part of this range is missing', F.duration(f.seconds) + ' without data. Traffic in that time is unknown.'],
+    idle: () => ['No traffic was exported', 'The collector ran and received no datagrams in the covered time.'],
+    volume_changed: (f, c) => f.why === 'was_idle' ? ['Traffic resumed', c.compare + ' had no records.']
+      : [f.ratio > 1 ? 'Traffic is ' + times(f.ratio) + ' the ' + c.compare.toLowerCase() : 'Traffic is down to ' + F.percent(f.ratio, 1) + ' of the ' + c.compare.toLowerCase(), 'This can be normal. Changed sampling can cause it too.'],
+    nothing_unusual: () => ['Nothing unusual in this range', 'Collection is current and no limit was crossed. That does not prove the network is safe.']
+  };
+  const share = f => F.percent(f.share, 1) + ' of datagrams in the latest ' + F.duration(f.seconds);
+  const times = r => r.toLocaleString('en-US', { maximumFractionDigits: 1 }) + ' times';
+  const NO_CHANGE = {
+    off: '', overlap: 'The range is too long for this comparison.', expired: 'The earlier period is no longer fully kept.', failed: 'The earlier period could not be loaded.',
+    coverage: 'Too much time is missing to compare.', both_idle: 'Both periods were idle.', was_idle: 'The earlier period was idle.',
+    too_little: 'The earlier period has too few records to compare.', sampling: 'Only one of the periods carries sampling information, so they can’t be compared.'
+  };
+  const ICON = { good: 'check', warn: 'alert', bad: 'error', info: 'info' };
+
+  /* options: api (FlowApi.create()), thresholds, ticks (elapsed ms), links {signin, setup} */
+  function create(host, { api, thresholds, ticks = () => performance.now(), links = {} }) {
+    const limits = { ...M.DEFAULTS, ...thresholds }, clock = FlowApi.clock(ticks), jobs = FlowApi.latest(), memory = M.memory();
+    let view = null, filter = {}, lost = false, source = null, compare = 'previous', dead = false;
+    let shown = null, loaded = null, failures = 0, notBefore = 0, retry = 0, due = false, begin = null;
+    let status = null, statusAt = -Infinity, chart = null, chartKey = '', zoom = null;
+
+    // --- Fixed structure, in reading order. The order is the same on a phone. ---
+    const lead = el('section', 'fw-notice ov-lead'), leadBody = el('div', 'fw-notice__body'), leadAct = el('div', 'fw-row');
+    lead.setAttribute('aria-label', 'Most important now'); leadBody.setAttribute('role', 'status');
+    lead.append(leadBody, leadAct);
+    const card = (name, id, mark) => { const h = el('h2', '', name), s = el('section', 'fw-card ' + id, mark ? el('div', 'fw-row fw-row--between', h, mark) : h); h.id = 'ov-' + id; s.setAttribute('aria-labelledby', h.id); return s; };
+    const badge = el('span', 'fw-badge');
+    const traffic = card('Traffic', 'traffic', el('span', 'fw-badge', 'Observed')), collector = card('Collector', 'collector', badge), top = card('Top traffic', 'top');
+    const total = el('div', 'fw-total'), delta = el('p'), plot = el('div', 'ov-plot'), averages = el('p', 'fw-muted'), held = el('p', 'fw-muted'), go = el('div', 'fw-row');
+    const pick = el('select', 'fw-input'), from = el('select', 'fw-input'), fromField = el('div', 'fw-field', el('label', '', 'Source'), from);
+    pick.id = 'ov-compare'; from.id = 'ov-source';
+    const pickField = el('div', 'fw-field', el('label', '', 'Compare with'), pick);
+    pickField.firstChild.htmlFor = pick.id; fromField.firstChild.htmlFor = from.id;
+    for (const [value, text] of Object.entries(M.COMPARE)) pick.add(new Option(text, value));
+    traffic.append(el('div', 'ov-choices', pickField, fromField), el('div', '', total, delta), averages, plot, held, go);
+    const facts = el('dl', 'fw-metrics'), more = el('div');
+    collector.append(facts, more);
+    const chips = el('div', 'fw-row'), topNote = el('p', 'fw-muted'), lists = el('div', 'ov-lists');
+    top.append(chips, topNote, lists);
+    const page = el('div', 'fw-stack', lead, el('div', 'ov-panels', traffic, collector), top,
+      el('p', 'fw-muted', 'All values are as observed by the exporter. Nothing is estimated or scaled up for sampling.'));
+    host.replaceChildren(page);
+
+    // --- Loading ---
+    const now = () => { const t = clock.now(); return t === null ? null : Math.floor(t / M.MIN); };
+    const key = v => [v.minutes, v.end ?? 'live', source, compare].join('|');
+    const visible = () => document.visibilityState !== 'hidden';
+
+    // Resolves once the server's clock is known. Until then the page says why it can't start.
+    function start() {
+      return new Promise(done => {
+        begin = () => jobs.run(async (signal, still) => {
+          const r = await readStatus(signal);
+          if (!still()) return;
+          if (!r.ok) return failed(r);
+          begin = null; failures = 0;
+          done();
+        });
+        begin();
+      });
+    }
+
+    async function readStatus(signal) {
+      if (status && ticks() - statusAt < 5000) return { ok: true, data: status };
+      const r = await api.status(signal);
+      if (r.ok && Number.isNaN(Date.parse(r.data.now_utc))) return { ok: false, kind: 'broken', retryAfter: null };
+      if (r.ok) { status = r.data; statusAt = ticks(); clock.set(status.now_utc); }
+      return r;
+    }
+
+    // The shell calls this for every new view, and each minute while live.
+    function draw(next) {
+      const zone = view?.zone;
+      view = { ...next };
+      const restored = restore();
+      const same = shown && shown.key === key(view);
+      if (same && !restored && view.end === null) {
+        // A retry or the last refresh is still to come and will use the newest time, or this minute is already shown.
+        if (retry || jobs.busy || shown.complete && loaded === now()) return zone !== view.zone && render();
+      } else if (same && !restored && shown.complete) return zone !== view.zone && render();
+      load();
+    }
+
+    // The shell calls this when another page is shown. Coming back asks again, so access is checked again.
+    function leave() {
+      clearTimeout(retry); retry = 0; jobs.stop();
+      shown = null; due = false; failures = 0; statusAt = -Infinity;
+      render();
+    }
+
+    function load() {
+      clearTimeout(retry); retry = 0;
+      if (dead || !view) return;
+      if (!visible()) { due = true; return; }
+      due = false;
+      const wait = notBefore - ticks();
+      if (wait > 0) {                                 // the service asked for a pause, whatever the view is now
+        if (!shown || shown.key !== key(view)) shown = { key: key(view), problem: 'throttled' };
+        jobs.stop(); retry = setTimeout(load, wait); render();
+        return;
+      }
+      if (!shown || shown.key !== key(view)) shown = { key: key(view), loading: true }; // never the last range's numbers under a new heading
+      shown.filter = filter;
+      render();
+      jobs.run(job).catch(() => failed({ kind: 'broken', retryAfter: null }));
+    }
+
+    async function job(signal, still) {
+      const mine = { key: key(view), filter }, asked = view;
+      const s = await readStatus(signal);
+      if (!still()) return;
+      if (!s.ok) return failed(s);
+      const state = status.capabilities.summary_windows;
+      if (state !== 'available') return failed({ kind: state === 'not_permitted' ? 'denied' : 'unavailable', retryAfter: null });
+      const sources = status.sources.map(x => x.source_id);
+      if (!sources.includes(source)) { source = sources[0] ?? null; mine.key = key(asked); }
+      const origin = status.sources.find(x => x.source_id === source);
+      Object.assign(mine, { sources, freshness: origin?.freshness ?? status.freshness, live: asked.end === null });
+      const end = asked.end ?? now(), to = end * M.MIN, start = to - asked.minutes * M.MIN;
+      if (!origin || mine.freshness.state === 'empty') return done(mine, end);
+
+      let q = M.windowsQuery(start, to, source, status);
+      const wanted = M.rankings(status, start, to);
+      mine.ranks = { ...wanted, lists: [] };
+      if (!q) return done(mine, end);
+      const before = x => { const p = M.priorQuery(x, compare, status); return p.q ? { ...p, answer: api.windows(p.q.body, signal) } : p; };
+      const lists = !wanted.range ? [] : M.DIMENSIONS.map(d => api.rankings({ range: wanted.range, dimension: d.key, limit: 5, ...(Object.keys(filter).length && { filter }) }, signal));
+      let prior = before(q), r = await api.windows(q.body, signal);
+      if (!still()) return;
+      if (r.ok && r.data.next_cursor) {               // unusually short windows: one page of 5-minute rows instead
+        q = M.windowsQuery(start, to, source, status, false);
+        prior = before(q);
+        r = await api.windows(q.body, signal);
+        if (!still()) return;
+      }
+      if (!r.ok) return failed(r);
+      mine.now = { q, data: r.data };
+      mine.before = prior.answer ? { why: 'loading' } : { why: prior.why };
+      if (shown.key === mine.key && shown.ranks?.lists.length && M.same(shown.filter, mine.filter)) mine.ranks.lists = shown.ranks.lists;
+      shown = mine; render();
+
+      if (prior.answer) {
+        const p = await prior.answer;
+        if (!still()) return;
+        if (CLEAR.includes(p.kind)) return failed(p);
+        mine.before = p.ok && !p.data.next_cursor ? { q: prior.q, data: p.data, shift: prior.shift } : { why: 'failed' };
+      }
+      const got = await Promise.all(lists);
+      if (!still()) return;
+      const refused = got.find(x => CLEAR.includes(x.kind));
+      if (refused?.kind === 'signed_out') return failed(refused);
+      mine.ranks = refused ? { show: false, lists: [] } : { ...wanted, lists: got.map((x, i) => ({ ...M.DIMENSIONS[i], ...x })) };
+      for (const x of got) if (x.retryAfter) notBefore = Math.max(notBefore, ticks() + x.retryAfter * 1000);
+      done(mine, end);
+    }
+
+    function done(mine, end) { shown = mine; mine.complete = true; loaded = end; failures = 0; render(); }
+
+    function failed({ kind, retryAfter }) {
+      const clear = CLEAR.includes(kind);
+      if (clear) { status = null; filter = {}; memory.clear(); zoom = null; }
+      if (retryAfter) notBefore = ticks() + retryAfter * 1000;
+      statusAt = -Infinity;
+      shown = clear || !shown?.now ? { key: view && key(view), filter, problem: kind } : { ...shown, problem: kind, complete: false }; // older data stays, marked
+      const wait = M.backoff(failures++, retryAfter);
+      const again = !clear && (begin || view?.end === null);
+      shown.wait = again ? wait / 1000 : null;
+      clearTimeout(retry);
+      retry = again ? setTimeout(begin || load, wait) : 0;
+      render();
+    }
+    function tryNow() {
+      const wait = notBefore - ticks();
+      if (wait > 0) return;
+      clearTimeout(retry); retry = 0; statusAt = -Infinity;
+      if (begin) begin(); else load();
+    }
+    function onVisible() { if (visible() && due) load(); }
+    document.addEventListener('visibilitychange', onVisible);
+
+    // --- Filters. Only a random number goes into history. ---
+    function restore() {
+      const id = history.state?.[KEY], old = filter;
+      if (id === undefined) { stamp(); return false; }  // a new entry carries the filter on
+      const found = memory.find(id);
+      if (!found) { lost = id !== 'none'; filter = {}; stamp(); } else filter = found;
+      return !M.same(old, filter);
+    }
+    function stamp() { history.replaceState({ ...history.state, [KEY]: memory.keep(filter) }, ''); }
+    function setFilter(next) {
+      if (M.same(next, filter)) return;
+      filter = next; lost = false;
+      history.pushState({ ...history.state, [KEY]: memory.keep(filter) }, '');
+      load();
+      (chips.querySelector('button') || top.querySelector('h2')).focus();
+    }
+
+    // --- Rendering ---
+    function render() {
+      const zone = view?.zone ?? 'UTC', minute = FlowView.formatter(zone, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+      const c = { stamp: t => t === null || Number.isNaN(t) ? 'at an unknown time' : minute.format(t) + (zone === 'UTC' ? ' UTC' : ''), compare: M.COMPARE[compare] };
+      page.setAttribute('aria-busy', String(!!shown?.loading));
+      drawLead(c); drawTraffic(c); drawCollector(c); drawTop(c);
+    }
+
+    function put(node, ...children) { // leaves unchanged words alone, so screen readers stay quiet
+      const next = el(node.tagName);
+      next.append(...children.filter(c => c !== null && c !== undefined && c !== ''));
+      if (next.innerHTML !== node.innerHTML) node.replaceChildren(...next.childNodes);
+    }
+
+    function drawLead(c) {
+      const s = shown ?? { loading: true };
+      if (s.loading) {
+        lead.className = 'fw-notice ov-lead'; put(leadBody, el('h2', '', 'Loading')); leadAct.replaceChildren();
+        return;
+      }
+      const list = M.findings(s, limits);
+      if (s.before?.why === 'loading' && list[0].level === 'good') return; // not yet known
+      const first = list[0], [title, body] = TEXT[first.code](first, c);
+      lead.className = 'fw-notice ov-lead ' + ({ good: 'fw-good', warn: 'fw-warn', bad: 'fw-bad' }[first.level] ?? '');
+      const rest = list.slice(1).map(f => el('li', '', TEXT[f.code](f, c).join('. ').replace('..', '.')));
+      put(leadBody, el('h2', '', UI.icon(ICON[first.level]), title), el('p', '', body),
+        s.problem && s.now ? el('p', '', 'Showing data loaded up to ' + c.stamp(s.now.q.to) + '.') : null,
+        s.wait ? el('p', '', 'Trying again in ' + F.duration(s.wait) + '.') : null, rest.length ? el('ul', '', ...rest) : null);
+      const focused = leadAct.contains(document.activeElement);
+      leadAct.replaceChildren(...action(first, s));
+      if (focused) (leadAct.querySelector('a, button') || leadBody).focus();
+    }
+    function action(f, s) {
+      const outside = (text, href) => { if (!href) return []; const a = el('a', 'fw-button', text); a.href = href; return [a]; };
+      if (f.code === 'signed_out') return outside('Sign in', links.signin);
+      if (f.code === 'nothing_stored') return outside('Open setup', links.setup);
+      if (s.problem) return f.code === 'denied' || notBefore > ticks() ? [] : [button('Try again', tryNow)];
+      if (f.code === 'data_stopped' && Number.isFinite(f.last)) return [link('Show the last data', { ...view, end: Math.floor(f.last / M.MIN) })];
+      if (['missing_templates', 'unreadable_input', 'time_missing'].includes(f.code)) return [link('Collection details', { ...view, page: 'collector' })];
+      if (f.code === 'volume_changed') return [link('Investigate', target())];
+      return [];
+    }
+
+    // Where a drill-down leads: the zoom, or the busiest time, frozen and in whole minutes.
+    function target() {
+      const range = zoom ?? M.busiest(shown.now.data.rows), next = { ...view, page: 'investigate', end: view.end ?? loaded ?? now() };
+      if (!range) return next;
+      const a = Math.floor(range.from / M.MIN), b = Math.min(next.end, Math.ceil(range.to / M.MIN));
+      return b > a ? { ...next, minutes: b - a, end: b } : next;
+    }
+
+    // --- Traffic ---
+    let dragging = false, keys = false, waiting = false;
+    // charts #94: an update during a selection drops it, so the card waits until the selection is over.
+    const selecting = () => dragging || keys || !!plot.querySelector('.fc-plot--select');
+    const inPlot = e => e.target.closest?.('.fc-plot');
+    const settle = () => setTimeout(() => { if (waiting && !selecting() && !dead) render(); });
+    plot.addEventListener('pointerdown', e => { if (inPlot(e) && !e.button) dragging = true; }, true);
+    const release = () => { if (dragging) { dragging = false; settle(); } };
+    addEventListener('pointerup', release); addEventListener('pointercancel', release);
+    plot.addEventListener('keydown', e => {
+      if (!inPlot(e)) return;
+      if (/^(Arrow|Page|Home|End)/.test(e.key)) keys = e.shiftKey;
+      else if (e.key === 'Enter' || e.key === 'Escape') keys = false;
+      settle();
+    }, true);
+    plot.addEventListener('focusout', () => { keys = false; settle(); });
+    plot.addEventListener('click', settle);
+
+    function drawTraffic(c) {
+      const s = shown, data = s?.now?.data;
+      pick.value = compare;
+      const many = s?.sources?.length > 1;
+      fromField.hidden = !many;
+      if (many && (from.options.length !== s.sources.length || s.sources.some((x, i) => from.options[i].value !== x)))
+        from.replaceChildren(...s.sources.map((x, i) => new Option('Source ' + (i + 1) + ' (' + x.slice(0, 8) + '…)', x)));
+      if (many) from.value = source;
+      waiting = false; held.textContent = '';
+      if (!data) {
+        chart?.destroy(); chart = null; chartKey = ''; zoom = null;
+        total.textContent = s?.loading || !s ? 'Loading' : F.rate(null);
+        put(delta); averages.textContent = ''; go.replaceChildren();
+        plot.replaceChildren(s?.loading || !s ? el('div', 'fw-loading', 'Loading traffic') : el('p', 'fw-empty', s.problem ? 'Nothing to show until the service answers.' : 'No windows are stored for this range.'));
+        return;
+      }
+      if (chart && chartKey === s.key && selecting()) {
+        waiting = true; held.textContent = 'New data waits until you finish selecting.';
+        return;
+      }
+      const { q } = s.now, rate = M.perSecond(data.totals), change = M.change(s.now, s.before, limits);
+      total.textContent = F.rate(rate);
+      put(delta, 'Average of ' + F.count(BigInt(data.totals.counts.records)) + ' decoded records. ',
+        change.ratio ? el('strong', '', difference(change.ratio, c.compare)) : s.before.why === 'loading' ? '' : NO_CHANGE[change.why] ?? '');
+      const averaged = M.averaged(data.rows), size = q.bucket ? F.duration(q.bucket) : '';
+      plot.classList.toggle('ov-averaged', averaged); // charts #93: hides words that call an average a window
+      const options = {
+        title: 'Decoded records', rows: FlowChart.fromQuery(data.rows, 'records'), from: q.from, to: M.settled(data, q),
+        missing: data.coverage.gaps.filter(g => g.reason !== 'not_yet').map(g => ({ start: Date.parse(g.start_utc), end: Date.parse(g.end_utc) })),
+        prior: s.before.data ? { name: c.compare, rows: FlowChart.fromQuery(s.before.data.rows, 'records'), shift: s.before.shift } : null,
+        onrange: r => { zoom = r; drawGo(); settle(); }
+      };
+      if (chart && chartKey === s.key) chart.update(options);
+      else { chart?.destroy(); zoom = null; chart = FlowChart.create(plot, options); chartKey = s.key; }
+      const high = averaged && M.busiest(data.rows), words = [];
+      if (averaged) {
+        words.push('Each row is an average over up to ' + size + '.');
+        if (high) words.push('Highest ' + size + ' average: ' + F.rate(high.rate) + ', from ' + c.stamp(high.from) + '.');
+        words.push('Shorter changes are not visible at this detail.');
+        if (plot.querySelector('.fc-key-band')) words.push('Shading spans the lowest to the highest average behind each point.');
+        if (BigInt(data.totals.counts.sampling) > 0n) words.push('Some records carried sampling information. Values are not scaled up.');
+      }
+      if (q.shortened) words.push('Starts ' + c.stamp(q.from) + ', because older data is no longer kept.');
+      if (data.coverage.gaps_truncated) words.push('More time is missing than is marked.');
+      averages.textContent = words.join(' ');
+      drawGo();
+    }
+    function difference(ratio, name) {
+      const p = Math.abs(ratio - 1);
+      if (p < 0.005) return 'About the same as the ' + name.toLowerCase() + '.';
+      return (ratio >= 2 ? times(ratio) + ' the ' : F.percent(p, 1) + (ratio > 1 ? ' above the ' : ' below the ')) + name.toLowerCase() + '.';
+    }
+    function drawGo() {
+      const focused = go.contains(document.activeElement), busy = zoom ?? M.busiest(shown.now.data.rows);
+      go.replaceChildren(...busy ? [link(zoom ? 'Investigate this selection' : 'Investigate the busiest time', target(), 'drill')] : []);
+      if (focused) go.querySelector('a')?.focus();
+    }
+    pick.addEventListener('change', () => { compare = pick.value; load(); });
+    from.addEventListener('change', () => { source = from.value; load(); });
+
+    // --- Collector. Freshness is about stored data, whatever range is shown. ---
+    function drawCollector(c) {
+      const s = shown, f = s?.freshness, data = s?.now?.data;
+      const [cls, icon, text] = !f || s.problem ? ['', 'info', s?.loading || !s ? 'Loading' : 'Unknown'] : { fresh: ['fw-good', 'check', 'Up to date'], stale: ['fw-bad', 'error', 'Stopped'], empty: ['fw-warn', 'alert', 'No data yet'] }[f.state];
+      badge.className = 'fw-badge ' + cls;
+      put(badge, UI.icon(icon), text);
+      const counts = data?.totals.counts, accepted = counts && BigInt(counts.datagrams) - BigInt(counts.rejected), bad = counts && BigInt(counts.invalid) + BigInt(counts.missing_template);
+      const judged = data && M.decoding(data.rows, limits), row = (name, value) => el('div', '', el('dt', '', name), el('dd', '', value));
+      put(facts,
+        row('Newest data', !f ? F.count(null) : f.lag_seconds === null ? 'None' : ago(f.lag_seconds)),
+        row('Time covered', data ? F.percent(Math.min(data.totals.covered_seconds, (s.now.q.to - s.now.q.from) / 1000), (s.now.q.to - s.now.q.from) / 1000) : F.count(null)),
+        row('Datagrams', F.count(counts ? BigInt(counts.datagrams) : null)),
+        row('Refused by sender check', F.count(counts ? BigInt(counts.rejected) : null)),
+        row('Not decoded', !counts ? F.count(null) : F.count(bad) + (accepted > 0n ? ' (' + F.percent(bad, accepted) + ')' : '')),
+        data && !judged && data.coverage.state !== 'none' ? row('Decoding check', 'Too little recent data') : null);
+      if (view && !more.firstChild) more.append(link('Collection details', { ...view, page: 'collector' }));
+      if (view) more.firstChild.href = FlowView.link({ ...view, page: 'collector' });
+    }
+
+    // --- Rankings. The list holds still while it is in use. ---
+    let using = false, stale = false, topKey = '';
+    const release2 = () => setTimeout(() => { if (stale && !using && !lists.contains(document.activeElement) && !dead) render(); });
+    lists.addEventListener('pointerenter', () => { using = true; });
+    lists.addEventListener('pointerleave', () => { using = false; release2(); });
+    lists.addEventListener('focusout', release2);
+
+    function drawTop(c) {
+      const s = shown, r = s?.ranks;
+      top.hidden = !(r?.show) || !!s.problem && !r.lists.length;
+      if (top.hidden) { lists.replaceChildren(); chips.replaceChildren(); chips.dataset.for = ''; topKey = ''; return; }
+      const wanted = JSON.stringify([s.key, filter]);
+      const active = Object.entries(filter);
+      put(topNote, [
+        lost ? 'The filter was cleared, because filters are never stored.' : '',
+        active.length ? 'The filter applies to this section and to the investigation. The chart above shows all traffic.' : r.problem ? '' : 'Choose an entry to narrow these lists.',
+        s.sources.length > 1 ? 'Covers all sources.' : ''
+      ].filter(Boolean).join(' '));
+      if (chips.dataset.for !== wanted) {
+        chips.dataset.for = wanted; chips.hidden = !active.length;
+        chips.replaceChildren(...active.map(([k, v]) => button(M.label(k, v[0]) + ' ✕', () => setFilter(M.widen(filter, k)), 'ov-chip')));
+        for (const b of chips.children) b.setAttribute('aria-label', 'Remove filter ' + b.textContent.slice(0, -2));
+      }
+      if (r.problem) {
+        topKey = '';
+        const text = { range: 'Rankings cover at most 24 hours.', expired: 'Detailed records of this time are no longer kept.', unavailable: 'Rankings are not available right now. The rest of the page is not affected.' }[r.problem];
+        lists.replaceChildren(el('p', '', text), ...r.problem === 'range' ? [link('Show the last 24 hours of this range', { ...view, minutes: 1440 })] : []);
+        return;
+      }
+      if (topKey === wanted && (using || lists.contains(document.activeElement))) { stale = true; return; }
+      stale = false;
+      if (!M.same(s.filter, filter) || !r.lists.length) { topKey = ''; lists.replaceChildren(el('div', 'fw-loading', 'Loading rankings')); return; }
+      topKey = wanted;
+      lists.replaceChildren(...r.lists.map(x => list(x, r, c)));
+    }
+    function list(x, r) {
+      const box = el('div', '', el('h3', '', x.title));
+      if (!x.ok) { box.append(el('p', 'fw-muted', TEXT[x.kind]()[0] + '.'), button('Try again', tryNow)); return box; }
+      const d = x.data, all = BigInt(d.totals.records), ol = el('ol');
+      for (const item of d.items) {
+        const n = BigInt(item.totals.records), name = M.label(x.key, item.key), chosen = filter[x.key]?.includes(item.key);
+        const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), fill = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        bar.setAttribute('viewBox', '0 0 100 6'); bar.setAttribute('preserveAspectRatio', 'none'); bar.setAttribute('aria-hidden', 'true');
+        fill.setAttribute('width', all > 0n ? 100 * Number(n) / Number(all) : 0); fill.setAttribute('height', 6);
+        bar.append(fill);
+        const parts = [el('span', 'ov-name', name), el('span', 'ov-value', F.count(n) + ' · ' + F.percent(n, all)), bar];
+        let node;
+        if (chosen) node = el('div', 'ov-item', ...parts);
+        else { node = button('', () => setFilter(M.narrow(filter, x.key, item.key))); node.className = 'ov-item'; node.append(...parts); }
+        ol.append(el('li', '', node));
+      }
+      if (d.items.length) box.append(ol); else box.append(el('p', 'fw-muted', d.coverage.state === 'none' ? 'Unknown for this range.' : 'No matching records.'));
+      const notes = [], left = BigInt(d.without_key), others = BigInt(d.total_keys) - BigInt(d.items.length);
+      if (others > 0n) notes.push(F.count(others) + ' more.');
+      if (left > 0n) notes.push(F.count(left) + ' records without this field.');
+      if (x.key === 'address' && d.items.length) notes.push('A record counts for both of its addresses.');
+      if (d.coverage.reasons.includes('detail_loss')) notes.push('Some detailed records were lost, so counts are too low.');
+      else if (d.coverage.state === 'partial') notes.push('Part of the range is missing.');
+      if (r.shortened) notes.push('Starts slightly later than the chart, because older records are no longer kept.');
+      if (d.sampling.state === 'reported' || d.sampling.state === 'mixed') notes.push('Some records are sampled.');
+      if (notes.length) box.append(el('p', 'fw-muted', notes.join(' ')));
+      return box;
+    }
+
+    render();
+    return {
+      start, now, draw, leave,
+      filter: () => filter, // for the investigation page. Never put it in a URL or in storage.
+      destroy() {
+        dead = true; jobs.stop(); clearTimeout(retry); chart?.destroy(); memory.clear();
+        document.removeEventListener('visibilitychange', onVisible);
+        removeEventListener('pointerup', release); removeEventListener('pointercancel', release);
+        host.replaceChildren();
+      }
+    };
+  }
+  return { create };
+})();
