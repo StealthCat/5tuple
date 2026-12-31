@@ -124,7 +124,7 @@ Both runs start this way.
    python3 -I pilot.py status
    ```
 
-   Write down the container and image IDs. For the baseline, the image ID must equal the one from the smoke test. `ss` must show exactly `<RECEIVER_IP>:2055`.
+   Write down the full container and image IDs. For the baseline, the image ID must equal the one from the smoke test. `ss` must show exactly `<RECEIVER_IP>:2055`.
 6. Wait for one row with `"datagrams":0`. An idle row is expected before export. No automatic restart is configured.
 
    ```sh
@@ -200,29 +200,30 @@ Work through every step. **If one fails, write down which, continue with the ste
    python3 -I pilot.py quiet <TIME>
    ```
 
-   Repeat if needed, but **stop trying 5 minutes after step 1**. A stopped collector cannot show silence. In both cases record "quiet not verified", check the export on the gateway again and go on.
-4. **Stop the collector.** Do this even if the gateway cannot be reached. It sends UDP without waiting for an answer, so a missing receiver does not hold it up.
+   This needs the last two rows to be full, consecutive and empty. Repeat if needed, but **stop trying 5 minutes after step 1**. A stopped collector cannot show silence. In both cases record "quiet not verified", check the export on the gateway again and go on.
+4. **Confirm the container** before stopping it, using the full ID written down at the start:
+
+   ```sh
+   python3 -I pilot.py same <ID>
+   ```
+
+   **If it does not match, do not stop or remove anything on this host.** Skip steps 5 to 7, treat the quiet check and any figures as invalid, continue with step 9 and escalate.
+5. **Stop the collector.** Do this even if the gateway cannot be reached. It sends UDP without waiting for an answer, so a missing receiver does not hold it up.
 
    ```sh
    docker compose -p flowwatch-pilot stop collector
    ```
 
-5. **Keep the figures.** Run [`figures`](#8-figures) and copy the output to the private worksheet **now**. If it fails, record that the run has no valid figures. Do not repair rows by hand.
-6. **Remove the container.** Its ID must be the one written down at the start. This must list only that one:
-
-   ```sh
-   docker ps -a --no-trunc --filter label=com.docker.compose.project=flowwatch-pilot --format '{{.ID}} {{.Status}}'
-   ```
-
-   If it lists anything else, stop here and escalate. The status shows `Exited (0)` after a clean stop. Removal also deletes its logs:
+6. **Keep the figures.** Run [`figures`](#8-figures) and copy the output to the private worksheet **now**. If it fails, record that the run has no valid figures. Do not repair rows by hand.
+7. **Remove the container.** Repeat `same <ID>`. After a clean stop it reports exit code 0. On a mismatch, do not remove anything and escalate. Removal also deletes its logs:
 
    ```sh
    docker compose -p flowwatch-pilot down
    ```
 
-7. **Port.** Confirm UDP 2055 is released with `ss`, and that `unused` passes again.
-8. **Firewall.** Remove only the pilot-specific exception.
-9. **Files.** After the last run, delete `.env` and the checkout. Retire the worksheet per your retention policy.
+8. **Port.** Confirm UDP 2055 is released with `ss`, and that `unused` passes again.
+9. **Firewall.** Remove only the pilot-specific exception.
+10. **Files.** After the last run, and only once nothing is left to escalate, delete `.env` and the checkout. Retire the worksheet per your retention policy.
 
 ## 8. Figures
 
@@ -232,12 +233,12 @@ Give the exact interval. Use the time the export was added and the time just bef
 python3 -I pilot.py figures <START> <END>
 ```
 
-Only full 60-second windows entirely inside the interval count, so preflight, rollback and the short last window are left out. Up to a minute at each end is therefore not covered. The command prints totals and rates, nothing is saved, and it refuses empty, cut-off, malformed, repeated or overlapping rows instead of skipping them.
+Only full 60-second windows entirely inside the interval count, so preflight, rollback and the short last window are left out. Up to a minute at each end is therefore not covered. A window is full if it lasts 60 seconds with less than one second of drift. The command prints totals and rates, nothing is saved, and it refuses empty, cut-off, malformed, repeated, overlapping or future rows instead of skipping them.
 
 Review the [summary fields](summary-v1.md). When reading the result:
 
 - **Rates are 60-second averages.** The highest one is not a one-second peak, and nothing here can show one.
-- **`complete: no`** means time is missing. That time is unknown, not idle.
+- **`complete: no`** means time is missing, including a whole window at either end. That time is unknown, not idle.
 - **Template cadence** is only as precise as the windows. If the longest interval approaches 90 minutes, templates expire in between, and the [collector limits](../collector/README.md) need review. Look for recurring missing-template spikes over several refresh periods.
 - **Record missing fields as unknown.** A zero VLAN count, for instance, means VLAN attribution needs a different source.
 
@@ -320,6 +321,14 @@ def container():
     return ids[0], json.loads(docker("inspect", ids[0]))[0]
 
 
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).timestamp()
+
+
+def full(r):
+    return abs(r["seconds"] - 60) < 1
+
+
 def moment(text):
     m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z", text)
     if not m:
@@ -344,8 +353,10 @@ def rows(cid):
             good = False
         if not good:
             sys.exit("FAIL: line %d is not a valid summary row" % n)
-        if out and end - secs < out[-1]["end"] - 1:
+        if out and (end <= out[-1]["end"] or end - secs <= out[-1]["end"] - 1):
             sys.exit("FAIL: line %d repeats or overlaps an earlier window" % n)
+        if end > now():
+            sys.exit("FAIL: line %d ends in the future. Check the clock" % n)
         out.append(dict(r, end=end, start=end - secs))
     return out
 
@@ -383,26 +394,35 @@ def status():
     settings_ok(env)
     if not c["State"]["Running"] or c["State"]["OOMKilled"] or c["RestartCount"]:
         sys.exit("FAIL: the collector stopped, restarted or ran out of memory")
-    print("OK: running, container", cid[:12], "image", c["Image"][7:19])
+    print("OK: running")
+    print("container:", cid)
+    print("image:", c["Image"])
     print("cpu and memory now:", docker("stats", "--no-stream", "--format", "{{.CPUPerc}} {{.MemUsage}}", cid).strip())
     print("datagrams dropped at the socket:", drops(env))
 
 
+def same(recorded):
+    cid, c = container()
+    if cid != recorded:
+        sys.exit("FAIL: this is not the recorded container. Do not stop or remove it")
+    print("OK: the recorded container,", "running" if c["State"]["Running"] else "stopped with exit code %d" % c["State"]["ExitCode"])
+
+
 def figures(start, stop):
     a, b = moment(start), moment(stop)
-    if b <= a:
-        sys.exit("FAIL: the end is not after the start")
+    if b <= a or b > now():
+        sys.exit("FAIL: the end is not after the start, or lies in the future")
     inside = [r for r in rows(container()[0]) if r["start"] >= a and r["end"] <= b]
-    w = [r for r in inside if abs(r["seconds"] - 60) <= 1]
+    w = [r for r in inside if full(r)]
     if not w:
         sys.exit("FAIL: no full window in that interval")
     holes = [y["start"] - x["end"] for x, y in zip(w, w[1:])]
-    holes = [h for h in holes if h > 1]
+    holes = [h for h in holes if h >= 1]
     edges = [w[0]["start"] - a, b - w[-1]["end"]]
     rate = lambda k: [r[k] / r["seconds"] for r in w]
     seen = [r["end"] for r in w if r["templates"]]
     show = lambda k, v: print("%-42s %s" % (k, v))
-    show("complete", "no" if holes or max(edges) > 61 or len(w) != len(inside) else "yes")
+    show("complete", "no" if holes or max(edges) >= 60 or len(w) != len(inside) else "yes")
     show("interval, seconds", round(b - a))
     show("covered by full windows, seconds", round(sum(r["seconds"] for r in w)))
     show("gaps, count and seconds", "%d, %d" % (len(holes), sum(holes)))
@@ -424,17 +444,18 @@ def quiet(since):
     cid, c = container()
     if not c["State"]["Running"]:
         sys.exit("NOT VERIFIED: the collector is not running, so it cannot show silence")
-    w = [r for r in rows(cid) if r["start"] >= moment(since) and abs(r["seconds"] - 60) <= 1]
-    if len(w) < 2 or datetime.datetime.now(datetime.timezone.utc).timestamp() - w[-1]["end"] > 90:
-        sys.exit("NOT VERIFIED: fewer than two recent full windows since then")
-    if w[-1]["datagrams"] or w[-2]["datagrams"]:
+    a, w = moment(since), rows(cid)[-2:]  # the last two as they are, nothing filtered out
+    if any(r["datagrams"] for r in w if r["start"] >= a):
         sys.exit("NOT QUIET: datagrams still arrive")
+    if (len(w) < 2 or not all(full(r) and r["start"] >= a for r in w)
+            or w[1]["start"] - w[0]["end"] >= 1 or now() - w[1]["end"] > 90):
+        sys.exit("NOT VERIFIED: the last two rows are not recent, full and consecutive since then")
     print("OK: two full windows without datagrams")
 
 
-commands = {"unused": (unused, 0), "config": (config, 0), "status": (status, 0), "figures": (figures, 2), "quiet": (quiet, 1)}
+commands = {"unused": (unused, 0), "config": (config, 0), "status": (status, 0), "same": (same, 1), "figures": (figures, 2), "quiet": (quiet, 1)}
 if len(sys.argv) < 2 or sys.argv[1] not in commands or len(sys.argv) - 2 != commands[sys.argv[1]][1]:
-    sys.exit("usage: pilot.py unused | config | status | figures START END | quiet SINCE   (times as 2026-01-01T00:00:00Z)")
+    sys.exit("usage: pilot.py unused | config | status | same ID | figures START END | quiet SINCE   (times as 2026-01-01T00:00:00Z)")
 try:
     commands[sys.argv[1]][0](*sys.argv[2:])
 except (ValueError, KeyError, TypeError, IndexError):
