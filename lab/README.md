@@ -65,7 +65,7 @@ Traffic only goes between `127.0.0.x` addresses. Each run uses its own Compose p
 
 The brief and contract leave these open. The lab takes the strict reading:
 
-1. `FLOWWATCH_INTERVAL` is required, with no default.
+1. `FLOWWATCH_INTERVAL` is required, with no default. `compose.yaml` currently defaults it to 60s, so two checks fail; see [REPORT.md](REPORT.md).
 2. `FLOWWATCH_BIND` rejects wildcard addresses.
 3. A graceful stop exits 0.
 4. "No addresses in normal logs" covers stderr too, including a startup line such as `listening on 127.0.0.1:2055`.
