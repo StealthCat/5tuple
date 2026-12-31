@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 COUNTERS = ("datagrams", "rejected", "invalid", "missing_template", "templates", "options",
             "records", "ipv4", "ipv6", "vlan", "interfaces", "sampling", "octets")
 KEYS = ("schema", "end_utc", "seconds") + COUNTERS
-_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)")
+_UTC = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|\+00:00)", re.I)
 
 
 class ContractError(ValueError):
@@ -27,7 +27,7 @@ def _constant(name):
 def parse_time(text):
     if not isinstance(text, str) or not _UTC.fullmatch(text):
         raise ContractError("end_utc is not RFC 3339 UTC")
-    whole, frac = re.match(r"([^.Z+]+)(?:\.(\d+))?", text).groups()
+    whole, frac = re.match(r"([^.Z+]+)(?:\.(\d+))?", text.upper()).groups()
     try:
         base = datetime.strptime(whole, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
     except ValueError as e:
@@ -51,18 +51,19 @@ def parse_row(line):
     if type(row["schema"]) is not int or row["schema"] != 1:
         raise ContractError("schema is not 1")
     parse_time(row["end_utc"])
-    if type(row["seconds"]) not in (int, float) or row["seconds"] < 0:
-        raise ContractError("seconds is not a non-negative number")
+    if type(row["seconds"]) not in (int, float) or row["seconds"] <= 0:
+        raise ContractError("seconds is not a number above zero")
     for k in COUNTERS:
-        if type(row[k]) is not int or row[k] < 0:
-            raise ContractError(f"{k} is not a non-negative integer")
+        if type(row[k]) is not int or not 0 <= row[k] < 2**64:
+            raise ContractError(f"{k} is not an unsigned 64-bit integer")
     for k in ("ipv4", "ipv6", "vlan", "interfaces"):
         if row[k] > row["records"]:
             raise ContractError(f"{k} exceeds records")
     if row["sampling"] > row["records"] + row["options"]:
         raise ContractError("sampling exceeds records + options")
-    if row["rejected"] + row["invalid"] > row["datagrams"]:
-        raise ContractError("rejected + invalid exceeds datagrams")
+    for k in ("invalid", "missing_template"):
+        if row[k] > row["datagrams"] - row["rejected"]:
+            raise ContractError(f"{k} exceeds datagrams - rejected")
     return row
 
 

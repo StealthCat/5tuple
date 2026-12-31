@@ -11,6 +11,7 @@ from flowlab.checks import SECTIONS, Lab, addresses
 from flowlab.targets import ProcessTarget
 
 STUB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "stub", "collector.py")
+CASES = os.path.join(os.path.dirname(STUB), "..", "..", "contracts", "summary-v1", "cases.json")
 EXAMPLE = ('{"schema":1,"end_utc":"2026-12-01T12:01:00Z","seconds":60,"datagrams":22,"rejected":1,'
            '"invalid":1,"missing_template":2,"templates":3,"options":1,"records":104,"ipv4":81,"ipv6":22,'
            '"vlan":0,"interfaces":90,"sampling":1,"octets":532400}')
@@ -62,6 +63,27 @@ class Contract(unittest.TestCase):
         for line in ("", "[]", "null", "listening"):
             with self.subTest(line=line), self.assertRaises(contract.ContractError):
                 contract.parse_row(line)
+
+
+class SharedCases(unittest.TestCase):
+    def test_agrees_with_contract_cases(self):
+        """Same verdicts as contracts/summary-v1, except the lab's stricter producer rules."""
+        with open(CASES) as f:
+            cases = json.load(f)
+        cases = cases["cases"] if isinstance(cases, dict) else cases
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case=case.get("name", case["line"][:60])):
+                try:
+                    contract.parse_row(case["line"])
+                    error = None
+                except contract.ContractError as e:
+                    error = str(e)
+                if case["valid"]:
+                    self.assertTrue(error is None or "undocumented keys" in error and "missing keys []" in error
+                                    or error == "row is not compact", error)
+                else:
+                    self.assertIsNotNone(error, case.get("reason"))
 
 
 # Each fault runs one section and must trip these checks.
