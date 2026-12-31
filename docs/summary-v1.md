@@ -24,9 +24,15 @@ Counts are unsigned 64-bit integers, but a JavaScript number is exact only up to
 A browser must do one of these. It must never show the rounded value as exact.
 
 - Read the original digits into a `BigInt`, for example with the `context.source` argument of a `JSON.parse` reviver where available.
-- Check each parsed count with `Number.isSafeInteger`, then report the row as too large to read exactly.
+- Check each parsed count with `Number.isSafeInteger`, then clearly flag any unsupported count. When only `octets` exceeds safe precision, show it as unavailable and keep the other measurements.
 
 Adding many windows can pass the same limit even when each row is safe.
+
+## Window interpretation
+
+- A structurally incomplete or invalid row is excluded and reported with its line number. Never fill missing measurements with zeros.
+- A gap means coverage is unknown. It does not prove a collector restart. No run identifier is required in v1. Any future optional identifier should be opaque, with no device or site identity.
+- The pilot viewer warns when the newest usable window is older than the greater of two minutes and three typical intervals. This is a file freshness policy, independent of schema validity and gateway health.
 
 ## Checking conformance
 

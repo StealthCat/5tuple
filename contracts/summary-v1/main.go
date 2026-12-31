@@ -149,7 +149,7 @@ func checkExample(s *jsonschema.Schema) error {
 	if err != nil {
 		return err
 	}
-	_, rest, ok := strings.Cut(string(b), "```json\n")
+	_, rest, ok := strings.Cut(strings.ReplaceAll(string(b), "\r\n", "\n"), "```json\n")
 	line, _, closed := strings.Cut(rest, "\n```")
 	if !ok || !closed {
 		return errors.New("no JSON example in docs/summary-v1.md")
