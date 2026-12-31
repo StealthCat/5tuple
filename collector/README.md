@@ -99,7 +99,7 @@ Repeated runs on 2026-12-31 with Docker 29.10.2 on Linux gave the same results, 
 | Receiver hangs | All 100,000 records counted in summaries. 65,555 rows held, 33,502 dropped as full, 60 to 63 MB of memory |
 | Receiver resumes | All 66,499 rows counted as sent had arrived, none twice, over 3 connections with 1 unfinished line |
 | Collector stopped while the receiver hangs | Exit within 0.1 s, 9,575 rows discarded and counted |
-| Receiver killed while reading slowly | All 6,000 records counted in summaries. 281 to 294 rows were counted as sent but never read. None arrived twice |
+| Receiver killed while reading slowly | All 6,000 records counted in summaries. Just under 300 rows were counted as sent but never read. None arrived twice |
 | Collector restarted with rows queued | 1,000 rows discarded, none replayed, new session |
 | Socket `0666`, socket `0600` or directory `0700` of another user, directory `0777` | Refused, and rows stayed queued |
 | Directory `0750` with socket `0660` | Connected |
