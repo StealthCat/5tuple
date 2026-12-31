@@ -16,7 +16,7 @@ This takes about 3.5 minutes. Trials run one at a time because parallel runs wou
 - `-mix full` runs one traffic mix: `small`, `full`, `mixed` or `many-templates`.
 - `-image NAME` tests a local Docker image under the limits in `compose.yaml`.
 
-It exits 1 if totals do not add up, if the collector still drops datagrams after its queue has emptied, or if no lossless rate is found. Losses under overload are expected and do not fail the run.
+It exits 1 if totals do not add up, if recovery is not shown (drops or send errors after the queue has emptied), or if no lossless rate is found. Losses under overload are expected and do not fail the run.
 
 ## How it works
 
@@ -36,6 +36,6 @@ Every trial starts a fresh collector with one-second windows.
 | Queue delay | Estimated from queue length, sampled every 2 ms, and the rate served |
 | Drain | Time from the last datagram sent until the queue is empty |
 
-`accounted` means that sent equals received plus kernel drops, and that every counter matches what the received datagrams contained.
+**`accounted` does not trust the collector's own totals.** The number of template and data messages is worked out from separate counters and compared with what the generator sent. Any shortfall must equal the kernel's drops. Without drops, every counter must match the traffic exactly.
 
-**Generator limits are kept apart.** The tool first measures how fast the generator sends to a socket nobody reads. During paced runs, a generator that stalls slows down instead of sending a catch-up burst. A run below 98% of its target rate is marked `generator_limited` and never counts as lossless.
+**Generator limits are kept apart.** The tool first measures how fast the generator sends to a socket nobody reads. During paced runs, a generator that stalls slows down instead of sending a catch-up burst. A run below 98% of its target rate is marked `generator_limited` and never counts as lossless. Reports show the target and the rate actually sent separately.
