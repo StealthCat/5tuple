@@ -14,7 +14,7 @@ const hash = '#page=overview&minutes=60&zone=UTC';
   const browser = await chromium.launch({ executablePath: process.env.FW_BROWSER });
   try {
     const context = await browser.newContext({
-      offline: true, timezoneId: 'Asia/Tokyo', reducedMotion: 'reduce', colorScheme: 'light'
+      offline: true, timezoneId: 'America/New_York', reducedMotion: 'reduce', colorScheme: 'light'
     });
     const page = await context.newPage();
     const errors = [];
@@ -44,6 +44,53 @@ const hash = '#page=overview&minutes=60&zone=UTC';
 
     await page.goto(url);
     assert.equal(page.url(), url + hash);
+    // Keep both occurrences of 01:30 distinct, even if just one field changes.
+    const ny = 'America/New_York';
+    for (const hour of ['05', '06']) {
+      const stop = Date.parse('2026-11-01T' + hour + ':30Z') / 60000;
+      const frozen = url + hash + '&end=' + stop;
+      await page.goto(frozen);
+      await click('range');
+      await select('zone', ny);
+      assert.equal(await page.inputValue('#end'), '2026-11-01T01:30');
+      await select('zone', 'UTC');
+      assert.equal(await page.inputValue('#end'), '2026-11-01T' + hour + ':30');
+      await apply();
+      assert.equal(page.url(), frozen);
+      await click('range');
+      await select('zone', ny);
+      await apply();
+      assert.equal(page.url(), frozen.replace('UTC', 'America%2FNew_York'));
+    }
+    await click('range');
+    const original = page.url();
+    for (const bad of ['2026-11-01T01:45', '2026-03-08T02:30']) {
+      await page.fill('#end', bad);
+      await select('zone', 'UTC');
+      assert.equal(await page.inputValue('#zone'), ny);
+      assert.equal(await page.inputValue('#start'), '2026-11-01T01:30');
+      assert.equal(await page.inputValue('#end'), bad);
+      await focus('end');
+      assert.equal(await page.getAttribute('#end', 'aria-invalid'), 'true');
+      await apply();
+      assert.equal(page.url(), original);
+      assert.equal(await page.getAttribute('#start', 'aria-invalid'), null);
+    }
+    await page.fill('#end', '2026-11-01T02:30');
+    await select('zone', 'UTC');
+    assert.equal(await page.inputValue('#start'), '2026-11-01T05:30');
+    assert.equal(await page.inputValue('#end'), '2026-11-01T07:30');
+    await apply();
+    assert.match(page.url(), /minutes=120&zone=UTC/);
+    await click('range');
+    await select('zone', 'Local');
+    await page.fill('#start', '2026-03-08T01:30');
+    await page.fill('#end', '2026-03-08T03:30');
+    await apply();
+    const spring = Date.parse('2026-03-08T07:30Z') / 60000;
+    assert.equal(page.url(), url + hash.replace('UTC', 'Local') + '&end=' + spring);
+    await page.goto(url + hash);
+    await page.mouse.move(1, 1);
     for (const width of [1440, 768, 360, 320]) {
       await page.setViewportSize({ width, height: 844 });
       await fit();
@@ -119,7 +166,7 @@ const hash = '#page=overview&minutes=60&zone=UTC';
     await select('zone', 'Local');
     await apply();
     assert.equal(await text('toggle'), 'Pause');
-    assert.match(await text('period'), /23:00/);
+    assert.match(await text('period'), /09:00/);
     await page.goBack();
     await page.goBack();
     await page.goBack();

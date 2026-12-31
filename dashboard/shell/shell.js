@@ -109,7 +109,22 @@
 
   $('toggle').onclick = () => go({ ...view, end: view.end === null ? shownEnd : null });
   $('reset').onclick = () => go({ ...defaults });
+  // A repeated wall minute has two possible instants. Only reparse edited fields.
+  const known = new Map();
+  for (const input of [start, end]) {
+    input.oninput = () => {
+      known.delete(input);
+      FlowUI.setError(input, '');
+    };
+  }
+  function endpoint(input) {
+    const value = known.get(input) ?? instant(input.value, editingZone);
+    if (value === null) FlowUI.setError(input, 'Choose a unique, valid minute in this time zone.');
+    return value;
+  }
   function fields(from, to) {
+    known.set(start, from);
+    known.set(end, to);
     start.value = wallTime(from, zone.value);
     end.value = wallTime(to, zone.value);
   }
@@ -136,8 +151,17 @@
   };
   preset.onchange = showCustom;
   zone.onchange = () => {
-    const a = instant(start.value, editingZone), b = instant(end.value, editingZone);
-    if (a !== null && b !== null) fields(a, b);
+    if (preset.value === 'custom') {
+      const a = endpoint(start), b = endpoint(end);
+      if (a === null || b === null) {
+        zone.value = editingZone;
+        (a === null ? start : end).focus();
+        return;
+      }
+      fields(a, b);
+    } else {
+      fields(shownEnd - Number(preset.value), shownEnd);
+    }
     editingZone = zone.value;
     showCustom();
   };
@@ -146,11 +170,8 @@
     const next = { ...view, zone: zone.value, minutes: +preset.value, end: null };
     if (preset.value === 'custom') {
       showCustom();
-      const a = instant(start.value, next.zone), b = instant(end.value, next.zone);
-      const invalid = 'Choose a unique, valid local minute or use UTC.';
-      if (a === null) FlowUI.setError(start, invalid);
-      if (b === null) FlowUI.setError(end, invalid);
-      else if (a !== null) {
+      const a = endpoint(start), b = endpoint(end);
+      if (a !== null && b !== null) {
         if (b <= a) FlowUI.setError(end, 'End must be after start.');
         else if (b > now()) FlowUI.setError(end, 'End cannot be in the future.');
         else if (!FlowView.validRange(a, b)) FlowUI.setError(end, 'Choose up to 30 days within 2000–2099.');
