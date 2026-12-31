@@ -66,6 +66,7 @@ func collect(ctx context.Context, sock *net.UDPConn, exporter netip.Addr, interv
 			c.receive(buf[:n], src, time.Now())
 		}
 		end := time.Now()
+		c.templates.expire(end)
 		c.window.Schema = 1
 		c.window.End = end.UTC()
 		c.window.Seconds = end.Sub(start).Seconds()
