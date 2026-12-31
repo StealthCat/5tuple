@@ -37,9 +37,9 @@ An operator confirms a gateway with `flowwatch-store gateway -verify ID`. Do thi
 
 ## How totals stay correct
 
-- Repeated deliveries are stored, then collapse. Totals are recalculated for whole hours from distinct events, so replays, late arrivals and restarts cannot count twice. There is deliberately no materialized view, because it would count each insert.
-- If one replay key arrives with different content, the first delivery counts. `live_conflicts` lists the key.
-- That still holds when the two deliveries belong to different hours and the first hour is deleted; see [below](#conflicts-across-hours).
+- Writers can only add events to `incoming`. Maintenance checks every replay key and copies the **first** delivery to `events`, which is what views and totals use. So an event becomes visible at the next maintenance run, normally within 10 seconds.
+- Repeats are ignored. If one replay key arrives with different content, `live_conflicts` lists the key and the later delivery is not stored as an event.
+- Totals are recalculated for whole hours, so late arrivals and restarts cannot count twice. There is deliberately no materialized view, because it would count each insert.
 - Traffic is stored as observed and never scaled. Totals are split by sampling state, so unknown sampling stays separate from sampled traffic.
 - `flows_with_bytes` and `flows_with_packets` say how many flows had a counter. Missing counters are not zero.
 - `*_total` counters are stored but never added up.
@@ -47,15 +47,12 @@ An operator confirms a gateway with `flowwatch-store gateway -verify ID`. Do thi
 
 ### Conflicts across hours
 
-Once an hour is deleted, nothing shows which deliveries were in it. A conflicting delivery from another hour could then count as new. Keeping the replay keys longer would solve that, but they are restricted detail that must go within 24 hours. Instead, maintenance does this before deleting an hour:
+Two deliveries of one replay key can name different observation hours, and the first one's hour then expires first. The second must not take its place:
 
-1. From 8 minutes before the deadline, it records the latest export time in the hour. That is a time only, without an exporter or key.
-2. Writers read this before every try and refuse anything exported up to then, because it may repeat a deleted event. They count it as `rejected_possible_replay_of_deleted`.
-3. At least 2 minutes later, it deletes the losing deliveries from other hours, then the hour.
+- **It was already stored:** it cannot, because it never got into `events`. This holds even if maintenance is down and the database deletes the expired hour by itself.
+- **It arrives after the expiry:** nothing shows any more whether it is a repeat. Keeping replay keys longer would tell, but they are restricted detail that must go within 24 hours. Instead, the table `hours` keeps the latest export time per hour, without an exporter or key. Maintenance refuses every event exported up to the latest such time among expired hours, and counts it as `events_refused_as_possible_replay`.
 
-**The cost:** an unrelated event that arrives almost a full retention period late can be refused too. If an exporter sends a flow long after it ended, that window grows by the same delay. Refusing is deliberate: a missing late event is counted and visible, while a double count is not.
-
-After a shorter limit is set, expired hours are hidden at once and deleted about 2 minutes later for the same reason.
+**The cost:** an unrelated event that arrives almost a full retention period late can be refused too. If an exporter sends a flow long after it ended, that window grows by the same delay. This is deliberate: a refused event is counted and visible, while a double count is not.
 
 ## Accounts
 
@@ -63,8 +60,8 @@ Migrations create roles, not users. Give each program its own user with one role
 
 | Role | May |
 |---|---|
-| `flowwatch_writer` | Insert events; read the policy and the last maintenance time |
-| `flowwatch_maintenance` | Read and delete events; replace totals; read the gateway list |
+| `flowwatch_writer` | Insert into `incoming`; read the policy and the last maintenance time |
+| `flowwatch_maintenance` | Check, copy and delete events; replace totals; read the gateway list |
 | `flowwatch_policy` | Change the policy and the gateway list; empty the other tables, but not read them |
 | `flowwatch_read_totals` | Read `live_hourly` and `live_daily` |
 | `flowwatch_read_flows` | Read `live_flows`, `live_conflicts` and `live_unverified_hourly` |

@@ -162,10 +162,10 @@ func TestQueueLimitsAndAccounting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.queue = make(chan queued, 3)
+	w.queue.limit = 3
 	flow := contractLines(t)[1]
 	input := strings.Repeat(flow+"\n", 5) + "{\"TEST-ONLY\":1}\n" + strings.Repeat("x", 3*maxLine) + "\n" + contractLines(t)[0]
-	if err := w.read(context.Background(), strings.NewReader(input)); err != nil {
+	if err := w.read(context.Background(), strings.NewReader(receivedAt(input, time.Now()))); err != nil {
 		t.Fatal(err)
 	}
 	w.settle() // nothing was written, so the three queued events count as dropped
@@ -182,7 +182,7 @@ func TestAdmission(t *testing.T) {
 	}
 	now := time.Date(2026, 1, 2, 12, 30, 0, 0, time.UTC)
 	w.now = func() time.Time { return now }
-	p := rules{policy{RawHours: 24, SinceMilli: now.Add(-23 * time.Hour).UnixMilli()}, now.Add(-20 * time.Hour)}
+	p := policy{RawHours: 24, SinceMilli: now.Add(-23 * time.Hour).UnixMilli()}
 	for _, c := range []struct {
 		name         string
 		at, exported time.Time
@@ -194,14 +194,12 @@ func TestAdmission(t *testing.T) {
 		{"future export", now, now.Add(6 * time.Minute), metrics{RejectedFuture: 1}},
 		{"before enable", now.Add(-23*time.Hour - time.Second), now, metrics{RejectedBeforeEnable: 1}},
 		{"exported before enable", now, now.Add(-23*time.Hour - time.Second), metrics{RejectedBeforeEnable: 1}},
-		{"exported before a deleted hour ended", now, now.Add(-20 * time.Hour), metrics{RejectedUndecidable: 1}},
-		{"exported just after", now, now.Add(-20*time.Hour + time.Second), metrics{}},
 		// Its whole hour expires at 12:00, although the event itself is younger than 24 hours.
 		{"expired", time.Date(2026, 1, 1, 12, 45, 0, 0, time.UTC), now, metrics{RejectedExpired: 1}},
 	} {
 		w.stats = metrics{}
-		batch, rows := w.admit(p, []queued{{event{c.at, c.exported, map[string]any{}}, now}}, make([][]byte, 1))
-		if w.stats != c.want || (len(batch) == 1) != (c.want == metrics{}) || len(rows) != len(batch) {
+		batch := w.admit(p, []queued{{event: event{observed: c.at, exported: c.exported, row: map[string]any{}}}})
+		if w.stats != c.want || (len(batch) == 1) != (c.want == metrics{}) {
 			t.Errorf("%s: %+v, %d admitted", c.name, w.stats, len(batch))
 		}
 	}

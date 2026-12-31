@@ -33,15 +33,28 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 
 ## When things go wrong
 
-- **Database slow, full or down:** the writer retries with growing pauses of up to 10 seconds. An event that has waited 60 seconds is dropped. Retries are safe to repeat.
+- **Database slow, full or down:** the writer retries with growing pauses of up to 10 seconds, until the [deadline](#deadlines) of each event. Retries are safe to repeat.
 - **Queue full:** after 50,000 events, new ones are dropped. `-block` slows the input down instead, for files.
 - **Database refuses a batch** for another reason: the writer counts it and exits.
 - **Writer stopped or crashed:** queued events are lost. Nothing is written to disk. A normal stop allows 5 seconds to finish.
-- **Late events:** accepted until 10 minutes before their hour expires, unless they [may repeat a deleted event](../../storage/clickhouse/README.md#conflicts-across-hours).
+- **Late events:** accepted until 10 minutes before their hour expires, unless they [may repeat an expired event](../../storage/clickhouse/README.md#conflicts-across-hours).
 - **Export time** more than 5 minutes ahead, or before storage was turned on: refused.
 - **Clock differs from the database by more than 20 seconds:** maintenance refuses to run, so the writer stops too.
 
-The writer prints its totals to standard error every minute and at exit, with fixed names and never any input. `received` equals the sum of `written`, `capabilities_skipped`, `rejected_*` and `dropped_*` at exit. `maintain` reports `rows_expired_before_rollup` if events expired before they were counted. Replays count as `written`, because the writer cannot read events.
+The writer prints its totals to standard error every minute and at exit, with fixed names and never any input. `received` equals the sum of `written`, `capabilities_skipped`, `rejected_*` and `dropped_*` at exit. `maintain` reports `rows_expired_before_rollup` if events expired before they were counted.
+
+## Deadlines
+
+| Deadline | Counted from | Enforced |
+|---|---|---|
+| 60 seconds in memory | The original `received_utc`, so time in the collector's queue counts too. A receipt time in the future counts as now | On arrival, once a second in the queue, before every try, and during pauses and requests, which end at the earliest deadline in the batch |
+| Retention | The start of the observation hour, under every limit that applied since. The writer stops 10 minutes earlier | Before every try, with the policy read again each time. A retry carries the expiry of the current policy |
+
+An event exactly at its deadline is refused. No retry, delay or reconnect extends either deadline. The collector stops sending after 55 seconds, which leaves at least 5 for the writer. Its own retention check counts from the observation itself, so the writer's is always the stricter one.
+
+If a request is cut off at a deadline, the event counts as dropped although the database may still have stored it. A file of old records is refused for the same reason: its receipt times are too old.
+
+`written` means that the database accepted a row, not that it was new. Only `maintain` can tell, and reports `events_admitted`, `events_repeated`, `events_conflicting`, `events_expired_before_check` and `events_refused_as_possible_replay`.
 
 ## Check
 
@@ -49,7 +62,7 @@ The writer prints its totals to standard error every minute and at exit, with fi
 go vet ./... && go test -race -count=1 ./...
 ```
 
-With Docker, this also tests against disposable ClickHouse containers on loopback. It takes about 80 seconds:
+With Docker, this also tests against disposable ClickHouse containers on loopback. It takes about 90 seconds. The image is pinned by digest:
 
 ```bash
 FLOWWATCH_INTEGRATION=1 go test -count=1 -v ./...
@@ -68,7 +81,10 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Replay, late arrival, restart | Totals unchanged by a full replay, new maintenance process and forced merges; a late event counts once; conflicts are listed and excluded |
 | Reconciliation | Tiers agree; a deliberately wrong total is found |
 | Expiry | Events present 6 minutes before their deadline and deleted 4 minutes before; totals outlive them; a straggler does not damage them |
-| Conflict across hours | The first delivery still counts alone after its hour is deleted, with maintenance restarted every 20 seconds through the last 9 minutes. A repeat arriving later is refused. The test fails if either protection is removed |
+| Conflict across hours | The first delivery still counts alone after its hour is deleted, with maintenance restarted every 20 seconds through the last 9 minutes. A repeat arriving later is refused |
+| Maintenance down through an expiry | The TTL deletes the first delivery's hour. Events, hourly and daily totals stay right before and after maintenance returns, whether the conflict came before or during the outage |
+| Check interrupted | Same result after stopping behind each step, with more deliveries arriving before the next run |
+| Deadlines in the writer | Delayed delivery, retries, a hanging database and a shorter policy between two tries, each with several events of different age |
 | Unverified exporters | Never in a stored total and not readable by the totals role. Verifying and taking it back moves the totals; nothing is left after 24 hours |
 | Changing limits | Without any maintenance run, 24 → 2 → 24 hours hides a three-hour-old event at once and for good, and 30 → 3 → 30 days does the same to totals. New events for the expired hour are refused |
 | Deadlines | The database and the program agree for 10 random policy histories and every hour or day in range |
@@ -77,10 +93,10 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Files | Gone from disk about 60 seconds after deletion |
 | Database killed during writing | All 20,000 events stored and counted once after a restart |
 | Disk full | Events refused, retried and counted as dropped; totals and deletion still work; writing resumes when space returns |
-| Migrations | Same schema and grants after stopping behind each of 50 statements and running again |
+| Migrations | Same schema and grants after stopping behind each of 59 statements and running again |
 | Access | Each role is denied everything outside its job |
 | Logs | A marker address is in no log or text file, even after a failing query that names it |
-| Size and speed | 57 bytes per event; about 13,000 events per second for one writer; 0.6 seconds to total 500,000 events |
+| Size and speed | 57 bytes per event; about 12,000 events per second for one writer; 2.4 seconds to check and total 500,000 events, 22 to 28 seconds for 4 million |
 
 ## Not tested
 
@@ -90,5 +106,4 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 
 ## Known limits
 
-- If maintenance is down while an hour expires and the database deletes that hour by itself, a conflicting delivery already stored in another hour can be counted. The writer has stopped by then, so nothing new gets in.
-- "First" delivery follows the writer's clock. If the clock is set back between two runs, a later conflicting delivery can win.
+- "First" is the first delivery that maintenance checked. Within one maintenance run it follows the writer's clock, so if that was set back between two starts, a later conflicting delivery can win.

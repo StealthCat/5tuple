@@ -19,14 +19,20 @@ type maintainer struct {
 	since    int64  // when storage was last turned on, as of the last run
 	// clockSkew is the largest accepted difference from the database's clock.
 	clockSkew time.Duration
+	sliceRows uint64 // see admit
 }
 
 func newMaintainer(db *client) *maintainer {
-	return &maintainer{db: db, now: time.Now, built: map[int64]uint64{}, clockSkew: 20 * time.Second}
+	return &maintainer{db: db, now: time.Now, built: map[int64]uint64{}, clockSkew: 20 * time.Second, sliceRows: 500000}
 }
 
 type maintenanceResult struct {
 	Purged         bool   `json:"purged"`
+	Admitted       uint64 `json:"events_admitted"`
+	Repeated       uint64 `json:"events_repeated"`
+	Conflicting    uint64 `json:"events_conflicting"`
+	Expired        uint64 `json:"events_expired_before_check"`
+	Undecidable    uint64 `json:"events_refused_as_possible_replay"` // of an expired event
 	HoursBuilt     int    `json:"hours_built"`
 	DaysBuilt      int    `json:"days_built"`
 	Dropped        int    `json:"partitions_dropped"`
@@ -49,26 +55,118 @@ func (m *maintainer) drop(ctx context.Context, table string, start int64) error 
 	return m.db.exec(ctx, fmt.Sprintf("ALTER TABLE flowwatch.%s DROP PARTITION ID '%d'", table, start), nil)
 }
 
-// firstDelivery reads each event once: for a replay key, the first row accepted.
-// Rows sharing a key share the export time, so only hours that overlap in export
-// time need reading. Reading in key order keeps memory use low.
-const firstDelivery = `SELECT exporter_id,
-		argMin(tuple(hour, direction, sampling, bytes_delta, packets_delta, observed_at), ingest_order) AS f
-	FROM flowwatch.events
-	WHERE export_at BETWEEN (SELECT min(export_at) FROM flowwatch.events WHERE hour = toDateTime({hour:UInt32}, 'UTC'))
-		AND (SELECT max(export_at) FROM flowwatch.events WHERE hour = toDateTime({hour:UInt32}, 'UTC'))
-		AND observed_at >= fromUnixTimestamp64Milli({since:Int64}, 'UTC')
-	GROUP BY exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index
-	HAVING f.1 = toDateTime({hour:UInt32}, 'UTC')`
+const replayKey = "exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index"
+
+// admit moves what writers inserted to the events table: the first delivery of each
+// replay key, and nothing that has expired or may repeat an expired event. If it is
+// interrupted, "checking" keeps its rows and the next run finishes the work with the
+// same result.
+func (m *maintainer) admit(ctx context.Context, p policy, r *maintenanceResult) error {
+	incoming, err := m.partitions(ctx, "incoming")
+	if err != nil {
+		return err
+	}
+	for _, e := range incoming {
+		if err := m.db.exec(ctx, fmt.Sprintf("ALTER TABLE flowwatch.incoming MOVE PARTITION ID '%d' TO TABLE flowwatch.checking", e.Start), nil); err != nil {
+			return err
+		}
+	}
+	checking, err := m.partitions(ctx, "checking")
+	if err != nil || len(checking) == 0 {
+		return err
+	}
+
+	now := m.now()
+	// From here on an hour counts as gone, whether or not it is deleted yet.
+	gone := func(start int64) bool {
+		return !now.Before(p.deadline(events, time.Unix(start, 0).UTC()).Add(-sealMargin))
+	}
+	type hour struct{ Start, Until int64 }
+	known, err := query[hour](ctx, m.db, `SELECT toInt64(toUnixTimestamp(hour)) AS Start, toInt64(toUnixTimestamp(max(exported_until))) AS Until
+		FROM flowwatch.hours GROUP BY hour`, nil)
+	if err != nil {
+		return err
+	}
+	var until int64
+	for _, h := range known {
+		if gone(h.Start) {
+			until = max(until, h.Until)
+		}
+	}
+	var open []string
+	for _, e := range checking {
+		if !gone(e.Start) {
+			open = append(open, fmt.Sprint(e.Start))
+		}
+	}
+
+	const current = `(has({open:Array(UInt32)}, toUnixTimestamp(hour)) AND observed_at >= fromUnixTimestamp64Milli({since:Int64}, 'UTC')
+		AND export_at >= toDateTime(fromUnixTimestamp64Milli({since:Int64}, 'UTC')))`
+	const decidable = "export_at > toDateTime({until:UInt32}, 'UTC')"
+	const limits = " SETTINGS max_threads = 2, max_memory_usage = 1000000000, max_bytes_before_external_sort = 300000000"
+	ps := params{"open": "[" + strings.Join(open, ",") + "]", "since": p.SinceMilli, "until": until}
+	type counts struct{ Total, Expired, Undecidable uint64 }
+	n, err := query[counts](ctx, m.db, "SELECT count() AS Total, countIf(NOT "+current+") AS Expired, countIf("+current+" AND NOT "+decidable+`) AS Undecidable
+		FROM flowwatch.checking`, ps)
+	if err != nil {
+		return err
+	}
+	if len(n) != 1 {
+		return errors.New("unexpected reply from ClickHouse")
+	}
+	const accept = " WHERE " + current + " AND " + decidable
+	// The export times come first, so that they are known even if this stops here and
+	// the database deletes the events by itself later.
+	if err := m.db.exec(ctx, "INSERT INTO flowwatch.hours SELECT hour, max(export_at) FROM flowwatch.checking"+accept+" GROUP BY hour", ps); err != nil {
+		return err
+	}
+	// Work in slices, so that a backlog cannot exceed the memory limit. All deliveries
+	// of a replay key are in the same slice.
+	var rows, admitted, conflicting uint64
+	for _, e := range checking {
+		rows += e.Rows
+	}
+	ps["slices"] = rows/m.sliceRows + 1
+	const slice = "cityHash64(" + replayKey + ") % {slices:UInt64} = {slice:UInt64}"
+	const stored = " FROM flowwatch.events WHERE (" + replayKey + ") IN (SELECT " + replayKey + " FROM flowwatch.checking WHERE " + slice + ")"
+	for i := range rows/m.sliceRows + 1 {
+		ps["slice"] = i
+		n, err := m.db.insert(ctx, "INSERT INTO flowwatch.events SELECT * FROM flowwatch.checking"+accept+" AND "+slice+
+			" AND ("+replayKey+") NOT IN (SELECT "+replayKey+stored+") ORDER BY "+replayKey+", ingest_order LIMIT 1 BY "+replayKey+limits, ps)
+		if err != nil {
+			return err
+		}
+		admitted += n
+		n, err = m.db.insert(ctx, "INSERT INTO flowwatch.conflicts SELECT "+replayKey+`, c.content_hash, least(c.hour, e.hour), least(c.expires_at, e.expires_at)
+			FROM (SELECT * FROM flowwatch.checking`+accept+" AND "+slice+`) AS c
+			INNER JOIN (SELECT `+replayKey+", content_hash, hour, expires_at"+stored+") AS e USING ("+replayKey+`)
+			WHERE c.content_hash != e.content_hash`+limits, ps)
+		if err != nil {
+			return err
+		}
+		conflicting += n
+	}
+	if err := m.db.exec(ctx, "TRUNCATE TABLE flowwatch.checking", nil); err != nil {
+		return err
+	}
+	r.Admitted, r.Conflicting, r.Expired, r.Undecidable = admitted, conflicting, n[0].Expired, n[0].Undecidable
+	if accepted := admitted + conflicting + n[0].Expired + n[0].Undecidable; accepted < n[0].Total {
+		r.Repeated = n[0].Total - accepted
+	}
+	return nil
+}
 
 func (m *maintainer) buildHour(ctx context.Context, hour, dayExpires int64, p policy) error {
 	return m.db.exec(ctx, `INSERT INTO flowwatch.hourly
-		SELECT toStartOfDay(f.1) AS day, f.1 AS hour, exporter_id, f.2, f.3, count(), count(f.4), count(f.5),
-			sum(toUInt128(ifNull(f.4, 0))), sum(toUInt128(ifNull(f.5, 0))), {version:UInt64}, toDateTime({expires:UInt32}, 'UTC')
-		FROM (`+firstDelivery+`) WHERE has({ids:Array(UUID)}, exporter_id) GROUP BY f.1, exporter_id, f.2, f.3
-		SETTINGS optimize_aggregation_in_order = 1, max_threads = 2, max_memory_usage = 1000000000`,
+		SELECT toStartOfDay(hour) AS day, hour, exporter_id, direction, sampling, count(), count(bytes_delta), count(packets_delta),
+			sum(toUInt128(ifNull(bytes_delta, 0))), sum(toUInt128(ifNull(packets_delta, 0))), {version:UInt64}, toDateTime({expires:UInt32}, 'UTC')
+		FROM flowwatch.events FINAL`+countedEvents+` GROUP BY hour, exporter_id, direction, sampling
+		SETTINGS max_threads = 2, max_memory_usage = 1000000000`,
 		params{"hour": hour, "ids": m.gateways, "since": p.SinceMilli, "version": m.now().UnixNano(), "expires": dayExpires})
 }
+
+const countedEvents = ` WHERE hour = toDateTime({hour:UInt32}, 'UTC') AND has({ids:Array(UUID)}, exporter_id)
+	AND observed_at >= fromUnixTimestamp64Milli({since:Int64}, 'UTC')`
 
 func (m *maintainer) buildDay(ctx context.Context, day, expires int64) error {
 	return m.db.exec(ctx, `INSERT INTO flowwatch.daily
@@ -119,49 +217,6 @@ func (m *maintainer) dropUnverified(ctx context.Context) error {
 	return nil
 }
 
-// closeHour prepares an hour for deletion and reports whether it may go. It records
-// the latest export time in the hour, waits until every writer has seen that, and
-// then deletes what conflicts with the hour from other hours. Otherwise a later
-// delivery would count as the first once the real first one is gone.
-func (m *maintainer) closeHour(ctx context.Context, hour int64, writersStopped bool) (bool, error) {
-	type state struct{ Until, Known, At int64 }
-	rows, err := query[state](ctx, m.db, `SELECT
-		(SELECT toInt64(toUnixTimestamp(max(export_at))) FROM flowwatch.events WHERE hour = toDateTime({hour:UInt32}, 'UTC')) AS Until,
-		toInt64(toUnixTimestamp(max(exported_until))) AS Known, toUnixTimestamp64Milli(max(closed_at)) AS At
-		FROM flowwatch.closed WHERE hour = toDateTime({hour:UInt32}, 'UTC')`, params{"hour": hour})
-	if err != nil {
-		return false, err
-	}
-	if len(rows) != 1 {
-		return false, errors.New("unexpected reply from ClickHouse")
-	}
-	now := m.now().UnixMilli()
-	if r := rows[0]; r.At == 0 || r.Until > r.Known {
-		if err := m.db.exec(ctx, `INSERT INTO flowwatch.closed SELECT toDateTime({hour:UInt32}, 'UTC'), toDateTime({until:UInt32}, 'UTC'),
-			fromUnixTimestamp64Milli({at:Int64}, 'UTC'), false`, params{"hour": hour, "until": r.Until, "at": now}); err != nil {
-			return false, err
-		}
-		if !writersStopped {
-			return false, nil
-		}
-	} else if !writersStopped && now-r.At < closeWait.Milliseconds() {
-		return false, nil
-	}
-	const key = "exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index"
-	const losers = ` WHERE hour != toDateTime({hour:UInt32}, 'UTC') AND (` + key + `) IN (
-		SELECT ` + key + ` FROM flowwatch.events
-		WHERE export_at BETWEEN (SELECT min(export_at) FROM flowwatch.events WHERE hour = toDateTime({hour:UInt32}, 'UTC'))
-			AND (SELECT max(export_at) FROM flowwatch.events WHERE hour = toDateTime({hour:UInt32}, 'UTC'))
-		GROUP BY ` + key + `
-		HAVING uniqExact(hour) > 1 AND argMin(hour, ingest_order) = toDateTime({hour:UInt32}, 'UTC'))`
-	const limits = " SETTINGS optimize_aggregation_in_order = 1, max_threads = 2, max_memory_usage = 1000000000"
-	n, err := m.count(ctx, "SELECT count() AS N FROM flowwatch.events"+losers+limits, params{"hour": hour})
-	if err == nil && n > 0 {
-		err = m.db.exec(ctx, "ALTER TABLE flowwatch.events DELETE"+losers+" SETTINGS mutations_sync = 1", params{"hour": hour})
-	}
-	return err == nil, err
-}
-
 const day = 24 * time.Hour
 
 func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
@@ -198,36 +253,22 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 	if err := m.dropUnverified(ctx); err != nil {
 		failed = append(failed, err)
 	}
-	// Writers stop when maintenance does. Allow a minute for a last try.
-	recent, err := m.count(ctx, `SELECT count() AS N FROM flowwatch.maintenance
-		WHERE completed_at BETWEEN fromUnixTimestamp64Milli({from:Int64}, 'UTC') AND fromUnixTimestamp64Milli({to:Int64}, 'UTC')`,
-		params{"from": m.now().Add(-maintenanceLimit - time.Minute).UnixMilli(), "to": m.now().Add(time.Minute).UnixMilli()})
-	if err != nil {
-		return r, err
+	// A failure here must not stop expiry below.
+	if err := m.admit(ctx, p, &r); err != nil {
+		failed = append(failed, err)
 	}
 
 	stored, err := m.partitions(ctx, "events")
 	if err != nil {
 		return r, err
 	}
-	type entry struct{ Hour int64 }
-	rows, err := query[entry](ctx, m.db, "SELECT DISTINCT toInt64(toUnixTimestamp(hour)) AS Hour FROM flowwatch.closed WHERE deleted", nil)
-	if err != nil {
-		return r, err
-	}
-	deleted := map[int64]bool{}
-	for _, h := range rows {
-		deleted[h.Hour] = true
-	}
-
 	// Rebuild hours with new rows, but never in the last minute before expiry. Once
-	// rows start to go, recalculating an hour would lose history. A failure here
-	// must not stop expiry below.
+	// rows start to go, recalculating an hour would lose history.
 	changed := map[time.Time]bool{}
 	for _, e := range stored {
 		hour := time.Unix(e.Start, 0).UTC()
 		d := hour.Truncate(day)
-		if deleted[e.Start] || m.built[e.Start] == e.Block || !now.Before(p.deadline(events, hour).Add(-time.Minute)) || !now.Before(p.deadline(hourly, d)) {
+		if m.built[e.Start] == e.Block || !now.Before(p.deadline(events, hour).Add(-time.Minute)) || !now.Before(p.deadline(hourly, d)) {
 			continue
 		}
 		if err := m.buildHour(ctx, e.Start, p.deadline(hourly, d).Unix(), p); err != nil {
@@ -255,29 +296,12 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 	}
 
 	for _, e := range stored {
+		// Go early once every row is counted. Otherwise keep trying until the deadline,
+		// which always wins.
 		expires := p.deadline(events, time.Unix(e.Start, 0).UTC())
-		if !deleted[e.Start] && now.Before(expires.Add(-closeMargin)) {
-			continue
-		}
 		complete := m.built[e.Start] == e.Block
-		if !deleted[e.Start] {
-			closed, err := m.closeHour(ctx, e.Start, recent == 0)
-			if err != nil {
-				failed = append(failed, err)
-				closed = !now.Before(expires) // the deadline wins over exact totals
-			}
-			// Go early once every row is counted. Otherwise keep trying until the
-			// deadline, which always wins.
-			if !closed || now.Before(expires.Add(-sealMargin)) || !complete && now.Before(expires) {
-				continue
-			}
-			// Mark the hour first. A straggling insert would otherwise bring the
-			// partition back and replace the full rollup with a partial one.
-			if err := m.db.exec(ctx, `INSERT INTO flowwatch.closed SELECT toDateTime({hour:UInt32}, 'UTC'), max(exported_until), max(closed_at), true
-				FROM flowwatch.closed WHERE hour = toDateTime({hour:UInt32}, 'UTC')`, params{"hour": e.Start}); err != nil {
-				failed = append(failed, err)
-				continue
-			}
+		if now.Before(expires.Add(-sealMargin)) || !complete && now.Before(expires) {
+			continue
 		}
 		if err := m.drop(ctx, "events", e.Start); err != nil {
 			failed = append(failed, err)
@@ -289,7 +313,7 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 		delete(m.built, e.Start)
 		r.Dropped++
 	}
-	for table, t := range map[string]tier{"hourly": hourly, "daily": daily} {
+	for table, t := range map[string]tier{"conflicts": events, "hourly": hourly, "daily": daily} {
 		parts, err := m.partitions(ctx, table)
 		if err != nil {
 			failed = append(failed, err)
@@ -356,8 +380,8 @@ func (m *maintainer) reconcile(ctx context.Context) (compared int, bad []mismatc
 	}
 	for _, e := range events {
 		err := compare("events-hourly", time.Unix(e.Start, 0).UTC().Format(time.RFC3339),
-			`SELECT toString(tuple(count(), count(f.4), count(f.5), sum(toUInt128(ifNull(f.4, 0))), sum(toUInt128(ifNull(f.5, 0))))) AS T FROM (`+firstDelivery+`)
-			WHERE has({ids:Array(UUID)}, exporter_id) SETTINGS optimize_aggregation_in_order = 1`,
+			`SELECT toString(tuple(count(), count(bytes_delta), count(packets_delta), sum(toUInt128(ifNull(bytes_delta, 0))), sum(toUInt128(ifNull(packets_delta, 0))))) AS T
+			FROM flowwatch.events FINAL`+countedEvents,
 			"SELECT "+totals+" AS T FROM flowwatch.hourly FINAL WHERE hour = toDateTime({hour:UInt32}, 'UTC')",
 			params{"hour": e.Start, "ids": ids, "since": p.SinceMilli})
 		if err != nil {

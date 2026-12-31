@@ -42,7 +42,8 @@ func TestMeasure(t *testing.T) {
 	w := s.writer(now)
 	w.batchSize = 5000 // the default
 	began := time.Now()
-	if err := feed(w, input.String()); err != nil {
+	w.queueAge = day // the receipt times are part of the measurement
+	if err := feedAsIs(w, input.String()); err != nil {
 		t.Fatal(err)
 	}
 	took := time.Since(began)
@@ -50,16 +51,17 @@ func TestMeasure(t *testing.T) {
 		t.Fatalf("%+v", w.metrics())
 	}
 	t.Logf("written: %d events, %.0f per second", n, n/took.Seconds())
-	size := "SELECT round(sum(bytes_on_disk) / sum(rows), 1), count() FROM system.parts WHERE active AND database = 'flowwatch' AND table = 'events'"
-	t.Logf("events, bytes per row and parts as written: %s", s.value("test_admin", size))
+	size := "SELECT round(sum(bytes_on_disk) / sum(rows), 1), count() FROM system.parts WHERE active AND database = 'flowwatch' AND table = "
+	t.Logf("incoming, bytes per row and parts: %s", s.value("test_admin", size+"'incoming'"))
 	m := s.maintainer(now)
 	began = time.Now()
 	result := s.maintain(m)
-	t.Logf("rollup of %d hours: %s", result.HoursBuilt, time.Since(began).Round(time.Millisecond))
+	t.Logf("check of %d events and rollup of %d hours: %s", result.Admitted, result.HoursBuilt, time.Since(began).Round(time.Millisecond))
 	s.expect("test_read_totals", "SELECT sum(flows) FROM flowwatch.live_hourly", fmt.Sprint(n))
+	t.Logf("events, bytes per row and parts: %s", s.value("test_admin", size+"'events'"))
 	if err := s.admin.exec(context.Background(), "OPTIMIZE TABLE flowwatch.events FINAL", nil); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("events, bytes per row and parts when merged: %s", s.value("test_admin", size))
+	t.Logf("events, bytes per row and parts when merged: %s", s.value("test_admin", size+"'events'"))
 	t.Logf("container memory: %s", docker(t, "stats", "--no-stream", "--format", "{{.MemUsage}}", s.container))
 }

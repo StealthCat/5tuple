@@ -80,6 +80,26 @@ type params map[string]any
 
 // do runs one statement. Values travel as parameters, never inside the SQL.
 func (c *client) do(ctx context.Context, sql string, p params, body []byte) ([]byte, error) {
+	out, _, err := c.send(ctx, sql, p, body)
+	return out, err
+}
+
+// insert runs an INSERT ... SELECT and returns the number of rows written.
+func (c *client) insert(ctx context.Context, sql string, p params) (uint64, error) {
+	_, header, err := c.send(ctx, sql, p, nil)
+	if err != nil {
+		return 0, err
+	}
+	var summary struct {
+		Written uint64 `json:"written_rows,string"`
+	}
+	if json.Unmarshal([]byte(header.Get("X-ClickHouse-Summary")), &summary) != nil {
+		return 0, errors.New("unexpected reply from ClickHouse")
+	}
+	return summary.Written, nil
+}
+
+func (c *client) send(ctx context.Context, sql string, p params, body []byte) ([]byte, http.Header, error) {
 	v := url.Values{"wait_end_of_query": {"1"}}
 	for name, value := range p {
 		v.Set("param_"+name, fmt.Sprint(value))
@@ -91,23 +111,23 @@ func (c *client) do(ctx context.Context, sql string, p params, body []byte) ([]b
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url+"?"+v.Encode(), bytes.NewReader(payload))
 	if err != nil {
-		return nil, errors.New("cannot build request")
+		return nil, nil, errors.New("cannot build request")
 	}
 	req.Header.Set("X-ClickHouse-User", c.user)
 	req.Header.Set("X-ClickHouse-Key", c.password)
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, errors.New("cannot reach ClickHouse")
+		return nil, nil, errors.New("cannot reach ClickHouse")
 	}
 	defer res.Body.Close()
 	out, err := io.ReadAll(res.Body)
 	if err != nil {
-		return nil, errors.New("connection to ClickHouse was lost")
+		return nil, nil, errors.New("connection to ClickHouse was lost")
 	}
 	if code := res.Header.Get("X-ClickHouse-Exception-Code"); res.StatusCode != http.StatusOK || code != "" {
-		return nil, &dbError{res.StatusCode, code}
+		return nil, nil, &dbError{res.StatusCode, code}
 	}
-	return out, nil
+	return out, res.Header, nil
 }
 
 func (c *client) exec(ctx context.Context, sql string, p params) error {

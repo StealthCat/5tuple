@@ -1,10 +1,10 @@
 -- Views run as this account. Nobody can sign in with it.
 CREATE USER IF NOT EXISTS flowwatch_view_owner IDENTIFIED WITH no_password HOST NONE;
 GRANT SELECT ON flowwatch.events TO flowwatch_view_owner;
+GRANT SELECT ON flowwatch.conflicts TO flowwatch_view_owner;
 GRANT SELECT ON flowwatch.hourly TO flowwatch_view_owner;
 GRANT SELECT ON flowwatch.daily TO flowwatch_view_owner;
 GRANT SELECT ON flowwatch.policy TO flowwatch_view_owner;
-GRANT SELECT ON flowwatch.closed TO flowwatch_view_owner;
 GRANT SELECT ON flowwatch.cutoffs TO flowwatch_view_owner;
 GRANT SELECT ON flowwatch.gateways TO flowwatch_view_owner;
 GRANT SELECT ON flowwatch.live_flows TO flowwatch_view_owner;
@@ -33,16 +33,9 @@ WHERE revision > (SELECT maxIf(revision, NOT enabled) FROM flowwatch.policy);
 CREATE OR REPLACE VIEW flowwatch.live_flows
 DEFINER = flowwatch_view_owner SQL SECURITY DEFINER
 AS SELECT * EXCEPT (content_hash, ingest_order, expires_at)
-FROM
-(
-    -- Pick the first delivery before hiding expired hours. The other way round, a
-    -- conflicting later delivery would take the place of a hidden first one.
-    SELECT * FROM flowwatch.events
-    WHERE observed_at >= (SELECT argMax(enabled_since, revision) FROM flowwatch.policy)
-    ORDER BY ingest_order
-    LIMIT 1 BY exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index
-)
-WHERE hour > (SELECT events FROM flowwatch.cutoffs) AND hour NOT IN (SELECT hour FROM flowwatch.closed WHERE deleted);
+FROM flowwatch.events FINAL
+WHERE hour > (SELECT events FROM flowwatch.cutoffs)
+    AND observed_at >= (SELECT argMax(enabled_since, revision) FROM flowwatch.policy);
 
 -- Totals of all other exporters. They may describe one person's device, so they are
 -- calculated from the events on every read, never stored, and go when the events go.
@@ -57,11 +50,10 @@ GROUP BY hour, exporter_id, direction, sampling;
 CREATE OR REPLACE VIEW flowwatch.live_conflicts
 DEFINER = flowwatch_view_owner SQL SECURITY DEFINER
 AS SELECT exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index,
-    uniqExact(content_hash) AS versions
-FROM flowwatch.events
-WHERE hour > (SELECT events FROM flowwatch.cutoffs) AND hour NOT IN (SELECT hour FROM flowwatch.closed WHERE deleted)
-GROUP BY exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index
-HAVING versions > 1;
+    uniqExact(content_hash) + 1 AS versions
+FROM flowwatch.conflicts
+WHERE hour > (SELECT events FROM flowwatch.cutoffs)
+GROUP BY exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index;
 
 CREATE OR REPLACE VIEW flowwatch.live_hourly
 DEFINER = flowwatch_view_owner SQL SECURITY DEFINER
@@ -79,16 +71,18 @@ WHERE day > (SELECT daily FROM flowwatch.cutoffs)
 
 -- The writer cannot read, change or delete events.
 CREATE ROLE IF NOT EXISTS flowwatch_writer;
-GRANT INSERT ON flowwatch.events TO flowwatch_writer;
+GRANT INSERT ON flowwatch.incoming TO flowwatch_writer;
 GRANT SELECT ON flowwatch.policy TO flowwatch_writer;
 GRANT SELECT ON flowwatch.maintenance TO flowwatch_writer;
-GRANT SELECT ON flowwatch.closed TO flowwatch_writer;
 
 CREATE ROLE IF NOT EXISTS flowwatch_maintenance;
-GRANT SELECT, ALTER DELETE, TRUNCATE ON flowwatch.events TO flowwatch_maintenance;
+GRANT SELECT, ALTER DELETE, TRUNCATE ON flowwatch.incoming TO flowwatch_maintenance;
+GRANT SELECT, INSERT, TRUNCATE ON flowwatch.checking TO flowwatch_maintenance;
+GRANT SELECT, INSERT, ALTER DELETE, TRUNCATE ON flowwatch.events TO flowwatch_maintenance;
+GRANT SELECT, INSERT, ALTER DELETE, TRUNCATE ON flowwatch.conflicts TO flowwatch_maintenance;
+GRANT SELECT, INSERT, TRUNCATE ON flowwatch.hours TO flowwatch_maintenance;
 GRANT SELECT, INSERT, ALTER DELETE, TRUNCATE ON flowwatch.hourly TO flowwatch_maintenance;
 GRANT SELECT, INSERT, ALTER DELETE, TRUNCATE ON flowwatch.daily TO flowwatch_maintenance;
-GRANT SELECT, INSERT, TRUNCATE ON flowwatch.closed TO flowwatch_maintenance;
 GRANT SELECT ON flowwatch.policy TO flowwatch_maintenance;
 GRANT SELECT ON flowwatch.gateways TO flowwatch_maintenance;
 GRANT SELECT, INSERT ON flowwatch.maintenance TO flowwatch_maintenance;
@@ -96,10 +90,13 @@ GRANT SELECT ON system.parts TO flowwatch_maintenance;
 
 CREATE ROLE IF NOT EXISTS flowwatch_policy;
 GRANT SELECT, INSERT ON flowwatch.policy TO flowwatch_policy;
+GRANT TRUNCATE ON flowwatch.incoming TO flowwatch_policy;
+GRANT TRUNCATE ON flowwatch.checking TO flowwatch_policy;
 GRANT TRUNCATE ON flowwatch.events TO flowwatch_policy;
+GRANT TRUNCATE ON flowwatch.conflicts TO flowwatch_policy;
+GRANT TRUNCATE ON flowwatch.hours TO flowwatch_policy;
 GRANT TRUNCATE ON flowwatch.hourly TO flowwatch_policy;
 GRANT TRUNCATE ON flowwatch.daily TO flowwatch_policy;
-GRANT TRUNCATE ON flowwatch.closed TO flowwatch_policy;
 GRANT SELECT, INSERT ON flowwatch.gateways TO flowwatch_policy;
 
 -- For the API: viewers get totals of verified gateways. Anything that may lead to a

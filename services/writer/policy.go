@@ -145,7 +145,7 @@ func setGateway(ctx context.Context, db *client, id string, verified bool, now t
 }
 
 func purge(ctx context.Context, db *client) error {
-	for _, table := range []string{"events", "hourly", "daily", "closed"} {
+	for _, table := range []string{"incoming", "checking", "events", "conflicts", "hourly", "daily", "hours"} {
 		if err := db.exec(ctx, "TRUNCATE TABLE flowwatch."+table, nil); err != nil {
 			return err
 		}

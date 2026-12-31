@@ -44,6 +44,7 @@ var (
 type event struct {
 	observed time.Time
 	exported time.Time
+	received time.Time      // by the collector
 	row      map[string]any // column values, except those set at insert time
 }
 
@@ -150,7 +151,7 @@ func parseEvent(schema *jsonschema.Schema, line []byte) (event, error) {
 	}
 	row["export_at"] = dateTime(exported)
 
-	e := event{observed: exported, exported: exported.Truncate(time.Second), row: row}
+	e := event{observed: exported, exported: exported.Truncate(time.Second), received: received, row: row}
 	row["observed_from"] = "export"
 	var start, end time.Time
 	for _, f := range []struct {

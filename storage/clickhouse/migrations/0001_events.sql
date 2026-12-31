@@ -1,10 +1,13 @@
 -- Raw flow v1 events. Restricted activity data: at most 24 hours.
 --
+-- Events pass through three tables. Writers insert into "incoming". Maintenance moves
+-- them to "checking", and copies to "events" only the first delivery of each replay
+-- key. A conflicting delivery never gets into "events", so it cannot take the place of
+-- the first one when that expires, however it is deleted. Only "events" can be read.
+--
 -- All rows of an hour share one partition and one expiry, so an hour is always
--- deleted whole. Repeated deliveries of an event collapse during merges, keeping
--- the first. Rows that share a replay key but differ in content are all kept, so
--- that a conflict stays visible.
-CREATE TABLE IF NOT EXISTS flowwatch.events
+-- deleted whole.
+CREATE TABLE IF NOT EXISTS flowwatch.incoming
 (
     exporter_id UUID,
     session_id UUID,
@@ -79,17 +82,43 @@ CREATE TABLE IF NOT EXISTS flowwatch.policy
 ENGINE = MergeTree
 ORDER BY revision;
 
--- Hours that are about to be deleted, or have been. Once its events are gone, nothing
--- can show whether an event exported by then repeats one of them with a different
--- observation hour, so the writer refuses such events. Holds times only.
-CREATE TABLE IF NOT EXISTS flowwatch.closed
+CREATE TABLE IF NOT EXISTS flowwatch.checking AS flowwatch.incoming;
+
+CREATE TABLE IF NOT EXISTS flowwatch.events AS flowwatch.incoming;
+
+-- On a full disk, new events are refused first. What is already here can be finished.
+ALTER TABLE flowwatch.events MODIFY SETTING min_free_disk_ratio_to_perform_insert = 0;
+
+-- Deliveries that share a replay key with an event but differ in content. A row
+-- expires with the earlier of the two.
+CREATE TABLE IF NOT EXISTS flowwatch.conflicts
+(
+    exporter_id UUID,
+    session_id UUID,
+    observation_domain UInt32,
+    export_at DateTime('UTC'),
+    sequence UInt32,
+    set_index UInt16,
+    record_index UInt16,
+    content_hash UInt64,
+    hour DateTime('UTC'),
+    expires_at DateTime('UTC')
+)
+ENGINE = ReplacingMergeTree
+PARTITION BY toUnixTimestamp(hour)
+ORDER BY (exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index, content_hash)
+TTL expires_at DELETE
+SETTINGS ttl_only_drop_parts = 1, merge_with_ttl_timeout = 600, old_parts_lifetime = 60;
+
+-- The latest export time per observation hour, recorded before the events are. Once an
+-- hour has expired, nothing can show whether an event exported by then repeats one of
+-- it, so maintenance refuses such events. Holds times only.
+CREATE TABLE IF NOT EXISTS flowwatch.hours
 (
     hour DateTime('UTC'),
-    exported_until DateTime('UTC') COMMENT 'Latest export time among the events of the hour',
-    closed_at DateTime64(3, 'UTC'),
-    deleted Bool COMMENT 'Never show or count this hour again'
+    exported_until SimpleAggregateFunction(max, DateTime('UTC'))
 )
-ENGINE = MergeTree
+ENGINE = AggregatingMergeTree
 ORDER BY hour
 TTL hour + INTERVAL 40 DAY DELETE;
 

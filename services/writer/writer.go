@@ -22,10 +22,6 @@ const (
 	sealMargin = 5 * time.Minute
 	// Refuse events earlier than that, so that they still get rolled up.
 	acceptMargin = 2 * sealMargin
-	// Between these two, record which exports the hour contains. The writer checks
-	// that record before every try, so after closeWait no try can have missed it.
-	closeMargin = 8 * time.Minute
-	closeWait   = 2 * time.Minute
 	// The writer stops if expiry has not been enforced for this long.
 	maintenanceLimit = 5 * time.Minute
 )
@@ -41,8 +37,6 @@ type metrics struct {
 	RejectedExpired      uint64 `json:"rejected_expired"`
 	RejectedFuture       uint64 `json:"rejected_future"`
 	RejectedBeforeEnable uint64 `json:"rejected_before_enable"`
-	// Exported before a deleted hour ended, so it may repeat a deleted event.
-	RejectedUndecidable uint64 `json:"rejected_possible_replay_of_deleted"`
 
 	DroppedQueueFull uint64 `json:"dropped_queue_full"`
 	DroppedTooOld    uint64 `json:"dropped_too_long_in_queue"`
@@ -55,7 +49,7 @@ type metrics struct {
 
 type queued struct {
 	event
-	at time.Time // when it entered the queue
+	deadline time.Time // when it must have left memory
 }
 
 type writer struct {
@@ -65,12 +59,12 @@ type writer struct {
 
 	batchSize int
 	batchWait time.Duration
-	queueAge  time.Duration // events are dropped after waiting this long
+	queueAge  time.Duration // time in memory since the collector received the record
 	timeout   time.Duration // per request
 	backoff   time.Duration // first retry delay
 	block     bool          // wait for room instead of dropping, for offline files
 
-	queue chan queued
+	queue *queue
 	stop  chan struct{} // closed to finish what is queued and return
 	order uint64
 
@@ -84,7 +78,7 @@ func newWriter(db *client) (*writer, error) {
 		return nil, err
 	}
 	return &writer{db: db, schema: schema, now: time.Now, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
-		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, queue: make(chan queued, 50000), stop: make(chan struct{})}, nil
+		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, queue: newQueue(50000), stop: make(chan struct{})}, nil
 }
 
 func (w *writer) count(update func(*metrics)) {
@@ -101,7 +95,7 @@ func (w *writer) metrics() metrics {
 
 // read fills the queue until the input ends or ctx is cancelled.
 func (w *writer) read(ctx context.Context, r io.Reader) error {
-	defer close(w.queue)
+	defer w.queue.close()
 	b := bufio.NewReaderSize(r, maxLine)
 	for ctx.Err() == nil {
 		line, err := b.ReadSlice('\n')
@@ -124,18 +118,8 @@ func (w *writer) read(ctx context.Context, r io.Reader) error {
 			w.count(func(m *metrics) { m.Capabilities++ })
 		case parsed != nil:
 			w.count(func(m *metrics) { m.RejectedInvalid++ })
-		case w.block:
-			select {
-			case w.queue <- queued{e, w.now()}:
-			case <-ctx.Done():
-				w.count(func(m *metrics) { m.DroppedDisabled++ })
-			}
 		default:
-			select {
-			case w.queue <- queued{e, w.now()}:
-			default:
-				w.count(func(m *metrics) { m.DroppedQueueFull++ })
-			}
+			w.enqueue(ctx, e)
 		}
 		if err != nil && err != io.EOF {
 			return errors.New("cannot read input")
@@ -144,22 +128,35 @@ func (w *writer) read(ctx context.Context, r io.Reader) error {
 	return nil
 }
 
-var errDisabled = errors.New("detailed storage is disabled")
-
-// rules decide which events may be stored.
-type rules struct {
-	policy
-	closedUntil time.Time // see flowwatch.closed
+// enqueue adds an event with its deadline. The limit covers the collector's queue too,
+// so it counts from the original receipt. A receipt time in the future gains nothing.
+func (w *writer) enqueue(ctx context.Context, e event) {
+	now := w.now()
+	from := now
+	if e.received.Before(now) {
+		from = e.received
+	}
+	q := queued{e, from.Add(w.queueAge)}
+	if !now.Before(q.deadline) {
+		w.count(func(m *metrics) { m.DroppedTooOld++ })
+		return
+	}
+	switch w.queue.put(ctx, q, w.block) {
+	case errQueueFull:
+		w.count(func(m *metrics) { m.DroppedQueueFull++ })
+	case nil:
+	default:
+		w.count(func(m *metrics) { m.DroppedDisabled++ })
+	}
 }
 
-// permitted returns the current rules, or an error if writing must stop. A database that
+var errDisabled = errors.New("detailed storage is disabled")
+
+// permitted returns the policy, or an error if writing must stop. A database that
 // cannot be reached is a different error and may be retried.
-func (w *writer) permitted(ctx context.Context) (rules, error) {
-	ctx, cancel := context.WithTimeout(ctx, w.timeout)
-	defer cancel()
-	var p rules
-	var err error
-	if p.policy, err = loadPolicy(ctx, w.db); err != nil {
+func (w *writer) permitted(ctx context.Context) (policy, error) {
+	p, err := loadPolicy(ctx, w.db)
+	if err != nil {
 		return p, err
 	}
 	if !p.Enabled || p.check() != nil {
@@ -177,59 +174,41 @@ func (w *writer) permitted(ctx context.Context) (rules, error) {
 	if len(rows) != 1 || w.now().Sub(time.UnixMilli(rows[0].At)) > maintenanceLimit {
 		return p, errors.Join(errDisabled, errors.New("maintenance has not run in the last 5 minutes, so expiry is not enforced"))
 	}
-	type closed struct {
-		Until int64 `json:"until"`
-	}
-	until, err := query[closed](ctx, w.db, "SELECT toInt64(toUnixTimestamp(max(exported_until))) AS until FROM flowwatch.closed", nil)
-	if err != nil {
-		return p, err
-	}
-	if len(until) != 1 {
-		return p, errors.New("unexpected reply from ClickHouse")
-	}
-	p.closedUntil = time.Unix(until[0].Until, 0)
 	return p, nil
 }
 
 // run writes batches until the queue is closed or stopped, and empty. If storage is or becomes
 // disabled it discards the queue and returns an error.
 func (w *writer) run(ctx context.Context) error {
-	for open := true; open; {
-		var batch []queued
-		timer := time.NewTimer(w.batchWait)
-	fill:
-		for len(batch) < w.batchSize {
+	// Events also expire while an earlier batch is being retried.
+	sweeping, cancel := context.WithCancel(ctx)
+	swept := make(chan struct{})
+	defer func() { cancel(); <-swept }()
+	go func() {
+		defer close(swept)
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
 			select {
-			case q, ok := <-w.queue:
-				if !ok {
-					open = false
-					break fill
-				}
-				batch = append(batch, q)
-			case <-timer.C:
-				break fill
-			case <-w.stop:
-				select {
-				case q, ok := <-w.queue:
-					if ok {
-						batch = append(batch, q)
-						continue
-					}
-				default:
-				}
-				open = false
-				break fill
+			case <-tick.C:
+				n := w.queue.expire(w.now())
+				w.count(func(m *metrics) { m.DroppedTooOld += uint64(n) })
+			case <-sweeping.Done():
+				return
 			}
 		}
-		timer.Stop()
-		if len(batch) == 0 {
-			continue
+	}()
+	for {
+		batch, more := w.queue.take(w.batchSize, w.batchWait, w.stop)
+		if len(batch) > 0 {
+			if err := w.deliver(ctx, batch); err != nil {
+				return err
+			}
 		}
-		if err := w.deliver(ctx, batch); err != nil {
-			return err
+		if !more {
+			return nil
 		}
 	}
-	return nil
 }
 
 // settle counts everything not otherwise accounted for as dropped. Call it once,
@@ -237,35 +216,42 @@ func (w *writer) run(ctx context.Context) error {
 func (w *writer) settle() {
 	w.count(func(m *metrics) {
 		m.DroppedDisabled += m.Received - m.Written - m.Capabilities - m.RejectedInvalid - m.RejectedExpired -
-			m.RejectedFuture - m.RejectedBeforeEnable - m.RejectedUndecidable - m.DroppedQueueFull - m.DroppedTooOld - m.DroppedRefused - m.DroppedDisabled
+			m.RejectedFuture - m.RejectedBeforeEnable - m.DroppedQueueFull - m.DroppedTooOld - m.DroppedRefused - m.DroppedDisabled
 	})
 }
 
-// deliver retries one batch until it is stored, refused or too old. A retry sends
-// identical rows, which the database collapses if an earlier try did succeed.
+// deliver retries one batch until it is stored, refused or too old. Neither a wait nor
+// a request outlasts the first deadline in the batch. An event whose request was cut
+// off may still have been stored. That is harmless: maintenance ignores repeats.
 func (w *writer) deliver(ctx context.Context, batch []queued) error {
-	rows := make([][]byte, len(batch)) // encoded once, so that retries are identical
 	delay := w.backoff
 	for {
-		p, err := w.permitted(ctx)
+		if batch = w.expire(batch); len(batch) == 0 {
+			return nil
+		}
+		attempt, cancel := context.WithTimeout(ctx, min(w.timeout, w.untilDeadline(batch)))
+		p, err := w.permitted(attempt)
 		if errors.Is(err, errDisabled) {
+			cancel()
 			w.count(func(m *metrics) { m.DroppedDisabled += uint64(len(batch)) })
 			return err
 		}
-		if batch, rows = w.expire(batch, rows); len(batch) == 0 {
-			return nil
-		}
 		if err == nil {
-			if batch, rows = w.admit(p, batch, rows); len(batch) == 0 {
+			// The policy is new on every try, and so is the expiry stored with a row.
+			// Checking the policy took time, so look at the deadlines again.
+			if batch = w.admit(p, w.expire(batch)); len(batch) == 0 {
+				cancel()
 				return nil
 			}
-			attempt, cancel := context.WithTimeout(ctx, w.timeout)
-			_, err = w.db.do(attempt, "INSERT INTO flowwatch.events FORMAT JSONEachRow", nil, bytes.Join(rows, nil))
-			cancel()
-			if err == nil {
-				w.count(func(m *metrics) { m.Batches++; m.Written += uint64(len(batch)) })
-				return nil
+			var body []byte
+			if body, err = encode(batch); err == nil {
+				_, err = w.db.do(attempt, "INSERT INTO flowwatch.incoming FORMAT JSONEachRow", nil, body)
 			}
+		}
+		cancel()
+		if err == nil {
+			w.count(func(m *metrics) { m.Batches++; m.Written += uint64(len(batch)) })
+			return nil
 		}
 		if ctx.Err() != nil {
 			w.count(func(m *metrics) { m.DroppedDisabled += uint64(len(batch)) })
@@ -276,32 +262,55 @@ func (w *writer) deliver(ctx context.Context, batch []queued) error {
 			return err
 		}
 		w.count(func(m *metrics) { m.Retries++ })
-		select {
-		case <-time.After(delay/2 + rand.N(delay/2+1)):
-		case <-ctx.Done():
+		// Drop events when their time comes, not when the pause ends.
+		for pause := delay/2 + rand.N(delay/2+1); pause > 0; {
+			step := min(pause, max(w.untilDeadline(batch), time.Millisecond))
+			select {
+			case <-time.After(step):
+			case <-ctx.Done():
+			}
+			pause -= step
+			if batch = w.expire(batch); len(batch) == 0 || ctx.Err() != nil {
+				break
+			}
 		}
 		delay = min(2*delay, 10*time.Second)
 	}
 }
 
-// expire drops events that have waited too long.
-func (w *writer) expire(batch []queued, rows [][]byte) ([]queued, [][]byte) {
-	n, now := 0, w.now()
-	for i, q := range batch {
-		if now.Sub(q.at) > w.queueAge {
-			w.count(func(m *metrics) { m.DroppedTooOld++ })
-			continue
+// untilDeadline is the time left for the batch as a whole.
+func (w *writer) untilDeadline(batch []queued) time.Duration {
+	first := batch[0].deadline
+	for _, q := range batch {
+		if q.deadline.Before(first) {
+			first = q.deadline
 		}
-		batch[n], rows[n] = q, rows[i]
-		n++
 	}
-	return batch[:n], rows[:n]
+	return first.Sub(w.now())
 }
 
-// admit applies the retention policy and encodes the rows that pass.
-func (w *writer) admit(p rules, batch []queued, rows [][]byte) ([]queued, [][]byte) {
-	n, now := 0, w.now()
-	for i, q := range batch {
+// expire drops events that have reached their deadline.
+func (w *writer) expire(batch []queued) []queued {
+	kept := keepFresh(batch, w.now())
+	w.count(func(m *metrics) { m.DroppedTooOld += uint64(len(batch) - len(kept)) })
+	return kept
+}
+
+func encode(batch []queued) ([]byte, error) {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	for _, q := range batch {
+		if err := e.Encode(q.row); err != nil {
+			return nil, &dbError{} // cannot happen with validated rows; do not retry
+		}
+	}
+	return b.Bytes(), nil
+}
+
+// admit applies the retention policy and completes the rows that pass.
+func (w *writer) admit(p policy, batch []queued) []queued {
+	kept, now := batch[:0], w.now()
+	for _, q := range batch {
 		expires := p.deadline(events, q.hour())
 		switch {
 		case q.observed.After(now.Add(maxSkew)), q.exported.After(now.Add(maxSkew)):
@@ -313,22 +322,13 @@ func (w *writer) admit(p rules, batch []queued, rows [][]byte) ([]queued, [][]by
 		case q.observed.Before(p.since()), q.exported.Before(p.since().Truncate(time.Second)):
 			w.count(func(m *metrics) { m.RejectedBeforeEnable++ })
 			continue
-		case !q.exported.After(p.closedUntil):
-			w.count(func(m *metrics) { m.RejectedUndecidable++ })
-			continue
 		}
-		if rows[i] == nil {
+		if q.row["ingest_order"] == nil { // the same on every retry
 			w.order = max(w.order+1, uint64(now.UnixNano()))
-			q.row["ingest_order"], q.row["expires_at"] = w.order, dateTime(expires)
-			b, err := json.Marshal(q.row)
-			if err != nil {
-				w.count(func(m *metrics) { m.RejectedInvalid++ })
-				continue
-			}
-			rows[i] = append(b, '\n')
+			q.row["ingest_order"] = w.order
 		}
-		batch[n], rows[n] = q, rows[i]
-		n++
+		q.row["expires_at"] = dateTime(expires)
+		kept = append(kept, q)
 	}
-	return batch[:n], rows[:n]
+	return kept
 }
