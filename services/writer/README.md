@@ -50,7 +50,7 @@ The writer prints its totals to standard error every minute and at exit, with fi
 | 60 seconds in memory | The original `received_utc`, so time in the collector's queue counts too. A receipt time in the future counts as now | On arrival, once a second in the queue, before every try, and during pauses and requests, which end at the earliest deadline in the batch |
 | Retention | The start of the observation hour, under every limit that applied since. The writer stops 10 minutes earlier | Before every try, with the policy read again each time. A retry carries the expiry of the current policy |
 
-An event exactly at its deadline is refused. No retry, delay or reconnect extends either deadline. The collector stops sending after 55 seconds, which leaves at least 5 for the writer. Its own retention check counts from the observation itself, so the writer's is always the stricter one.
+An event exactly at its deadline is refused. No retry, delay or reconnect extends either deadline. The collector stops sending after 55 seconds, which leaves at least 5 for the writer. Its own retention check counts from the observation itself, so with the same limit the writer's is stricter.
 
 If a request is cut off at a deadline, the event counts as dropped although the database may still have stored it. A file of old records is refused for the same reason: its receipt times are too old.
 
