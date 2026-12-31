@@ -1,0 +1,189 @@
+'use strict';
+// Run over file://, with external traffic disabled and a fixed synthetic clock.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { chromium } = require('playwright');
+
+const root = path.join(__dirname, '..');
+const url = pathToFileURL(path.join(root, 'index.html')).href;
+const initial = new Date('2026-12-01T14:00:01Z');
+const hash = '#page=overview&minutes=60&zone=UTC';
+
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.FW_BROWSER });
+  try {
+    const context = await browser.newContext({
+      offline: true, timezoneId: 'Asia/Tokyo', reducedMotion: 'reduce', colorScheme: 'light'
+    });
+    const page = await context.newPage();
+    const errors = [];
+    page.setDefaultTimeout(4000);
+    page.on('request', r => { if (!r.url().startsWith('file:')) errors.push('unexpected network request'); });
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    await page.clock.setFixedTime(initial);
+    async function shot(name) {
+      await page.mouse.move(1, 1);
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({
+        path: path.join(root, 'screenshots', name + '.png'),
+        animations: 'disabled', fullPage: !/^(range|drawer)-/.test(name)
+      });
+    }
+    const focus = id => page.waitForFunction(want => document.activeElement.id === want, id);
+    const select = (id, value) => page.selectOption('#' + id, value);
+    const apply = () => page.click('#picker [type="submit"]');
+    const click = id => page.click('#' + id);
+    const text = id => page.textContent('#' + id);
+    const fit = async () => {
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+        [...document.querySelectorAll('dialog[open]')].every(d => d.scrollWidth <= d.clientWidth + 1)),
+      'overflow at ' + page.viewportSize().width);
+    };
+
+    await page.goto(url);
+    assert.equal(page.url(), url + hash);
+    for (const width of [1440, 768, 360, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await fit();
+      if (width !== 320) {
+        await page.evaluate(() => document.activeElement.blur());
+        await shot(width);
+      }
+      if (width < 900) {
+        await click('menu');
+        await fit();
+        if (width === 360) await shot('drawer-360');
+        await page.keyboard.press('Escape');
+        await focus('menu');
+      }
+      await click('range');
+      await select('preset', 'custom');
+      await fit();
+      await page.keyboard.press('Escape');
+      await focus('range');
+    }
+
+    await click('menu');
+    await page.click('#drawer a[data-page="collector"]');
+    await focus('title');
+    assert.equal(await text('title'), 'Collector health');
+    assert.equal(await page.locator('#drawer [aria-current]').textContent(), 'Collector');
+    await click('menu');
+    await click('mobile-settings');
+    await select('theme', 'dark');
+    await page.keyboard.press('Escape');
+    await focus('menu');
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.click('.fw-brand');
+    await click('range');
+    await select('preset', 'custom');
+    await select('zone', 'America/New_York');
+    assert.equal(await page.inputValue('#start'), '2026-12-01T08:00');
+    assert.equal(await page.inputValue('#end'), '2026-12-01T09:00');
+    await shot('range-768');
+    await page.focus('#start');
+    await page.keyboard.press('Alt+Shift+P');
+    assert.equal(await text('toggle'), 'Pause');
+    await page.fill('#start', '2026-12-01T09:01');
+    await apply();
+    await focus('end');
+    assert.match(await text('end-error'), /after start/);
+    assert.equal(await page.getAttribute('#end', 'aria-invalid'), 'true');
+    await page.fill('#start', '2026-10-01T08:00');
+    await apply();
+    assert.match(await text('end-error'), /30 days/);
+    await page.fill('#start', '2026-12-01T08:30');
+    await page.fill('#end', '2026-12-01T09:10');
+    await apply();
+    assert.match(await text('end-error'), /future/);
+    await page.fill('#end', '2026-12-01T08:55');
+    await apply();
+    await focus('range');
+    assert.equal(await text('toggle'), 'Resume');
+    assert.equal(await text('fresh'), 'Stale view');
+    assert.match(await text('period'), /08:30.*08:55/);
+    const custom = page.url();
+    const total = await text('total');
+    await page.reload();
+    assert.equal(page.url(), custom);
+    await click('range');
+    await select('zone', 'UTC');
+    await apply();
+    assert.equal(await text('total'), total);
+    assert.match(await text('period'), /13:30.*13:55/);
+    await click('toggle');
+    await click('range');
+    assert.equal(await page.inputValue('#preset'), '25');
+    await select('zone', 'Local');
+    await apply();
+    assert.equal(await text('toggle'), 'Pause');
+    assert.match(await text('period'), /23:00/);
+    await page.goBack();
+    await page.goBack();
+    await page.goBack();
+    assert.equal(page.url(), custom);
+    await page.goForward();
+    assert.match(await text('period'), /13:30.*13:55/);
+
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await click('reset');
+    assert.equal(page.url(), url + hash);
+    await page.keyboard.press('Alt+Shift+T');
+    await focus('preset');
+    await select('preset', '1440');
+    await apply();
+    await focus('range');
+    assert.match(page.url(), /minutes=1440/);
+    await page.keyboard.press('Alt+Shift+R');
+    assert.equal(page.url(), url + hash);
+    await page.keyboard.press('Alt+Shift+P');
+    const paused = await text('period');
+    assert.match(paused, /Paused/);
+    await page.clock.setFixedTime(new Date('2026-12-01T14:04:01Z'));
+    await page.waitForFunction(() => document.querySelector('#fresh').textContent === 'Stale view');
+    assert.equal(await text('period'), paused);
+    await click('toggle');
+    assert.match(await text('period'), /14:04/);
+    await page.clock.setFixedTime(new Date('2026-12-01T14:05:01Z'));
+    await page.waitForFunction(() => document.querySelector('#period').textContent.includes('14:05'));
+    const before = await text('total');
+    await click('drill');
+    assert.equal(await text('title'), 'Investigation');
+    assert.match(page.url(), /minutes=5.*end=/);
+    assert.equal(await page.locator('#rows .stat').count(), 5);
+    await shot('investigate-1440');
+    await page.clock.setFixedTime(new Date('2026-12-01T14:10:01Z'));
+    await page.goBack();
+    await focus('drill');
+    assert.equal(await text('total'), before);
+    await page.goForward();
+    assert.equal(await text('title'), 'Investigation');
+    await page.click('.fw-nav [data-page="collector"]');
+    assert.equal(await text('title'), 'Collector health');
+    assert.match(page.url(), /minutes=5.*end=/);
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(url + '#page=investigate&minutes=43200&zone=America%2FNew_York');
+    await page.waitForFunction(() => document.querySelector('#period').textContent.includes('New York'));
+    await fit();
+    await page.goto(url + '#page=collector&minutes=1&end=60000000&zone=UTC');
+    await page.waitForURL(url + '#page=collector&minutes=60&zone=UTC');
+    await page.goto(url + '#page=constructor&token=TEST-ONLY&search=private&minutes=0&zone=nope');
+    await page.waitForURL(url + hash);
+    assert.doesNotMatch(await page.content(), /TEST-ONLY/);
+    await page.goto(url + '?token=TEST-ONLY#page=collector&minutes=15&search=private');
+    await page.waitForURL(url + '#page=collector&minutes=15&zone=UTC');
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage)), ['flowwatch.theme']);
+    await click('source');
+    await page.click('#sources a');
+    assert.equal(page.url(), new URL('../index.html', url).href);
+    await page.goBack();
+    await page.waitForSelector('#title');
+    assert.equal(await text('title'), 'Collector health');
+    assert.deepEqual(errors, []);
+    console.log('Offline navigation, ranges, time zones, history, privacy, focus and screenshots passed.');
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
