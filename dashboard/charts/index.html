@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'">
+<title>Traffic history · FlowWatch</title>
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/components.css">
+<link rel="stylesheet" href="chart.css">
+<script src="../ui/ui.js"></script>
+<script defer src="chart.js"></script>
+<script defer src="demo.js"></script>
+</head>
+<body>
+<header class="fw-header"><div class="fw-header__bar">
+  <span class="fw-brand"><img src="../ui/mark.svg" alt="">FlowWatch</span>
+  <div class="fw-header__tools">Synthetic demo</div>
+</div></header>
+<main class="fw-main fw-stack">
+  <div class="fw-row fw-row--between">
+    <h1>Traffic history</h1>
+    <div class="fw-row">
+      <button class="fw-button" aria-pressed="true" id="day">24 hours</button>
+      <button class="fw-button" aria-pressed="false" id="month">30 days</button>
+      <label><span class="fw-sr">Theme</span><select class="fw-input" data-fw-theme>
+        <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select></label>
+    </div>
+  </div>
+  <section id="history" aria-label="Record rate"></section>
+  <p class="fw-muted">Hatching marks missing time. Short bars mark partial windows. Sampled records appear as observed, without extrapolation.</p>
+</main>
+</body>
+</html>
