@@ -18,11 +18,10 @@ const (
 	templateLifetime = 90 * time.Minute
 	streamIdle       = 30 * time.Minute
 
-	// A sequence number that moves back, or ahead by more than this, does not
-	// continue the stream. A datagram exported up to maxLate seconds earlier
-	// than the previous one is treated as reordered instead.
-	maxSequenceGap = 1 << 24
-	maxLate        = 60
+	// UDP reordering moves a sequence number back by a few records and an
+	// export time by a few seconds. A fresh counter beyond either is a restart.
+	reorderRecords = 4096
+	reorderSeconds = 60
 )
 
 // A stream is one observation domain within one UDP source port's transport
@@ -68,7 +67,7 @@ func (s *templateStore) expire(now time.Time) {
 				delete(st.templates, id)
 			}
 		}
-		if (len(st.templates) == 0 && now.Sub(st.resetAt) > maxLate*time.Second) || now.Sub(st.seen) > streamIdle {
+		if (len(st.templates) == 0 && now.Sub(st.resetAt) > reorderSeconds*time.Second) || now.Sub(st.seen) > streamIdle {
 			delete(s.streams, key)
 		}
 	}
@@ -83,25 +82,41 @@ func (s *templateStore) begin(key streamKey, sequence, exported uint32, now time
 		return m
 	}
 	// A delayed pre-restart announcement can have a larger sequence number.
-	if !st.resetAt.IsZero() && now.Sub(st.resetAt) <= maxLate*time.Second && exported < st.resetTime && st.resetTime-exported <= maxLate {
+	if !st.resetAt.IsZero() && now.Sub(st.resetAt) <= reorderSeconds*time.Second && exported < st.resetTime && st.resetTime-exported <= reorderSeconds {
 		m.late = true
 		return m
 	}
-	if sequence == st.sequence && exported < st.exported && st.exported-exported <= maxLate {
-		// Template-only messages can have the same sequence number.
-		m.late = true
+	if st.restarted(sequence, exported) {
+		m.reset = true
+		return m // its template IDs may now mean something else
 	}
-	if sequence-st.sequence > maxSequenceGap {
-		if exported <= st.exported && st.exported-exported <= maxLate {
-			m.late = true
-		} else {
-			// The exporter restarted. Its template IDs may now mean something else.
-			m.reset = true
-			return m
-		}
-	}
+	m.late = st.late(sequence, exported)
 	m.stream = st
 	return m
+}
+
+// restarted reports whether a header shows that the exporter process started
+// again on the same port. Only a counter near zero counts, so exporters with
+// slightly unordered or interleaved counters keep their templates.
+func (st *stream) restarted(sequence, exported uint32) bool {
+	if sequence >= st.sequence || sequence >= reorderRecords {
+		return false
+	}
+	if sequence-st.sequence < 1<<20 { // the counter wrapped
+		return false
+	}
+	return st.sequence-sequence > reorderRecords ||
+		exported > st.exported || st.exported-exported > reorderSeconds
+}
+
+// late reports whether a message was sent before the newest one seen.
+// Template-only messages can share a sequence number, so then time decides.
+func (st *stream) late(sequence, exported uint32) bool {
+	if exported > st.exported || st.exported-exported > reorderSeconds {
+		return false
+	}
+	return int32(sequence-st.sequence) < 0 ||
+		sequence == st.sequence && exported < st.exported
 }
 
 // messageTemplates is the decoder's template system for a single message.
@@ -189,7 +204,7 @@ func (m *messageTemplates) commit() {
 		}
 		st.templates[id] = &storedTemplate{m.added[id], m.now, s.tick()}
 	}
-	if len(st.templates) == 0 && (st.resetAt.IsZero() || m.now.Sub(st.resetAt) > maxLate*time.Second) {
+	if len(st.templates) == 0 && (st.resetAt.IsZero() || m.now.Sub(st.resetAt) > reorderSeconds*time.Second) {
 		delete(s.streams, m.key)
 		return
 	}

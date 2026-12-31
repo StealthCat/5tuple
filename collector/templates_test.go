@@ -157,28 +157,53 @@ func TestTemplateExpiry(t *testing.T) {
 }
 
 func TestExporterRestart(t *testing.T) {
-	for name, next := range map[string][2]uint32{
-		"sequence reset":              {0, 1001},
-		"sequence reset, clock reset": {0, 5},
-		"sequence far ahead":          {500 + maxSequenceGap + 1, 1001},
+	for name, tc := range map[string]struct {
+		lastSeq, lastTime, seq, time uint32
+		restart                      bool
+	}{
+		"restart":                     {90_000, 1000, 0, 1030, true},
+		"same second":                 {90_000, 1000, 0, 1000, true},
+		"clock slightly behind":       {90_000, 1000, 0, 995, true},
+		"clock reset":                 {90_000, 1000, 0, 5, true},
+		"few records before":          {40, 1000, 3, 1030, true},
+		"few records and clock reset": {40, 1000, 0, 5, true},
+		"from a high sequence":        {3_000_000_000, 1000, 0, 1030, true},
+		"slightly unordered counter":  {90_000, 1000, 89_990, 1001, false},
+		"interleaved counter":         {90_000, 1000, 50_000, 1001, false},
+		"20 million records lost":     {90_000, 1000, 20_090_000, 1030, false},
+		"counter wrapped":             {1<<32 - 5, 1000, 4, 1001, false},
+		"constant sequence":           {0, 1000, 0, 1030, false},
+		// Documented gap: a counter already past reorderRecords.
+		"first 5000 records lost": {90_000, 1000, 5000, 1030, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFeed(t)
-			f.send(1000, message(1, 500, 1000, octetTemplate(256), octetTemplate(257)))
-			f.send(1000, message(2, 500, 1000, octetTemplate(256)))
-			// The ID is unknown until redefined, then uses only the new layout.
-			f.missing(f.send(1000, message(1, next[0], next[1], value(256, 7))))
-			f.missing(f.send(1000, message(1, next[0], next[1], value(256, 7))))
-			f.send(1000, message(1, next[0], next[1], otherTemplate(256)))
-			f.decoded(f.send(1000, message(1, next[0], next[1]+1, value(256, 7))), 0)
-			f.missing(f.send(1000, message(1, next[0], next[1]+1, value(257, 7))))
+			f.send(1000, message(1, tc.lastSeq, tc.lastTime, octetTemplate(256), octetTemplate(257)))
+			f.send(1000, message(2, tc.lastSeq, tc.lastTime, octetTemplate(256)))
+			next := func(sets ...[]byte) summary {
+				return f.send(1000, message(1, tc.seq, tc.time, sets...))
+			}
+			if tc.restart {
+				// The ID is unknown until redefined, then uses only the new layout.
+				f.missing(next(value(256, 7)))
+				f.missing(next(value(256, 7)))
+				next(otherTemplate(256))
+				f.decoded(next(value(256, 7)), 0)
+				f.missing(next(value(257, 7)))
+			} else {
+				f.decoded(next(value(256, 7)), 7)
+				// The newest message still defines the layout.
+				next(otherTemplate(256))
+				f.decoded(next(value(256, 7)), 0)
+				f.decoded(next(value(257, 7)), 7)
+			}
 			// Another observation domain is unaffected.
-			f.decoded(f.send(1000, message(2, 501, 1001, value(256, 7))), 7)
+			f.decoded(f.send(1000, message(2, tc.lastSeq, tc.lastTime, value(256, 7))), 7)
 		})
 	}
 	t.Run("templates arrive first", func(t *testing.T) {
 		f := newFeed(t)
-		f.send(1000, message(1, 500, 1000, octetTemplate(256), octetTemplate(257)))
+		f.send(1000, message(1, 90_000, 1000, octetTemplate(256), octetTemplate(257)))
 		f.send(1000, message(1, 0, 1001, otherTemplate(256)))
 		f.decoded(f.send(1000, message(1, 0, 1001, value(256, 7))), 0)
 		f.missing(f.send(1000, message(1, 1, 1001, value(257, 7))))
