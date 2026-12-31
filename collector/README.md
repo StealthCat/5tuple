@@ -11,7 +11,7 @@ IPFIX data cannot be read without the template that describes it. The collector 
 | Stream lifetime without a usable message | 30 minutes |
 
 - **Eviction** touches one entry. Only a message with a usable template can create a stream, so data without templates evicts nothing.
-- **Exporter restart** is inferred per stream when the IPFIX sequence number moves back, or ahead by more than 16,777,216. All templates of that stream are dropped. A datagram exported no later than the previous one, and at most 60 seconds earlier, counts as reordered instead.
+- **Exporter restart** is inferred per stream when the IPFIX sequence number moves back, or ahead by more than 16,777,216. All templates of that stream are dropped. A datagram exported no later than the previous one, and at most 60 seconds earlier, counts as reordered instead. The same applies when a template-only message has the same sequence number and a slightly older timestamp. Reordered definitions apply within their own message only. They cannot roll back the active layout.
 - **Refused templates** are withdrawals, oversized templates and templates where more than half the fields have zero length. The last kind makes the decoder expand one datagram into hundreds of megabytes. A refused template still retires the definition it replaces.
 - **Malformed messages** count as `invalid` and leave template state untouched.
 
@@ -19,7 +19,7 @@ Data without a current template counts under `missing_template` until the export
 
 ## Limits of restart detection
 
-An exporter that always sends the same sequence number or export time gives no evidence of a restart. Its old templates stay in use until replaced or expired. An exporter that interleaves several sequence counters in one domain and port would look like it restarts repeatedly, seen as persistent `missing_template` counts. Check both during the gateway pilot.
+An exporter that always sends the same sequence number or export time gives no evidence of a restart. Its old templates stay in use until replaced or expired. An exporter that interleaves several sequence counters in one domain and port would look like it restarts repeatedly, seen as persistent `missing_template` counts. Check both during the gateway pilot. Also check for recurring missing-template spikes over multiple refresh cycles. The 90-minute active lifetime and 30-minute idle expiry are pilot defaults pending that evidence.
 
 ## Checks
 

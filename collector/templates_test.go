@@ -366,3 +366,13 @@ func FuzzReceive(f *testing.F) {
 		}
 	})
 }
+
+func TestDelayedTemplateCannotReplaceNewerLayout(t *testing.T) {
+	for _, seq := range []uint32{9, 10} {
+		f := newFeed(t)
+		f.send(1000, message(1, 10, 1000, octetTemplate(256)))
+		// The delayed definition applies within its own datagram only.
+		f.decoded(f.send(1000, message(1, seq, 999, otherTemplate(256), value(256, 7))), 0)
+		f.decoded(f.send(1000, message(1, 11, 1001, value(256, 7))), 7)
+	}
+}

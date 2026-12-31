@@ -80,6 +80,10 @@ func (s *templateStore) begin(key streamKey, sequence, exported uint32, now time
 	if st == nil || now.Sub(st.seen) > streamIdle {
 		return m
 	}
+	if sequence == st.sequence && exported < st.exported && st.exported-exported <= maxLate {
+		// Template-only messages can have the same sequence number.
+		m.late = true
+	}
 	if sequence-st.sequence > maxSequenceGap {
 		if exported <= st.exported && st.exported-exported <= maxLate {
 			m.late = true
@@ -103,6 +107,7 @@ type messageTemplates struct {
 	sequence uint32
 	exported uint32
 	late     bool
+	touched  []*storedTemplate
 	now      time.Time
 	added    map[uint16]any // a nil record makes the ID unknown
 	order    []uint16
@@ -132,7 +137,7 @@ func (m *messageTemplates) GetTemplate(_ uint16, _ uint32, id uint16) (any, erro
 	}
 	if m.stream != nil {
 		if t := m.stream.templates[id]; t != nil && m.now.Sub(t.received) <= templateLifetime {
-			t.used = m.store.tick()
+			m.touched = append(m.touched, t)
 			return t.record, nil
 		}
 	}
@@ -143,6 +148,14 @@ func (m *messageTemplates) GetTemplate(_ uint16, _ uint32, id uint16) (any, erro
 // usable template create a stream, so other traffic cannot evict one.
 func (m *messageTemplates) commit() {
 	s, st := m.store, m.stream
+	// A reordered definition can describe data in that datagram but must
+	// never supersede the layout used by subsequent in-order data.
+	if m.late {
+		return
+	}
+	for _, t := range m.touched {
+		t.used = s.tick()
+	}
 	if st == nil {
 		delete(s.streams, m.key)
 		st = &stream{templates: make(map[uint16]*storedTemplate)}
@@ -169,9 +182,7 @@ func (m *messageTemplates) commit() {
 		return
 	}
 	st.seen, st.used = m.now, s.tick()
-	if !m.late {
-		st.sequence, st.exported = m.sequence, m.exported
-	}
+	st.sequence, st.exported = m.sequence, m.exported
 	if m.stream != nil {
 		return
 	}
