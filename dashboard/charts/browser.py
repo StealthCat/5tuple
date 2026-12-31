@@ -1,4 +1,6 @@
 """Run from the checkout with Playwright and Chrome. --update replaces baselines."""
+import hashlib
+import json
 import statistics
 import sys
 from pathlib import Path
@@ -8,6 +10,8 @@ root = Path(__file__).resolve().parent
 shots = root / "screenshots"
 shots.mkdir(exist_ok=True)
 errors = []
+manifest = shots / "snapshots.json"
+baselines = {} if "--update" in sys.argv else json.loads(manifest.read_text())
 with sync_playwright() as p:
     browser = p.chromium.launch(channel="chrome", args=["--disable-gpu"])
     print("Chrome", browser.version)
@@ -27,12 +31,26 @@ with sync_playwright() as p:
                 page.select_option("select", theme)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.mouse.move(0, 0)
-                image = page.screenshot(full_page=True, animations="disabled")
-                path = shots / f"{dataset}-{width}-{theme}.png"
+                # Compare SVG geometry and resolved theme styles before GPU/CPU
+                # rasterization. PNGs are human review evidence only.
+                name = f"{dataset}-{width}-{theme}"
+                model = plot.evaluate("""el => {
+                  const styles = selector => {
+                    const s = getComputedStyle(el.querySelector(selector));
+                    return [s.fill,s.stroke,s.strokeWidth,s.strokeDasharray,s.stopColor];
+                  };
+                  return {
+                    svg: el.querySelector('svg').innerHTML,
+                    styles: ['text','.fc-line','.fc-prior','.fc-grid','stop','circle'].map(styles),
+                    background: getComputedStyle(el.parentNode).backgroundColor
+                  };
+                }""")
+                model["svg"] = hashlib.sha256(model["svg"].replace("\\r\\n", "\\n").encode()).hexdigest()
                 if "--update" in sys.argv:
-                    path.write_bytes(image)
+                    baselines[name] = model
+                    page.screenshot(path=shots / (name+".png"), full_page=True, animations="disabled")
                 else:
-                    assert path.read_bytes() == image, path.name
+                    assert model == baselines[name], name
             session.send("HeapProfiler.collectGarbage")
             baseline = session.send("Runtime.getHeapUsage")["usedSize"]
             samples = page.evaluate("""month => {
@@ -115,4 +133,6 @@ with sync_playwright() as p:
         page.close()
     browser.close()
 assert not errors, errors
+if "--update" in sys.argv:
+    manifest.write_text(json.dumps(baselines, indent=2) + "\n")
 print("Browser checks passed")

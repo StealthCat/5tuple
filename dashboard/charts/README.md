@@ -41,15 +41,15 @@ python -m pip install playwright==1.66.1
 python dashboard/charts/browser.py
 ```
 
-The browser check compares eight PNGs byte for byte, checks for network requests and script errors, and exercises pointer, touch, keyboard, table, outlier, long label, missing and empty states. Use `--update` only to intentionally replace the baselines and review the diff. Exact PNG matches depend on Chrome, OS and fonts.
+The browser check compares the complete SVG markup digest and resolved series, axis, marker, gradient and panel colors for eight snapshots, checks for network requests and script errors, and exercises pointer, touch, keyboard, table, outlier, long label, missing and empty states. Use `--update` only to intentionally replace the baselines and review the diff. The PNGs are visual review evidence. Chrome occasionally rasterized the same shaded area differently, so the automated check compares the pre-raster chart and theme instead of PNG bytes. Use the tested Chrome version for stable SVG serialization.
 
 Local Windows run with Chrome 159.0.8154.113, software rendering, device scale 1, reduced motion and a 960 px viewport height
 
 | CSS width | Dataset | Median mount and layout | JS heap after GC | Change after repeats |
 | --- | --- | ---: | ---: | ---: |
-| 1440 | 24 hours | 4.50 ms | 1,841 KiB | +57 KiB |
-| 1440 | 30 days | 6.65 ms | 2,566 KiB | +35 KiB |
-| 390 | 24 hours | 4.45 ms | 1,841 KiB | +58 KiB |
-| 390 | 30 days | 6.55 ms | 2,502 KiB | +36 KiB |
+| 1440 | 24 hours | 2.80 ms | 2,330 KiB | +49 KiB |
+| 1440 | 30 days | 5.50 ms | 2,570 KiB | +30 KiB |
+| 390 | 24 hours | 2.60 ms | 2,330 KiB | +50 KiB |
+| 390 | 30 days | 4.95 ms | 2,507 KiB | +31 KiB |
 
 One warm-up and 20 timed replacements include teardown, fixture generation, SVG construction and a synchronous layout read. Rasterization and display latency are excluded. Heap values measure the page's JavaScript heap via Chrome DevTools Protocol before and after 21 replacements with forced collection. They exclude native DOM and GPU memory. These synthetic measurements do not establish a production limit. The 30-day example expects hourly aggregation. Physical phones, screen readers, other browsers and live API integration remain unverified.
