@@ -17,12 +17,28 @@ const jsonl = (...rows) => rows.map((r) => JSON.stringify(r) + '\n').join('');
 const kinds = (d) => d.issues.map((i) => i.kind);
 const all = (d) => F.select(d, -Infinity, Infinity);
 
-test('accepts the example in docs/summary-v1.md', () => {
-  const doc = fs.readFileSync(path.join(__dirname, '../../docs/summary-v1.md'), 'utf8');
-  const d = F.parse(/```json\n([\s\S]*?)```/.exec(doc)[1]);
-  assert.deepEqual(d.issues, []);
-  assert.equal(d.rows[0].records, 104);
-  assert.equal(d.rows[0].start, Date.UTC(2026, 11, 1, 12, 0, 0));
+function documentedRow(doc) {
+  const match = /^```json\r?\n([\s\S]*?)^```\r?$/m.exec(doc);
+  assert.ok(match, 'Missing fenced JSON example in docs/summary-v1.md');
+  const d = F.parse(match[1]);
+  assert.deepEqual(d.issues, [], 'Invalid summary row in docs/summary-v1.md');
+  assert.equal(d.rows.length, 1, 'Expected one summary row in docs/summary-v1.md');
+  return d.rows[0];
+}
+
+for (const [label, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) {
+  test('accepts the example in docs/summary-v1.md with ' + label, () => {
+    const doc = fs.readFileSync(path.join(__dirname, '../../docs/summary-v1.md'), 'utf8');
+    const example = documentedRow(doc.replace(/\r?\n/g, newline));
+    assert.equal(example.records, 104);
+    assert.equal(example.start, Date.UTC(2026, 11, 1, 12, 0, 0));
+  });
+}
+
+test('rejects a missing or malformed summary example', () => {
+  assert.throws(() => documentedRow('no example'), /Missing fenced JSON/);
+  assert.throws(() => documentedRow('```json\n{broken\n```'), /Invalid summary row/);
+  assert.throws(() => documentedRow('```json\r\n\r\n```'), /Expected one summary row/);
 });
 
 test('all-idle file is zero, not a gap, and has no receipt', () => {
