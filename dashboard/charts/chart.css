@@ -1,0 +1,48 @@
+/* Time-series chart. Colors come only from ../ui/tokens.css. */
+.fc { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.fc-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px 24px; }
+.fc-head h3 { font-size: var(--fw-size-section); letter-spacing: -.02em; overflow-wrap: anywhere; min-width: 0; }
+.fc-box { position: relative; }
+.fc-plot { height: 17.5rem; font-size: var(--fw-size-axis); border-radius: 4px; cursor: crosshair; touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+.fc-plot--select { touch-action: none; }
+.fc-plot svg { display: block; overflow: visible; }
+.fc-plot text { fill: var(--fw-text-2); font-size: inherit; }
+.fc-touch { display: none; }
+@media (any-pointer: coarse) { .fc-touch { display: inline-flex; } }
+
+.fc-grid { fill: none; stroke: var(--fw-rule); }
+.fc-wash, .fc-band { fill: var(--fw-observed); opacity: .1; }
+.fc-band { opacity: .24; }
+.fc-hatch { fill: none; stroke: var(--fw-text-2); stroke-width: 1.4; }
+.fc-cover { fill: var(--fw-panel); }
+.fc-gap-foot { fill: none; stroke: var(--fw-warn); stroke-width: 4; }
+.fc-partial { fill: var(--fw-panel); stroke: var(--fw-observed); stroke-width: 2; }
+.fc-over { fill: var(--fw-warn); }
+.fc-brush { fill: var(--fw-focus); opacity: .24; }
+.fc-cross { fill: none; stroke: var(--fw-text-2); stroke-dasharray: 3 3; }
+.fc-dot { fill: var(--fw-observed); stroke: var(--fw-panel); stroke-width: 2; }
+
+.fc-tip { position: absolute; z-index: 1; display: grid; gap: 2px; max-width: min(260px, 72%); padding: 8px 11px; color: var(--fw-header-text); background: var(--fw-header); border: 1px solid var(--fw-control); border-radius: 8px; font-size: var(--fw-size-axis); overflow-wrap: anywhere; pointer-events: none; }
+.fc-tip strong { font-size: var(--fw-size-body); }
+
+.fw-legend .fc-key-band::before { height: 11px; border: 0; background: var(--fw-observed); opacity: .3; }
+.fw-legend .fc-key-partial::before { width: 9px; height: 9px; border: 2px solid var(--fw-observed); border-radius: 50%; }
+.fw-legend .fc-key-gap::before { height: 11px; border: 0; border-bottom: 3px solid var(--fw-warn); background: repeating-linear-gradient(125deg, transparent 0 3px, var(--fw-text-2) 3px 4px); }
+
+.fc-data > summary { width: fit-content; min-height: 24px; color: var(--fw-action); font-size: var(--fw-size-body); font-weight: 600; cursor: pointer; }
+.fc-table { max-height: 26rem; margin-top: 10px; overflow: auto; }
+.fc-pager { margin-top: 10px; }
+
+@media (max-width: 600px) { .fc-plot { height: 14rem; } }
+@media (forced-colors: active) {
+  .fc-grid { stroke: GrayText; }
+  .fc-wash, .fc-band { fill: CanvasText; }
+  .fc-hatch, .fc-cross, .fc-gap-foot, .fc-partial { stroke: CanvasText; }
+  .fc-cover, .fc-partial { fill: Canvas; }
+  .fc-over { fill: CanvasText; }
+  .fc-brush { fill: Highlight; }
+  .fc-dot { fill: Highlight; stroke: Canvas; }
+  .fw-legend li[class^="fc-key"]::before { forced-color-adjust: none; border-color: CanvasText; }
+  .fw-legend .fc-key-band::before { background: CanvasText; }
+  .fw-legend .fc-key-gap::before { background: repeating-linear-gradient(125deg, Canvas 0 3px, CanvasText 3px 4px); }
+}

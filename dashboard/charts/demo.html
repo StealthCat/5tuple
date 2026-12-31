@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowWatch traffic charts</title>
+<link rel="icon" href="../ui/mark.svg">
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/components.css">
+<link rel="stylesheet" href="chart.css">
+<script src="../ui/ui.js"></script>
+<script defer src="model.js"></script>
+<script defer src="chart.js"></script>
+<script defer src="synthetic.js"></script>
+<script defer src="demo.js"></script>
+</head>
+<body>
+<header class="fw-header"><div class="fw-header__bar"><a class="fw-brand" href="#main"><img src="../ui/mark.svg" alt="">FlowWatch</a></div></header>
+<main class="fw-main fw-stack" id="main" tabindex="-1">
+  <div class="fw-row fw-row--between">
+    <div><h1>Traffic charts</h1><p class="fw-muted">All data here is synthetic. The clock is frozen at 14:00 UTC on 1 December 2026.</p></div>
+    <div class="fw-field"><label for="theme">Theme</label><select class="fw-input" id="theme" data-fw-theme><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div>
+  </div>
+  <h2>Ranges</h2>
+  <section class="fw-card" id="hour" aria-label="One hour"></section>
+  <section class="fw-card" id="day" aria-label="24 hours"></section>
+  <section class="fw-card" id="month" aria-label="30 days"></section>
+  <h2>Special cases</h2>
+  <div class="fw-grid">
+    <section class="fw-card" id="idle" aria-label="Idle"></section>
+    <section class="fw-card" id="outlier" aria-label="Outlier"></section>
+    <section class="fw-card" id="partial" aria-label="Partial"></section>
+    <section class="fw-card" id="sampled" aria-label="Sampled"></section>
+    <section class="fw-card" id="empty" aria-label="Empty"></section>
+  </div>
+</main>
+</body>
+</html>

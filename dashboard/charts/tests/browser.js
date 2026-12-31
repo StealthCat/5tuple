@@ -1,0 +1,265 @@
+'use strict';
+// Drives demo.html over file:// in Chromium. Compares tests/snapshots and refreshes ../screenshots.
+// UPDATE_SNAPSHOTS=1 rewrites the snapshots. Needs Playwright.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { chromium } = require('playwright');
+
+const root = path.join(__dirname, '..');
+const url = pathToFileURL(path.join(root, 'demo.html')).href;
+const folder = pathToFileURL(path.join(root, '..')).href + '/';
+const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 };
+
+(async () => {
+  const browser = await chromium.launch();
+  const problems = [];
+  async function visit(options, media) {
+    const context = await browser.newContext({ viewport: DESKTOP, colorScheme: 'light', locale: 'en-US', ...options });
+    const page = await context.newPage();
+    page.on('pageerror', (e) => problems.push(e.message));
+    page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
+    page.on('request', (r) => { if (!r.url().startsWith(folder)) problems.push('request ' + r.url()); });
+    if (media) await page.emulateMedia(media);
+    await page.goto(url);
+    return page;
+  }
+  const plot = (id) => `#${id} .fc-plot`;
+  const value = (page, id) => page.getAttribute(plot(id), 'aria-valuetext');
+  const range = (page, id) => page.evaluate((i) => window.charts[i].range(), id);
+  const text = (page, id) => page.innerText('#' + id);
+
+  // The drawing as a standalone SVG with resolved colors. No font measurement is involved, so it is the same on every machine.
+  const drawing = (page, id) => page.evaluate((sel) => {
+    const live = document.querySelector(sel + ' svg'), copy = live.cloneNode(true), a = live.querySelectorAll('*'), b = copy.querySelectorAll('*');
+    a.forEach((n, i) => {
+      const s = getComputedStyle(n), c = b[i];
+      if (['path', 'rect', 'circle', 'text'].includes(n.localName) && !n.closest('clipPath')) {
+        if (!c.hasAttribute('fill')) c.setAttribute('fill', s.fill);
+        if (s.stroke !== 'none') { c.setAttribute('stroke', s.stroke); c.setAttribute('stroke-width', s.strokeWidth); }
+        if (s.strokeDasharray !== 'none') c.setAttribute('stroke-dasharray', s.strokeDasharray);
+        if (s.opacity !== '1') c.setAttribute('opacity', s.opacity);
+      }
+      c.removeAttribute('class');
+    });
+    copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    copy.setAttribute('font-family', 'sans-serif'); copy.setAttribute('font-size', '12');
+    copy.querySelectorAll('[visibility]').forEach((n) => n.remove());
+    const panel = getComputedStyle(live.closest('.fw-card')).backgroundColor;
+    return copy.outerHTML.replace(/<defs>/, `<rect width="100%" height="100%" fill="${panel}"/><defs>`).replace(/></g, '>\n<') + '\n';
+  }, plot(id));
+
+  async function snapshots() {
+    const themes = [['light', { colorScheme: 'light' }], ['dark', { colorScheme: 'dark' }], ['high-contrast', {}, { contrast: 'more' }], ['forced-colors', {}, { forcedColors: 'active' }]];
+    const stale = [];
+    await Promise.all(themes.map(async ([theme, options, media]) => {
+      const page = await visit(options, media);
+      for (const id of theme === 'light' || theme === 'dark' ? ['hour', 'day', 'month'] : ['hour']) {
+        const file = path.join(__dirname, 'snapshots', `${id}-${theme}.svg`), now = await drawing(page, id);
+        if (process.env.UPDATE_SNAPSHOTS) fs.writeFileSync(file, now);
+        else if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') !== now) stale.push(path.basename(file));
+      }
+    }));
+    assert.deepEqual(stale, [], 'drawing changed. If intended, rerun with UPDATE_SNAPSHOTS=1 and review the SVG diff');
+  }
+
+  async function screenshots() {
+    const shots = [['desktop-light', {}], ['desktop-dark', { colorScheme: 'dark' }], ['phone-light', { viewport: PHONE, hasTouch: true }], ['phone-dark', { viewport: PHONE, hasTouch: true, colorScheme: 'dark' }], ['forced-colors', {}, { forcedColors: 'active' }]];
+    await Promise.all(shots.map(async ([name, options, media]) => {
+      const page = await visit({ deviceScaleFactor: name.startsWith('phone') ? 2 : 1, ...options }, media);
+      await page.click('#outlier button:has-text("Focus on usual values")');
+      await page.focus(plot('hour')); // a mouse was used last, so move once to show the readout
+      await page.keyboard.press('Home');
+      for (let i = 0; i < 4; i++) await page.keyboard.press('PageUp');
+      await page.screenshot({ path: path.join(root, 'screenshots', name + '.png'), fullPage: true });
+    }));
+  }
+
+  async function keyboard() {
+    const page = await visit();
+    for (let i = 0; i < 20 && !(await page.evaluate(() => document.activeElement.matches('#hour .fc-plot'))); i++) await page.keyboard.press('Tab');
+    assert.match(await value(page, 'hour'), /13:59 to 14:00 UTC.*Prior hour: [\d.,]+ records\/s/, 'focus starts at the newest point');
+    assert.ok(await page.isVisible('#hour .fc-tip'));
+    await page.keyboard.press('Home');
+    assert.match(await value(page, 'hour'), /13:00 to 13:01/);
+    await page.keyboard.press('ArrowLeft');
+    assert.match(await value(page, 'hour'), /13:00 to 13:01/, 'stops at the edge');
+    for (let i = 0; i < 29; i++) await page.keyboard.press('ArrowRight');
+    assert.match(await value(page, 'hour'), /^Unknown, Dec 1, 13:29 to 13:33 UTC\. No usable window for 4 min\. Prior hour: [\d.]+/);
+    assert.match(await page.innerText('#hour .fc-tip'), /^Unknown\n/);
+    await page.keyboard.press('Escape');
+    assert.ok(await page.isHidden('#hour .fc-tip'));
+
+    await page.keyboard.press('Home');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowRight');
+    assert.match(await value(page, 'hour'), /Selected Dec 1, 13:00 to 13:05 UTC/);
+    await page.keyboard.press('Escape');
+    assert.doesNotMatch(await value(page, 'hour'), /Selected/);
+    for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowRight');
+    await page.keyboard.press('Enter');
+    const zoomed = await range(page, 'hour');
+    assert.equal(zoomed.to - zoomed.from, 5 * 60000);
+    assert.match(await page.textContent('#hour > .fc > [role=status]'), /Showing Dec 1, 13:04 to 13:09 UTC, 5 points/);
+    assert.ok(await page.evaluate(() => document.activeElement.matches('#hour .fc-plot')), 'zoom keeps focus');
+    await page.focus('#hour button:has-text("Reset zoom")');
+    await page.keyboard.press('Enter');
+    assert.equal(await range(page, 'hour'), null);
+    assert.ok(await page.evaluate(() => /Reset/.test(document.activeElement.textContent)), 'reset keeps focus');
+    // Zooming into a bucketed range must reach single windows and then stop.
+    await page.focus(plot('month'));
+    await page.keyboard.press('End');
+    for (let i = 0; i < 40; i++) await page.keyboard.press('Enter');
+    assert.match(await text(page, 'month'), /One point per window/);
+    assert.equal(await page.getAttribute(plot('month'), 'aria-valuemax'), '1');
+    assert.equal(await page.getAttribute('#month button:has-text("Zoom in")', 'aria-disabled'), 'true');
+  }
+
+  async function mouse() {
+    const page = await visit();
+    await page.locator(plot('day')).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+    const box = await page.locator(plot('day')).boundingBox(), y = box.y + 100;
+    await page.mouse.move(box.x + 300, y);
+    assert.match(await page.innerText('#day .fc-tip'), /records\/s\n.*UTC\nWindows from .* to .*/);
+    await page.mouse.move(box.x + 300, box.y - 60);
+    assert.ok(await page.isHidden('#day .fc-tip'));
+    // Drag right to left, and let go outside the plot.
+    await page.mouse.move(box.x + 700, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 400, y, { steps: 5 });
+    assert.equal(await page.getAttribute('#day .fc-brush', 'visibility'), 'visible');
+    await page.mouse.move(box.x + 400, box.y - 30);
+    await page.mouse.up();
+    const z = await range(page, 'day'), hours = (z.to - z.from) / 3600000;
+    assert.ok(hours > 5 && hours < 8, String(hours));
+    assert.match(await text(page, 'day'), /\(zoomed\)/);
+    await page.click('#day button:has-text("Reset zoom")');
+    assert.equal(await range(page, 'day'), null);
+    await page.mouse.click(box.x + 500, y);
+    assert.equal(await range(page, 'day'), null, 'a click is not a zoom');
+
+    assert.match(await text(page, 'outlier'), /Highest window: 52,300 records\/s/);
+    await page.click('#outlier button:has-text("Focus on usual values")');
+    assert.match(await text(page, 'outlier'), /The scale stops at [\d,]+ records\/s\. 1 point marked with a triangle goes higher/);
+    assert.equal(await page.locator('#outlier .fc-over').count(), 1);
+  }
+
+  async function touch() {
+    const page = await visit({ viewport: PHONE, hasTouch: true, isMobile: true });
+    await page.locator(plot('hour')).scrollIntoViewIfNeeded();
+    const box = await page.locator(plot('hour')).boundingBox(), y = box.y + 90;
+    await page.touchscreen.tap(box.x + 100, y);
+    assert.ok(await page.isVisible('#hour .fc-tip'), 'tap shows a point');
+    const cdp = await page.context().newCDPSession(page);
+    // At human speed: Chromium treats an instant swipe as a fling and ignores the next tap.
+    const swipe = async (a, b) => {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + a, y: box.y + 90 }] });
+      for (let i = 1; i <= 6; i++) { await page.waitForTimeout(30); await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + a + (b - a) * i / 6, y: box.y + 90 }] }); }
+      await page.waitForTimeout(150);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    const before = await value(page, 'hour');
+    await swipe(100, 260);
+    assert.notEqual(await value(page, 'hour'), before, 'swipe reads along the line');
+    assert.equal(await range(page, 'hour'), null, 'swipe alone does not zoom');
+    await page.tap('#hour button:has-text("Select range")');
+    await page.locator(plot('hour')).evaluate((e) => e.scrollIntoView({ block: 'center' }));
+    Object.assign(box, await page.locator(plot('hour')).boundingBox());
+    await swipe(100, 220);
+    assert.ok(await range(page, 'hour'), 'drag zooms once Select range is on');
+    assert.equal(await page.getAttribute('#hour button:has-text("Select range")', 'aria-pressed'), 'false');
+  }
+
+  async function table() {
+    const page = await visit();
+    const cells = (id) => page.$$eval(`#${id} tbody tr`, (rows) => rows.map((r) => [...r.children].map((c) => c.textContent)));
+    const open = async (id) => { await page.click(`#${id} summary`); await page.waitForSelector(`#${id} tbody tr`); };
+    await open('hour');
+    const rows = await cells('hour');
+    assert.equal(rows.length, 57, '56 windows and one gap');
+    assert.deepEqual(rows[29].slice(0, 6), ['2026-12-01 13:29:00', '2026-12-01 13:33:00', 'Unknown', 'Unknown', 'Unknown', 'Unknown']);
+    assert.equal(rows[29].at(-1), 'No usable window for 4 min');
+    await page.focus(plot('hour'));
+    await page.keyboard.press('Home');
+    assert.ok((await value(page, 'hour')).startsWith(rows[0][2] + ' records/s'), 'table and plot agree');
+    await open('day');
+    assert.equal((await cells('day')).length, 100);
+    await page.click('#day button:has-text("Next page")');
+    assert.match(await text(page, 'day'), /Page 2 of 3/);
+    await open('idle');
+    assert.ok((await cells('idle')).every((r) => r[2] === '0' && /Idle/.test(r.at(-1))));
+    await open('empty');
+    assert.equal((await cells('empty'))[0][2], 'Unknown');
+  }
+
+  async function updates() {
+    const page = await visit();
+    const out = await page.evaluate(() => {
+      const S = FlowSynthetic, H = 3600000, M = 60000, calls = [], host = document.getElementById('hour');
+      const rows = FlowChart.fromSummary(S.windows(120), 'records');
+      const c = FlowChart.create(host, { title: '<img src=x onerror=alert(1)>', rows, from: S.NOW - H, to: S.NOW, onrange: (r) => calls.push(r) });
+      const a = { from: S.NOW - 40 * M, to: S.NOW - 20 * M };
+      c.zoom(a); c.zoom({ from: 5, to: 4 });
+      c.update({ from: S.NOW - 50 * M, to: S.NOW + 10 * M });
+      const kept = c.range();
+      c.update({ from: S.NOW - 30 * M, to: S.NOW + 30 * M });
+      const trimmed = c.range();
+      c.update({ from: S.NOW, to: S.NOW + H });
+      const gone = c.range(), title = host.querySelector('h3').textContent, images = host.querySelectorAll('img').length;
+      const rowHole = { start: S.NOW - H, end: S.NOW, seconds: 3000, count: 9000 };
+      c.update({ rows: [rowHole], from: S.NOW - H, to: S.NOW, missing: [{ start: S.NOW - 30 * M, end: S.NOW - 20 * M }] });
+      const hatched = host.querySelectorAll('.fc-gap-foot').length;
+      c.update({ rows: [], from: undefined, to: undefined });
+      const none = host.innerText;
+      c.destroy();
+      return { calls: calls.length, a, kept, trimmed, gone, now: S.NOW, title, images, hatched, none, left: host.childNodes.length };
+    });
+    assert.deepEqual(out.kept, out.a, 'a live update keeps the zoom');
+    assert.deepEqual(out.trimmed, { from: out.now - 30 * 60000, to: out.a.to });
+    assert.equal(out.gone, null);
+    assert.equal(out.calls, 3);
+    assert.equal(out.images, 0);
+    assert.match(out.title, /^<img/);
+    assert.equal(out.hatched, 1, 'a hole reported inside a returned row is drawn');
+    assert.match(out.none, /Nothing is known about this period/);
+    assert.equal(out.left, 0);
+  }
+
+  async function layout() {
+    const page = await visit();
+    for (const width of [320, 390, 640, 900, 1440]) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.waitForFunction(() => [...document.querySelectorAll('.fc-plot')].every((p) => !p.querySelector('svg') || +p.querySelector('svg').getAttribute('width') === p.clientWidth));
+      const bad = await page.evaluate(() => {
+        const out = [];
+        if (document.documentElement.scrollWidth > innerWidth) out.push('page scrolls sideways');
+        document.querySelectorAll('.fc-plot svg').forEach((s) => {
+          const id = s.closest('section').id, box = s.closest('section').getBoundingClientRect();
+          const labels = [...s.querySelectorAll('text')].map((t) => [t.textContent, t.getBoundingClientRect()]);
+          labels.forEach(([a, r], i) => {
+            if (r.left < box.left || r.right > box.right) out.push(id + ' label outside card: ' + a);
+            labels.slice(i + 1).forEach(([b, q]) => { if (r.left < q.right && q.left < r.right && r.top + 3 < q.bottom && q.top + 3 < r.bottom) out.push(`${id} labels collide: ${a}, ${b}`); });
+          });
+        });
+        return out;
+      });
+      assert.deepEqual(bad, [], `at ${width}px`);
+      for (const id of ['hour', 'month']) {
+        for (const key of ['Home', 'End']) {
+          await page.focus(plot(id));
+          await page.keyboard.press(key);
+          assert.ok(await page.evaluate((s) => { const t = document.querySelector(s + ' .fc-tip').getBoundingClientRect(), b = document.querySelector(s).getBoundingClientRect(); return t.left >= b.left && t.right <= b.right; }, '#' + id), 'readout fits');
+        }
+      }
+    }
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'reflows with 200% text');
+  }
+
+  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), updates(), layout()];
+  if (!process.env.NO_SCREENSHOTS) checks.push(screenshots());
+  await Promise.all(checks);
+  assert.deepEqual(problems, []);
+  await browser.close();
+  console.log('chart checks passed');
+})().catch((e) => { console.error(e); process.exit(1); });
