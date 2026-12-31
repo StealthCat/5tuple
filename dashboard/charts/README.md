@@ -43,13 +43,13 @@ python dashboard/charts/browser.py
 
 The browser check compares eight PNGs byte for byte, checks for network requests and script errors, and exercises pointer, touch, keyboard, table, outlier, long label, missing and empty states. Use `--update` only to intentionally replace the baselines and review the diff. Exact PNG matches depend on Chrome, OS and fonts.
 
-Local Windows run with Chrome 159.0.8154.113, device scale 1, reduced motion and a 960 px viewport height
+Local Windows run with Chrome 159.0.8154.113, software rendering, device scale 1, reduced motion and a 960 px viewport height
 
 | CSS width | Dataset | Median mount and layout | JS heap after GC | Change after repeats |
 | --- | --- | ---: | ---: | ---: |
-| 1440 | 24 hours | 3.40 ms | 1,841 KiB | +57 KiB |
-| 1440 | 30 days | 5.00 ms | 2,566 KiB | +35 KiB |
-| 390 | 24 hours | 2.60 ms | 1,838 KiB | +51 KiB |
-| 390 | 30 days | 4.85 ms | 2,503 KiB | +37 KiB |
+| 1440 | 24 hours | 4.50 ms | 1,841 KiB | +57 KiB |
+| 1440 | 30 days | 6.65 ms | 2,566 KiB | +35 KiB |
+| 390 | 24 hours | 4.45 ms | 1,841 KiB | +58 KiB |
+| 390 | 30 days | 6.55 ms | 2,502 KiB | +36 KiB |
 
 One warm-up and 20 timed replacements include teardown, fixture generation, SVG construction and a synchronous layout read. Rasterization and display latency are excluded. Heap values measure the page's JavaScript heap via Chrome DevTools Protocol before and after 21 replacements with forced collection. They exclude native DOM and GPU memory. These synthetic measurements do not establish a production limit. The 30-day example expects hourly aggregation. Physical phones, screen readers, other browsers and live API integration remain unverified.

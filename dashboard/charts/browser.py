@@ -9,7 +9,7 @@ shots = root / "screenshots"
 shots.mkdir(exist_ok=True)
 errors = []
 with sync_playwright() as p:
-    browser = p.chromium.launch(channel="chrome")
+    browser = p.chromium.launch(channel="chrome", args=["--disable-gpu"])
     print("Chrome", browser.version)
     for width in (1440, 390):
         page = browser.new_page(viewport={"width": width, "height": 960},
@@ -26,7 +26,8 @@ with sync_playwright() as p:
             for theme in ("light", "dark"):
                 page.select_option("select", theme)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                image = page.screenshot(full_page=True)
+                page.mouse.move(0, 0)
+                image = page.screenshot(full_page=True, animations="disabled")
                 path = shots / f"{dataset}-{width}-{theme}.png"
                 if "--update" in sys.argv:
                     path.write_bytes(image)
