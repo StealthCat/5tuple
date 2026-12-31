@@ -73,7 +73,7 @@ Each event ends in exactly one of them. When in doubt, the writer says `unconfir
 go vet ./... && go test -race -count=1 ./...
 ```
 
-With Docker, this also tests against disposable ClickHouse containers on loopback. It takes about 90 seconds. The image is pinned by digest:
+With Docker, this also tests against disposable ClickHouse containers on loopback. It takes about 2 minutes. The image is pinned by digest:
 
 ```bash
 FLOWWATCH_INTEGRATION=1 go test -count=1 -v ./...

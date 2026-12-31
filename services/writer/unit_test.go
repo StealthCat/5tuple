@@ -205,6 +205,25 @@ func TestAdmission(t *testing.T) {
 	}
 }
 
+// The order between two writers is that of the host's clock, however long each event
+// waited in memory.
+func TestOrderFollowsHostClock(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 30, 0, 0, time.UTC)
+	order := func(now time.Time, waited time.Duration) any {
+		w, err := newWriter(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.now, w.mono = func() time.Time { return now }, func() time.Duration { return waited }
+		p := policy{RawHours: 24, SinceMilli: now.Add(-time.Hour).UnixMilli()}
+		return w.admit(p, []queued{{event: event{observed: now, exported: now, received: now, row: map[string]any{}}, arrived: now}})[0].row["ingest_order"]
+	}
+	first, second := order(now, 50*time.Second), order(now.Add(time.Millisecond), 0)
+	if first.(uint64) >= second.(uint64) {
+		t.Errorf("%d, then %d", first, second)
+	}
+}
+
 func TestMigrationChecksumIgnoresLineEndings(t *testing.T) {
 	load := func(sql string) migration {
 		m, err := readMigrations(fstest.MapFS{"migrations/0001_a.sql": {Data: []byte(sql)}})

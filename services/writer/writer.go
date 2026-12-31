@@ -388,7 +388,7 @@ func (w *writer) admit(p policy, batch []queued) []queued {
 			continue
 		}
 		if q.row["ingest_order"] == nil { // the same on every retry
-			w.order = max(w.order+1, uint64(now.UnixNano()))
+			w.order = max(w.order+1, uint64(wall.UnixNano()))
 			q.row["ingest_order"] = w.order
 		}
 		q.row["expires_at"] = dateTime(expires)

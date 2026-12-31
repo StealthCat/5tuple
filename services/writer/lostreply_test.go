@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -25,7 +26,7 @@ func TestLostReply(t *testing.T) {
 		{"retry confirmed", metrics{Received: 1, Written: 1, Batches: 1, Retries: 1}},
 		{"deadline passes", metrics{Received: 1, Unconfirmed: 1, Retries: 1}},
 	} {
-		var passed time.Duration
+		var passed atomic.Int64
 		var inserts int
 		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
@@ -44,7 +45,7 @@ func TestLostReply(t *testing.T) {
 				}
 				if inserts == 1 {
 					if c.want.Unconfirmed == 1 {
-						passed += time.Minute
+						passed.Store(int64(time.Minute))
 					}
 					panic(http.ErrAbortHandler)
 				}
@@ -57,7 +58,7 @@ func TestLostReply(t *testing.T) {
 		if w.db, err = newClient(proxy.URL, "test_writer", "TEST-ONLY"); err != nil {
 			t.Fatal(err)
 		}
-		w.mono = func() time.Duration { return passed } // requests do not overlap
+		w.mono = func() time.Duration { return time.Duration(passed.Load()) }
 		if err := feed(w, flowSpec{sequence: i, at: now, bytes: `"10"`}.line()); err != nil {
 			t.Fatal(err)
 		}
