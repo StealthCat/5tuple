@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FlowWatch optional IPFIX flow or template capabilities, v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "kind", "exporter_id", "session_id", "observation_domain",
+    "template_id", "template_revision", "export_utc", "received_utc", "sequence"
+  ],
+  "properties": {
+    "schema": { "const": "flow-v1" },
+    "kind": { "enum": ["flow", "capabilities"] },
+    "exporter_id": { "$ref": "#/$defs/id" },
+    "session_id": { "$ref": "#/$defs/id" },
+    "observation_domain": { "$ref": "#/$defs/u32" },
+    "template_id": { "type": "integer", "minimum": 256, "maximum": 65535 },
+    "template_revision": { "$ref": "#/$defs/u32", "minimum": 1 },
+    "export_utc": { "$ref": "#/$defs/utc", "maxLength": 20 },
+    "received_utc": { "$ref": "#/$defs/utc" },
+    "sequence": { "$ref": "#/$defs/u32" },
+    "set_index": { "$ref": "#/$defs/u16" },
+    "record_index": { "$ref": "#/$defs/u16" },
+    "flow": { "$ref": "#/$defs/flow" },
+    "capabilities": { "$ref": "#/$defs/capabilities" }
+  },
+  "if": { "properties": { "kind": { "const": "flow" } } },
+  "then": {
+    "required": ["set_index", "record_index", "flow"],
+    "properties": { "capabilities": false }
+  },
+  "else": {
+    "required": ["capabilities"],
+    "properties": { "flow": false, "set_index": false, "record_index": false }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32 },
+    "u16": { "type": "integer", "minimum": 0, "maximum": 65535 },
+    "u32": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+    "utc": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9]([.][0-9]{1,9})?Z$"
+    },
+    "unavailable": { "enum": ["unknown", "unsupported"] },
+    "timestamp": {
+      "anyOf": [
+        { "$ref": "#/$defs/utc", "maxLength": 24 },
+        { "$ref": "#/$defs/unavailable" }
+      ]
+    },
+    "address": {
+      "anyOf": [
+        { "type": "string", "format": "ipv4" },
+        { "type": "string", "format": "ipv6" },
+        { "$ref": "#/$defs/unavailable" }
+      ]
+    },
+    "port": { "anyOf": [{ "$ref": "#/$defs/u16" }, { "$ref": "#/$defs/unavailable" }] },
+    "interface": { "anyOf": [{ "$ref": "#/$defs/u32" }, { "$ref": "#/$defs/unavailable" }] },
+    "vlan": {
+      "anyOf": [
+        { "type": "integer", "minimum": 0, "maximum": 4094 },
+        { "$ref": "#/$defs/unavailable" }
+      ]
+    },
+    "counter": {
+      "description": "Canonical unsigned decimal. The checker also enforces the uint64 ceiling.",
+      "anyOf": [
+        { "type": "string", "pattern": "^(0|[1-9][0-9]{0,19})$" },
+        { "$ref": "#/$defs/unavailable" }
+      ]
+    },
+    "sampling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source"],
+      "minProperties": 2,
+      "properties": {
+        "source": { "enum": ["record", "options"] },
+        "legacy_interval": { "$ref": "#/$defs/u32" },
+        "legacy_algorithm": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "selector_algorithm": { "$ref": "#/$defs/u16" },
+        "packet_interval": { "$ref": "#/$defs/u32" },
+        "packet_space": { "$ref": "#/$defs/u32" }
+      }
+    },
+    "flow": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "start_utc": { "$ref": "#/$defs/timestamp" },
+        "end_utc": { "$ref": "#/$defs/timestamp" },
+        "family": { "enum": [4, 6, "unknown", "unsupported"] },
+        "src_addr": { "$ref": "#/$defs/address" },
+        "dst_addr": { "$ref": "#/$defs/address" },
+        "src_port": { "$ref": "#/$defs/port" },
+        "dst_port": { "$ref": "#/$defs/port" },
+        "protocol": {
+          "anyOf": [
+            { "type": "integer", "minimum": 0, "maximum": 255 },
+            { "$ref": "#/$defs/unavailable" }
+          ]
+        },
+        "ingress_interface": { "$ref": "#/$defs/interface" },
+        "egress_interface": { "$ref": "#/$defs/interface" },
+        "ingress_vlan": { "$ref": "#/$defs/vlan" },
+        "egress_vlan": { "$ref": "#/$defs/vlan" },
+        "bytes_delta": { "$ref": "#/$defs/counter" },
+        "packets_delta": { "$ref": "#/$defs/counter" },
+        "bytes_total": { "$ref": "#/$defs/counter" },
+        "packets_total": { "$ref": "#/$defs/counter" },
+        "direction": { "enum": ["ingress", "egress", "unknown", "unsupported"] },
+        "nat_evidence": { "enum": ["post_translation_fields", "unknown", "unsupported"] },
+        "sampling": { "anyOf": [{ "$ref": "#/$defs/sampling" }, { "$ref": "#/$defs/unavailable" }] }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["template_kind", "fields"],
+      "properties": {
+        "template_kind": { "enum": ["data", "options"] },
+        "fields": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "start_utc", "end_utc", "family", "src_addr", "dst_addr", "src_port", "dst_port",
+              "protocol", "ingress_interface", "egress_interface", "ingress_vlan", "egress_vlan",
+              "bytes_delta", "packets_delta", "bytes_total", "packets_total", "direction",
+              "nat_evidence", "sampling"
+            ]
+          },
+          "additionalProperties": { "enum": ["supported", "unsupported", "unknown"] }
+        }
+      },
+      "if": { "properties": { "template_kind": { "const": "options" } } },
+      "then": { "properties": { "fields": { "propertyNames": { "const": "sampling" } } } }
+    }
+  }
+}
