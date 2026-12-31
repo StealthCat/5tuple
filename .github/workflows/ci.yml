@@ -102,6 +102,44 @@ jobs:
           go test -count=1 ./...
           go run .
 
+  flow-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the Go version from the Dockerfile
+        id: go
+        run: |
+          version=$(grep -oP '^FROM golang:\K[0-9.]+' Dockerfile)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      # A separate Go module, so the collector job does not cover it.
+      - name: Verify modules
+        working-directory: contracts/flow-v1
+        run: go mod download && go mod verify
+      - name: Vet
+        working-directory: contracts/flow-v1
+        run: go vet ./...
+      - name: Test valid and rejected fixtures
+        working-directory: contracts/flow-v1
+        run: go test -count=1 -v ./...
+      - name: Check the valid stream
+        working-directory: contracts/flow-v1
+        run: go run . valid.jsonl
+      - name: Check that a rejected row is not echoed
+        working-directory: contracts/flow-v1
+        run: |
+          go build -o "$RUNNER_TEMP/flow-v1" .
+          status=0
+          output=$(echo '{"TEST-ONLY":"192.0.2.1"}' | "$RUNNER_TEMP/flow-v1" - 2>&1) || status=$?
+          echo "exit $status: $output"
+          [ "$status" -eq 1 ] && [ "$output" = 'line 1: schema violation' ]
+
   dashboard:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -135,26 +173,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Look for the entry point
-        id: entry
-        run: |
-          if [ -f lab/run.py ]; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice title=Lab checks not run::lab is not on this branch."
-          fi
       - name: Run the lab against the Compose service
-        if: steps.entry.outputs.found
         run: python3 lab/run.py --report "$RUNNER_TEMP/lab-report.json"
       - name: Clean up
-        if: always() && steps.entry.outputs.found
+        if: always()
         run: |
           docker ps --all --quiet --filter name=flowwatch-lab- | xargs --no-run-if-empty docker rm --force
 
   # One stable name to require in branch protection.
   ci:
     if: always()
-    needs: [collector, image, contract, dashboard, lab]
+    needs: [collector, image, contract, flow-contract, dashboard, lab]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
