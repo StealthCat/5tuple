@@ -230,7 +230,7 @@
             }
           },
           "410": {
-            "description": "The cursor is too old. Start again without it.",
+            "description": "The cursor is too old, or data in its snapshot has expired. Start again without it.",
             "headers": {
               "Cache-Control": {
                 "required": true,
@@ -625,7 +625,7 @@
             }
           },
           "410": {
-            "description": "The cursor is too old. Start again without it.",
+            "description": "The cursor is too old, or data in its snapshot has expired. Start again without it.",
             "headers": {
               "Cache-Control": {
                 "required": true,

@@ -323,10 +323,64 @@ func TestPaging(t *testing.T) {
 		}
 	}
 	c := newClient(t)
-	rows, n := pages(c, "queryWindows", "rows", month)
-	if len(rows) != 30*24*60-1 && len(rows) != 30*24*60 || n != 9 {
+	// Starts far enough inside the retention that nothing expires while paging.
+	rows, n := pages(c, "queryWindows", "rows", between("11-01T14:20:00", "12-01T14:00:20"))
+	if len(rows) != 30*24*60-20 || n != 9 {
 		t.Errorf("30 days gave %d rows on %d pages", len(rows), n)
 	}
+}
+
+// Data that expires between two pages must not be served, and its snapshot ends with it.
+func TestPagingAtTheRetentionEdge(t *testing.T) {
+	t.Parallel()
+	for _, x := range []struct {
+		op, list, from, limit string
+		retained              time.Duration
+	}{
+		{"queryFlows", "flows", "11-30T14:05:00", "20", detailRetained},
+		{"queryWindows", "rows", "11-01T14:05:00", "5000", summaryRetained},
+	} {
+		c := newClient(t)
+		oldest, err := time.Parse(time.RFC3339, "2026-"+x.from+"Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		deadline := oldest.Add(x.retained) // when the first minute of the range expires
+		body := between(x.from, "12-01T14:00:00") + `,"limit":` + x.limit
+		next := at(c.ok("healthy", x.op, `{`+body+`}`), "next_cursor").(string)
+		page := func() (int, map[string]any) { return c.call("healthy", x.op, `{`+body+`,"cursor":"`+next+`"}`) }
+
+		c.now = deadline.Add(-time.Second)
+		code, out := page()
+		if code != 200 {
+			t.Fatalf("%s: just before expiry: %d %v", x.op, code, out)
+		}
+		next = at(out, "next_cursor").(string) // still pinned to the first page
+		for _, late := range []time.Duration{0, time.Second} {
+			c.now = deadline.Add(late)
+			if c.now.Sub(start) >= cursorLife {
+				t.Fatal("the cursor is old enough to end by itself")
+			}
+			if code, out := page(); code != 410 || at(out, "error") != "cursor_expired" {
+				t.Errorf("%s: %v after expiry: %d %v", x.op, late, code, out)
+			}
+		}
+		// Starting again works, says what is gone and serves nothing past its deadline.
+		again := c.ok("healthy", x.op, `{`+body+`}`)
+		if at(again, "coverage", "gaps", 0, "reason") != "expired" || at(again, "coverage", "gaps", 0, "end_utc") != utc(oldest.Add(minute)) {
+			t.Errorf("%s: coverage after expiry: %v", x.op, at(again, "coverage"))
+		}
+		if x.op == "queryWindows" && at(again, x.list, 0, "start_utc") != utc(oldest.Add(minute)) {
+			t.Errorf("oldest row: %v", at(again, x.list, 0, "start_utc"))
+		}
+	}
+
+	// Expiry outside the requested range does not end a cursor.
+	c := newClient(t)
+	body := between("11-30T14:20:00", "11-30T15:20:00") + `,"limit":20`
+	next := at(c.ok("healthy", "queryFlows", `{`+body+`}`), "next_cursor").(string)
+	c.now = start.Add(cursorLife)
+	c.ok("healthy", "queryFlows", `{`+body+`,"cursor":"`+next+`"}`)
 }
 
 func TestCursorRules(t *testing.T) {

@@ -16,7 +16,8 @@ type object = map[string]any
 // store is one scenario at one moment. It holds no state, so a cursor only needs to pin the moment.
 type store struct {
 	scenario string
-	now      time.Time
+	now      time.Time // decides what has arrived; pinned by a cursor
+	clock    time.Time // decides what has expired; never pinned
 }
 
 func (s store) newest() time.Time {
@@ -30,7 +31,7 @@ func (s store) newest() time.Time {
 // why returns "" when the window starting at t is stored, else the reason it is not.
 func (s store) why(t time.Time, retained time.Duration) string {
 	switch {
-	case t.Before(s.now.Add(-retained)):
+	case !t.After(s.clock.Add(-retained)):
 		return "expired"
 	case s.scenario == "empty":
 		return "missing"
@@ -40,6 +41,15 @@ func (s store) why(t time.Time, retained time.Duration) string {
 		return "missing"
 	}
 	return ""
+}
+
+// lost reports whether data that this snapshot had in the range has expired since.
+func (s store) lost(r span, retained time.Duration) (lost bool) {
+	before := store{s.scenario, s.now, s.now}
+	r.minutes(func(t time.Time) {
+		lost = lost || before.why(t, retained) == "" && s.why(t, retained) != ""
+	})
+	return lost
 }
 
 func (s store) flows(t time.Time) []flow { return flowsIn(t, s.scenario == "large-counters") }
@@ -172,7 +182,7 @@ func (s store) windows(q request, offset int) (object, int) {
 	total, windows := newCounts(), 0
 	coverage := s.coverage(q.Range, summaryRetained, false)
 	if q.SourceID != nil && *q.SourceID != sourceID {
-		coverage = store{"empty", s.now}.coverage(q.Range, summaryRetained, false)
+		coverage = store{"empty", s.now, s.clock}.coverage(q.Range, summaryRetained, false)
 		coverage["gaps"] = []object{} // nothing is known about this source, not even that it exists
 	} else {
 		q.Range.minutes(func(t time.Time) {

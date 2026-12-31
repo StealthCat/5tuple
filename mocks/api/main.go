@@ -56,7 +56,8 @@ func reply(w http.ResponseWriter, status int, body any) {
 func fail(w http.ResponseWriter, status int, code string) { reply(w, status, object{"error": code}) }
 
 func (m mock) serve(w http.ResponseWriter, r *http.Request, op *contract.Operation) {
-	s := store{m.scenario, m.clock()}
+	now := m.clock()
+	s := store{m.scenario, now, now}
 	if h := r.Header.Get("X-Mock-Scenario"); h != "" {
 		s.scenario = h
 	}
@@ -138,11 +139,20 @@ func (m mock) serve(w http.ResponseWriter, r *http.Request, op *contract.Operati
 			return
 		}
 		pinned := time.Unix(0, c.Now).UTC()
-		if s.scenario == "expired-cursor" || s.now.Sub(pinned) > cursorLife {
+		if s.scenario == "expired-cursor" || now.Sub(pinned) > cursorLife {
 			fail(w, http.StatusGone, "cursor_expired")
 			return
 		}
 		offset, s.now = c.Offset, pinned
+		// Expired data must not be served, and leaving it out would shift the pages.
+		retained := summaryRetained
+		if op.ID == "queryFlows" {
+			retained = detailRetained
+		}
+		if s.lost(q.Range, retained) {
+			fail(w, http.StatusGone, "cursor_expired")
+			return
+		}
 	}
 	switch op.ID {
 	case "queryWindows":

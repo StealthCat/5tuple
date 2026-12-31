@@ -68,7 +68,8 @@ This checks every example against the specification, and checks that broken resp
 **Cursors**
 - A cursor is opaque and tied to the account, the operation and every other field of the request. Changing any of them gives `400 invalid_cursor`.
 - Pages come from one snapshot, so new flows do not shift them. An old cursor gives `410 cursor_expired`: start again without it.
-- Data that expires or is withdrawn while paging must disappear at once, even from an open snapshot.
+- A snapshot only holds back new arrivals. Expiry follows the current clock: data that expires or is withdrawn while paging must disappear at once.
+- The service may answer `410 cursor_expired` when a snapshot loses data that way. A range that starts right at the retention limit can hit this within a minute, so start a little later if you need several pages.
 
 **Exports**
 - There is no export operation, and results must not be offered as a download. The `export` capability is for the later, separately approved report feature.

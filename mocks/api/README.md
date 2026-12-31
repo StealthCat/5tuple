@@ -38,6 +38,8 @@ Choose one with `-scenario NAME`, or per request with the header `X-Mock-Scenari
 | `throttled` | `429` with `Retry-After` |
 | `expired-cursor` | `healthy`, but the second page gives `410` |
 
+A cursor ends after 10 minutes, or as soon as anything in its range passes its retention. To see the second case, run with `-now live` and page through a range that starts just inside the last 24 hours (flows) or 30 days (windows).
+
 In the data, minutes 40 to 44 of each hour are a spike, and 03:00 to 03:19 UTC is idle. The same flows feed windows, rankings, flows and entities, so their totals agree.
 
 ## Checks
@@ -56,5 +58,5 @@ go test -run TestExamples -update .
 
 - Access depends on the scenario, not on an account.
 - One source, one-minute windows and at most nine flows a minute outside the spike.
-- A cursor pins the clock, so data that expires while paging stays visible until the cursor ends after 10 minutes. A real service must hide it at once.
+- A minute expires as a whole, counted from its start. A real service counts from the end of each window and from each observation.
 - Cursors are signed with a public key and are not tied to an account.
