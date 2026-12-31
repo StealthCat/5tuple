@@ -19,7 +19,7 @@ const (
 	streamIdle       = 30 * time.Minute
 
 	// UDP reordering moves a sequence number back by a few records and an
-	// export time by a few seconds. A fresh counter beyond either is a restart.
+	// export time by a few seconds. Beyond that, continuity is uncertain.
 	reorderRecords = 4096
 	reorderSeconds = 60
 )
@@ -95,18 +95,19 @@ func (s *templateStore) begin(key streamKey, sequence, exported uint32, now time
 	return m
 }
 
-// restarted reports whether a header shows that the exporter process started
-// again on the same port. Only a counter near zero counts, so exporters with
-// slightly unordered or interleaved counters keep their templates.
+// restarted reports whether a header leaves it uncertain that the exporter
+// process is still the one that sent the stored templates. Undecoded data is
+// visible in the counts, data decoded with an obsolete layout is not.
 func (st *stream) restarted(sequence, exported uint32) bool {
-	if sequence >= st.sequence || sequence >= reorderRecords {
-		return false
+	if sequence >= st.sequence || sequence-st.sequence < 1<<20 {
+		return false // moved forward, perhaps with loss or a counter wrap
 	}
-	if sequence-st.sequence < 1<<20 { // the counter wrapped
-		return false
+	if st.sequence-sequence > reorderRecords {
+		return true
 	}
-	return st.sequence-sequence > reorderRecords ||
-		exported > st.exported || st.exported-exported > reorderSeconds
+	// A short step back is reordering, unless a fresh counter came later.
+	return sequence < reorderRecords &&
+		(exported > st.exported || st.exported-exported > reorderSeconds)
 }
 
 // late reports whether a message was sent before the newest one seen.
