@@ -1,0 +1,69 @@
+.fw-header__tools { gap:22px; font-size:var(--fw-size-small) }
+#logout { color:var(--fw-header-active); border-left:1px solid var(--fw-control); padding-left:18px }
+.fw-header__bar { gap:22px }
+.fw-nav { display:flex; gap:14px }
+.fw-nav button { position:relative; padding:0 5px; min-height:74px; color:inherit; font:600 .9rem var(--fw-font); background:none; border:none; cursor:pointer }
+.fw-nav button[aria-current] { color:var(--fw-header-active) }
+#entry { margin:clamp(12px,8vh,96px) auto 0; width:min(100%,916px); display:grid; grid-template-columns:1.08fr 1fr; background:var(--fw-panel); border-radius:20px; border:1px solid var(--fw-rule); overflow:hidden; box-shadow:0 20px 60px #0927330b }
+.welcome,aside { padding:clamp(28px,4vw,52px); min-width:0 }
+.welcome { display:grid; align-content:center; gap:22px }
+.kicker { display:flex; gap:8px; align-items:center; color:var(--fw-action); font-weight:600; font-size:.86rem }
+#login { margin-top:6px }
+#login :is(input,.fw-button) { min-height:46px }
+.secret { position:relative }
+.secret input { padding-right:65px }
+.secret button { position:absolute; right:9px; top:3px; padding-inline:5px; color:var(--fw-action) }
+summary { color:var(--fw-action); font-weight:600; cursor:pointer; font-size:.9rem }
+details p { font-size:.875rem; margin-top:12px }
+aside { background:var(--fw-header); color:var(--fw-header-text); display:flex; flex-direction:column; justify-content:center }
+.art { position:relative; height:176px; display:grid; place-items:center; margin-inline:calc(-1 * clamp(28px,4vw,52px)); margin-bottom:26px }
+.art svg { position:absolute; width:100%; height:100%; stroke:var(--fw-header-active); fill:none }
+.art img { width:78px; z-index:1; background:var(--fw-header); border-radius:24px; padding:12px; box-shadow:0 0 0 1px #86f3cd55,0 0 0 12px #86f3cd12 }
+aside h2 { font-size:1.4rem; color:var(--fw-header-active) }
+aside p { margin:10px 0 18px; font-size:.92rem }
+aside dl div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:4px; padding:10px 0; border-top:1px solid #ffffff30; font-size:.86rem }
+aside dd { font-weight:600; color:white }
+footer { padding-top:22px }
+main:has(#entry:not([hidden])) footer { max-width:916px; margin:auto }
+footer .fw-input { margin-left:6px; width:auto }
+#identity { max-width:100%; overflow-wrap:anywhere }
+#title:focus { outline:none }
+.person { display:grid; grid-template-columns:minmax(0,2fr) minmax(130px,1fr) 115px auto; gap:18px; padding:17px 0; border-top:1px solid var(--fw-rule); align-items:center }
+.person:last-child { padding-bottom:0 }
+.person .fw-badge { justify-self:start }
+.person b { display:flex; gap:12px; align-items:center; overflow-wrap:anywhere }
+.person b::before { content:attr(data-initial); flex:none; display:grid; place-items:center; width:38px; height:38px; border-radius:50%; color:var(--fw-action); background:var(--fw-soft) }
+.person .fw-muted { font-size:.9rem }
+#review { white-space:pre-line }
+#editor { margin-top:20px }
+#notice { align-items:center }
+@media(max-width:960px){
+  .fw-nav { gap:8px; order:3; width:100% }
+  .fw-nav button { min-height:44px; font-size:.84rem }
+  .fw-header__bar { gap:5px 12px }
+}
+@media(max-width:760px){
+  #entry { grid-template-columns:1fr; margin-top:4px; max-width:490px }
+  main:has(#entry:not([hidden])) footer { max-width:490px }
+  .welcome,aside { padding:23px }
+  .welcome { gap:16px }
+  #login { gap:14px }
+  .art { display:none }
+  h1 { font-size:1.625rem }
+  aside h2 { font-size:1.08rem }
+  aside p { margin:6px 0 12px; font-size:.84rem }
+  aside dl div { padding:6px 0 }
+  .person { grid-template-columns:minmax(0,1fr) auto; gap:10px }
+  .person .fw-muted { text-align:right }
+  .fw-header__tools { gap:10px; font-size:.76rem }
+  #logout { padding-left:10px }
+  .fw-input { font-size:1rem }
+}
+@media(max-width:420px){
+  .fw-nav { justify-content:space-between; gap:0 }
+  .fw-nav button { padding:0 1px; font-size:.77rem }
+  .fw-brand { font-size:1rem }
+  .fw-header__tools { gap:7px }
+  #logout { padding-left:7px }
+  .person .fw-muted { font-size:.8rem }
+}

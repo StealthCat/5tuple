@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Sign in · FlowWatch</title>
+<link rel="icon" href="../ui/mark.svg">
+<link rel="stylesheet" href="../ui/tokens.css">
+<link rel="stylesheet" href="../ui/components.css">
+<link rel="stylesheet" href="../shell/shell.css">
+<link rel="stylesheet" href="account.css">
+<script src="../ui/ui.js"></script>
+<script defer src="../shell/view.js"></script>
+<script defer src="../shell/demo.js"></script>
+<script defer src="session.js"></script>
+<script defer src="account.js"></script>
+</head>
+<body>
+<header class="fw-header">
+  <div class="fw-header__bar">
+    <span class="fw-brand"><img src="../ui/mark.svg" alt="">FlowWatch</span>
+    <nav class="fw-nav" aria-label="Workspace" hidden></nav>
+    <div class="fw-header__tools"><span>Synthetic demo</span>
+      <button id="logout" class="tool" hidden>Sign out</button>
+    </div>
+  </div>
+</header>
+<main class="fw-main">
+  <section id="entry" aria-labelledby="sign-title">
+    <div class="welcome">
+      <div class="kicker"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg>Private workspace</div>
+      <h1 id="sign-title">Sign in to FlowWatch</h1>
+      <form method="post" id="login" class="fw-stack">
+        <div class="fw-field"><label for="username">Username</label>
+          <input required class="fw-input" name="username" id="username" autocomplete="username" spellcheck="false" autocapitalize="none"></div>
+        <div class="fw-field"><label for="password">Password</label>
+          <div class="secret"><input class="fw-input" id="password" name="password" type="password" autocomplete="current-password" required>
+          <button type="button" class="tool" id="reveal" aria-controls="password">Show</button></div>
+        </div>
+        <div class="fw-notice fw-bad" id="error" role="alert" hidden></div>
+        <button class="fw-button fw-button--primary">Sign in <span data-fw-icon="arrow"></span></button>
+      </form>
+      <details id="recovery"><summary>Need help signing in?</summary>
+        <p>Reload to reset the synthetic accounts. For a private installation, contact the host operator. The operator can run the account recovery command on the host to reset an administrator password and end its sessions.</p>
+      </details>
+    </div>
+    <aside aria-label="Demo instructions">
+      <div class="art" aria-hidden="true"><svg id="waves" viewBox="0 0 400 180" preserveAspectRatio="none"></svg><img src="../ui/mark.svg" alt=""></div>
+      <h2>Try a demo account</h2>
+      <p>Use only these sample details. Never enter a real password.</p>
+      <dl><div><dt>Administrator</dt><dd>alex</dd></div><div><dt>Viewer</dt><dd>sam</dd></div>
+      <div><dt>Demo password</dt><dd>synthetic-demo-only</dd></div></dl>
+    </aside>
+  </section>
+  <section id="private" class="fw-stack" hidden>
+    <div class="heading"><div><h1 tabindex="-1" id="title"></h1><p class="fw-muted" id="period"></p></div>
+      <div class="fw-row"><span class="fw-badge" id="identity"></span><button class="fw-button" id="change">Change password</button></div>
+    </div>
+    <div id="notice" class="fw-notice" role="status" hidden></div>
+    <div id="content" class="fw-stack"></div>
+  </section>
+  <footer class="fw-row fw-row--between fw-muted">
+    <a href="../index.html">Open offline viewer</a>
+    <label>Theme <select class="fw-input" data-fw-theme><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+  </footer>
+</main>
+<template id="preview">
+  <div id="panels" class="fw-stack">
+    <section class="fw-card" id="traffic" aria-labelledby="traffic-title">
+      <div class="fw-row fw-row--between">
+        <h2 id="traffic-title">Decoded records</h2>
+        <span class="fw-muted" id="metric-unit">Records/s</span>
+      </div>
+      <div class="fw-total" id="total"></div>
+      <div id="plot"></div>
+      <div class="fw-row fw-row--between">
+        <span class="fw-muted" id="peak"></span>
+        <a class="fw-button fw-button--quiet" id="drill" href="#page=investigate">Investigate peak →</a>
+      </div>
+    </section>
+    <section class="fw-card" id="health" aria-labelledby="health-title">
+      <div class="fw-row fw-row--between"><h2 id="health-title">Collector</h2><span class="fw-badge" id="fresh" hidden></span></div>
+      <div class="fw-strip" id="strip" aria-hidden="true"></div>
+      <p id="coverage" class="fw-muted"></p>
+      <dl class="fw-metrics">
+        <div><dt>Last receipt in range</dt><dd id="receipt"></dd></div>
+        <div><dt>Datagrams</dt><dd id="datagrams"></dd></div>
+        <div><dt>Missing templates</dt><dd>0</dd></div>
+        <div><dt>Invalid datagrams</dt><dd>0</dd></div>
+      </dl>
+      <a id="details" class="fw-button fw-button--quiet" data-page="collector" href="#page=collector">Collection details →</a>
+    </section>
+  </div>
+  <section class="fw-card" id="breakdown" aria-labelledby="breakdown-title">
+    <div class="fw-row fw-row--between">
+      <h2 id="breakdown-title"></h2>
+      <span id="basis" class="fw-muted"></span>
+    </div>
+    <div id="rows"></div>
+  </section>
+</template>
+<template id="directory">
+  <section class="fw-card">
+    <div class="fw-row fw-row--between"><h2>Local accounts</h2><button id="add" class="fw-button fw-button--primary">Add account</button></div>
+    <div id="people"></div>
+  </section>
+  <p class="fw-muted">Viewers can read summaries. Administrators also manage accounts. Detailed traffic and exports are disabled in this demo.</p>
+</template>
+<dialog class="fw-dialog" aria-labelledby="dialog-title">
+  <h2 id="dialog-title"></h2>
+  <form method="post" id="editor" class="fw-stack">
+    <input id="owner" name="username" autocomplete="username" type="hidden">
+    <div id="fields" class="fw-stack">
+      <div id="new-name" class="fw-field"><label for="name">Username</label><input class="fw-input" id="name" name="name" autocomplete="username" maxlength="64" required></div>
+      <div id="old-field" class="fw-field"><label for="old">Current password</label><input class="fw-input" type="password" name="current" id="old" autocomplete="current-password" required></div>
+      <div id="new-field" class="fw-field"><label for="next">New demo password</label><input class="fw-input" type="password" name="new" id="next" autocomplete="new-password" required aria-describedby="hint">
+        <p id="hint" class="fw-muted">Use 15–128 characters. Never use a real password.</p></div>
+      <div id="role-field" class="fw-field"><label for="role">Role</label><select id="role" class="fw-input"><option value="viewer">Viewer</option><option value="admin">Administrator</option></select></div>
+      <label class="fw-check" id="disable-field"><input id="disable" type="checkbox">Disable sign-in</label>
+      <button class="fw-button fw-button--danger" type="button" id="remove">Delete account</button>
+    </div>
+    <p id="review" hidden></p>
+    <div role="alert" class="fw-notice fw-bad" id="problem" hidden></div>
+    <div class="fw-dialog__actions"><button type="button" class="fw-button" id="cancel">Cancel</button><button class="fw-button fw-button--primary" id="submit">Review change</button></div>
+  </form>
+</dialog>
+</body>
+</html>
