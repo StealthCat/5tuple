@@ -109,6 +109,25 @@ const (
 type sighting struct {
 	client
 	from, to time.Time
+	stays    []stay
+}
+
+// stay is the name of the uplink device as it was known at each of those looks.
+type stay struct {
+	device   string
+	from, to time.Time
+}
+
+// config is one read of the networks and devices. It counts until the next read is due.
+type config struct {
+	networks []network
+	devices  map[string]string
+	whole    bool
+	at       time.Time
+}
+
+func (c config) covers(from, to time.Time) bool {
+	return !from.Before(c.at) && to.Before(c.at.Add(slow))
 }
 
 type Inventory struct {
@@ -121,10 +140,9 @@ type Inventory struct {
 	mu                 sync.Mutex
 	closed             bool
 	seen               []sighting
-	networks           []network
-	devices            map[string]string
-	at, netAt          time.Time
-	whole, netWhole    bool
+	configs            []config // the oldest first
+	at                 time.Time
+	whole              bool
 	reason             Reason
 	next               time.Time
 	failures           int
@@ -181,8 +199,8 @@ func (v *Inventory) Close() {
 }
 
 func (v *Inventory) forget() {
-	v.seen, v.networks, v.devices = nil, nil, nil
-	v.at, v.netAt, v.whole, v.netWhole, v.clients, v.addressed = time.Time{}, time.Time{}, false, false, 0, 0
+	v.seen, v.configs = nil, nil
+	v.at, v.whole, v.clients, v.addressed = time.Time{}, false, 0, 0
 }
 
 func (v *Inventory) purge() {
@@ -194,7 +212,7 @@ func (v *Inventory) purge() {
 // expire drops what is too old, including the early part of a long sighting. If the clock was set
 // back, the age of the evidence is unknown, so all of it goes.
 func (v *Inventory) expire(now time.Time) {
-	if now.Before(v.at) || now.Before(v.netAt) {
+	if now.Before(v.at) || now.Before(v.latest().at) {
 		v.forget()
 	}
 	if latest := now.Add(maxPause); v.next.After(latest) {
@@ -203,16 +221,27 @@ func (v *Inventory) expire(now time.Time) {
 	cut := now.Add(-keep)
 	v.seen = slices.DeleteFunc(v.seen, func(s sighting) bool { return !s.to.After(cut) })
 	for i := range v.seen {
-		if v.seen[i].from.Before(cut) {
-			v.seen[i].from = cut
+		s := &v.seen[i]
+		s.stays = slices.DeleteFunc(s.stays, func(x stay) bool { return !x.to.After(cut) })
+		if s.from.Before(cut) {
+			s.from = cut
+		}
+		if s.stays[0].from.Before(cut) { // the last one ends with the sighting, so there is one
+			s.stays[0].from = cut
 		}
 	}
-	if !v.netAt.After(cut) {
-		v.networks, v.devices, v.netAt = nil, nil, time.Time{}
-	}
+	v.configs = slices.DeleteFunc(v.configs, func(c config) bool { return !c.at.After(cut) })
 	if !v.at.After(cut) {
 		v.at, v.whole, v.clients, v.addressed = time.Time{}, false, 0, 0
 	}
+}
+
+// latest is the last read of the configuration, or an empty one.
+func (v *Inventory) latest() config {
+	if len(v.configs) == 0 {
+		return config{}
+	}
+	return v.configs[len(v.configs)-1]
 }
 
 func (v *Inventory) Health() Health {
@@ -268,10 +297,10 @@ func (v *Inventory) Lookup(ctx context.Context, a netip.Addr, vlan int, from, to
 		if !slices.Contains(holders, s.id) {
 			holders = append(holders, s.id)
 		}
-		if k := len(out.Attachments) - 1; k < 0 || out.Attachments[k].Kind != s.kind || out.Attachments[k].Device != v.devices[s.uplink] || !out.Attachments[k].To.Equal(s.from) {
-			out.Attachments = append(out.Attachments, Attachment{s.kind, v.devices[s.uplink], Reported, "unknown", s.from, s.to})
-		} else {
-			out.Attachments[k].To = s.to
+		for _, x := range s.stays {
+			if !x.from.After(to) && (!x.to.Before(from) || x.to.Equal(s.to)) {
+				out.Attachments = append(out.Attachments, Attachment{s.kind, x.device, Reported, "unknown", x.from, x.to})
+			}
 		}
 		if s.name == "" {
 			continue
@@ -311,15 +340,22 @@ func (v *Inventory) looked(from, to time.Time) bool {
 }
 
 // label concludes the network from the address, and checks it against the VLAN number. The
-// configuration counts from the moment it was read until the next read is due, never earlier.
+// configuration counts from the moment it was read until the next read, or until that is due.
+// It is never used for an earlier time, and an older one is never replaced by a newer name.
 func (v *Inventory) label(a netip.Addr, vlan int, from, to time.Time) Label {
-	l := Label{State: None, Basis: Inferred, AsOf: v.netAt}
-	if v.netAt.IsZero() || from.Before(v.netAt) || to.After(v.netAt.Add(slow+refresh)) {
+	var c config
+	for _, x := range v.configs { // they never overlap: the next is read when the last one ends
+		if x.covers(from, to) {
+			c = x
+		}
+	}
+	if c.at.IsZero() {
 		return Label{State: Unavailable, Basis: Inferred}
 	}
+	l := Label{State: None, Basis: Inferred, AsOf: c.at}
 	var fit, numbered []network
 	bits := -1
-	for _, n := range v.networks {
+	for _, n := range c.networks {
 		if n.vlan == 0 {
 			continue
 		}
@@ -351,7 +387,7 @@ func (v *Inventory) label(a netip.Addr, vlan int, from, to time.Time) Label {
 		l.State = Conflict
 	case len(all) == 1:
 		l.State = Resolved
-	case !v.netWhole:
+	case !c.whole:
 		l.State = Unavailable
 	}
 	return l
@@ -369,7 +405,7 @@ func (v *Inventory) update(ctx context.Context) {
 	now := v.o.now()
 	v.expire(now)
 	due := !v.closed && !now.Before(v.next) && (v.at.IsZero() || now.Sub(v.at) >= refresh)
-	slowDue := v.netAt.IsZero() || now.Sub(v.netAt) >= slow
+	slowDue := !v.latest().covers(now, now)
 	v.mu.Unlock()
 	if !due {
 		return
@@ -377,12 +413,12 @@ func (v *Inventory) update(ctx context.Context) {
 	budget := maxRequests
 	list1, whole, err := list(ctx, v.c, &budget, now, "/clients", maxClients, parseClient)
 	if err == nil {
-		v.mu.Lock()
-		v.merge(list1, whole, now)
-		v.mu.Unlock()
 		if slowDue {
 			err = v.slowPart(ctx, &budget, now)
 		}
+		v.mu.Lock() // also if only the configuration could not be read
+		v.merge(list1, whole, now)
+		v.mu.Unlock()
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -423,6 +459,10 @@ func (v *Inventory) merge(found []client, whole bool, now time.Time) {
 	if v.closed { // the answer came too late
 		return
 	}
+	var devices map[string]string // none if the last read is too old
+	if c := v.latest(); c.covers(now, now) {
+		devices = c.devices
+	}
 	v.clients, v.addressed = len(found), 0
 	for _, c := range found {
 		if !c.address.IsValid() || !v.approved(c.address) {
@@ -434,10 +474,17 @@ func (v *Inventory) merge(found []client, whole bool, now time.Time) {
 		i := slices.IndexFunc(v.seen, func(s sighting) bool {
 			return s.client == c && !c.connected.IsZero() && now.Sub(s.to) <= bridge
 		})
-		if i >= 0 {
-			v.seen[i].to = now
+		here := stay{devices[c.uplink], now, now}
+		if i < 0 {
+			v.seen = append(v.seen, sighting{client: c, from: now, to: now, stays: []stay{here}})
+			continue
+		}
+		s := &v.seen[i]
+		s.to = now
+		if k := len(s.stays) - 1; s.stays[k].device == here.device {
+			s.stays[k].to = now
 		} else {
-			v.seen = append(v.seen, sighting{client: c, from: now, to: now})
+			s.stays = append(s.stays, here)
 		}
 	}
 	slices.SortStableFunc(v.seen, func(a, b sighting) int { return a.from.Compare(b.from) })
@@ -486,7 +533,7 @@ func (v *Inventory) slowPart(ctx context.Context, budget *int, now time.Time) er
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if !v.closed {
-		v.networks, v.netWhole, v.devices, v.netAt = nets, whole, m, now
+		v.configs = append(v.configs, config{nets, m, whole, now})
 	}
 	return nil
 }

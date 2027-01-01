@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/netip"
@@ -41,7 +42,8 @@ type look struct {
 	at    time.Time
 	whole bool
 	held  map[string][]string // address: names
-	up    map[string]string   // name: uplink device
+	up    map[string]int      // name: uplink device
+	names map[int]string      // what the devices were called
 }
 
 func history(t *testing.T, seed uint64, states map[State]int) {
@@ -61,7 +63,7 @@ func history(t *testing.T, seed uint64, states map[State]int) {
 		hosts[i] = host{address(), 901 + r.IntN(3), r.IntN(3) > 0}
 	}
 	devices := map[int]string{901: "switch-a.invalid", 902: "ap-b.invalid", 903: "ap-c.invalid"}
-	var looks []look
+	var looks, steps []look
 	network := map[time.Time]string{} // its name, by when it was read
 	for range 40 {
 		i := r.IntN(len(hosts))
@@ -80,14 +82,19 @@ func history(t *testing.T, seed uint64, states map[State]int) {
 		if r.IntN(4) == 0 {
 			k.set(func() { k.networks[0].(m)["name"] = fmt.Sprint("net", r.IntN(1000)) })
 		}
+		if r.IntN(4) == 0 {
+			n := r.IntN(3)
+			devices[901+n] = fmt.Sprint("device", r.IntN(1000))
+			k.set(func() { k.devices[n].(m)["name"] = devices[901+n] })
+		}
 		network[k.clock()] = k.networks[0].(m)["name"].(string)
-		now := look{at: k.clock(), whole: true, held: map[string][]string{}, up: map[string]string{}}
+		now := look{at: k.clock(), whole: true, held: map[string][]string{}, up: map[string]int{}, names: maps.Clone(devices)}
 		var list []any
 		for n, h := range hosts {
 			if name := fmt.Sprint("h", n); h.here {
 				list = append(list, wired(n+1, name, h.ip, h.up))
 				now.held[h.ip] = append(now.held[h.ip], name)
-				now.up[name] = devices[h.up]
+				now.up[name] = h.up
 			}
 		}
 		if fault == 2 && len(list) > 0 { // one entry is hidden behind a changed field
@@ -99,6 +106,7 @@ func history(t *testing.T, seed uint64, states map[State]int) {
 				fault = 1 // nothing readable is a failure
 			}
 		}
+		steps = append(steps, now)
 		code := map[int]int{0: 401 + 2*r.IntN(2), 1: 503}[fault]
 		before := k.count()
 		k.set(func() {
@@ -122,17 +130,17 @@ func history(t *testing.T, seed uint64, states map[State]int) {
 			to := at.Add(time.Duration(r.IntN(3)*r.IntN(120)) * time.Second)
 			a := v.Lookup(context.Background(), netip.MustParseAddr(ip), 0, at, to)
 			states[a.State]++
-			if l := a.Network; l.State != Resolved && l.Names != nil || l.State == Resolved && (at.Before(l.AsOf) || l.Names[0] != network[l.AsOf]) {
+			if l := a.Network; l.State != Resolved && l.Names != nil || l.State == Resolved && (at.Before(l.AsOf) || !to.Before(l.AsOf.Add(slow)) || l.Names[0] != network[l.AsOf]) {
 				t.Errorf("label %+v for %s", l, at)
 			}
-			truth(t, a, looks, ip, at, to, k.clock())
+			truth(t, a, looks, steps, ip, at, to, k.clock())
 		}
 		k.pass(time.Duration(20+r.IntN(100)) * time.Second)
 	}
 }
 
 // truth holds one answer against the looks that the controller answered since the last refusal.
-func truth(t *testing.T, a Answer, looks []look, ip string, from, to, now time.Time) {
+func truth(t *testing.T, a Answer, looks, steps []look, ip string, from, to, now time.Time) {
 	t.Helper()
 	bad := func(what string, x any) { t.Helper(); t.Errorf("%s: %+v for %s %s..%s", what, x, ip, from, to) }
 	for _, n := range a.Names {
@@ -161,15 +169,26 @@ func truth(t *testing.T, a Answer, looks []look, ip string, from, to, now time.T
 		}
 	}
 	for _, x := range a.Attachments {
+		if x.From.Before(now.Add(-keep)) || x.To.After(now) {
+			bad("outside what may be kept", x)
+		}
 		if x.Port != "unknown" || x.Basis != Reported {
 			bad("claims a port", x)
 		}
+		// The client must have been on a device that had this name at a look no later than the
+		// stay began, and no earlier than one read of the configuration lasts.
 		ok := x.Device == ""
 		for _, l := range looks {
 			for _, name := range l.held[ip] {
-				ok = ok || l.up[name] == x.Device
+				if l.at.Before(x.From) || l.at.After(x.To) {
+					continue
+				}
+				for _, c := range steps {
+					ok = ok || !c.at.After(x.From) && c.at.After(x.From.Add(-slow)) && c.names[l.up[name]] == x.Device
+				}
 			}
 		}
+		ok = ok || x.From.Equal(now.Add(-keep)) // its beginning is no longer kept
 		if !ok {
 			bad("never on that device", x)
 		}

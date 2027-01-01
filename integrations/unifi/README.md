@@ -22,8 +22,8 @@ In that schema a client has no switch port, SSID, VLAN or network. The hardware 
 | Statement | Basis | Rule |
 | --- | --- | --- |
 | Name | `reported` by the controller | Valid only from the first to the last sighting. The schema does not say whether it is a hostname or a nickname, so its kind is `unclear`. |
-| Uplink device | `reported` | A hint, because an unmanaged switch may sit between. A client that roamed has several, and the time between them stays open. |
-| Network | `inferred` from the address range | Counts from the moment the configuration was read until the next read is due, never for an earlier time. The longest matching range wins. |
+| Uplink device | `reported` | A hint, because an unmanaged switch may sit between. A client that roamed has several, and the time between them stays open. The device has the name it had at each look. |
+| Network | `inferred` from the address range | Counts from the moment the configuration was read until the next read, for less than 10 minutes, and never for an earlier time. If the next read fails, newer times have no label. The longest matching range wins. |
 | Switch port | None | Always `unknown`, even if a port field appears |
 
 | State | Meaning |

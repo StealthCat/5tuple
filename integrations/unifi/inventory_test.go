@@ -389,7 +389,7 @@ func TestPastAndUnknown(t *testing.T) {
 	want(t, k.at(v, "192.0.2.20", 0), None) // gone, and the list was complete
 	// The next minute after the last look is a guess.
 	t2 := k.clock().Add(30 * time.Second)
-	if a := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, t2, t2); a.Names[0].Confidence != "low" {
+	if a := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, t2, t2); a.Names[0].Confidence != "low" || len(a.Attachments) != 1 {
 		t.Errorf("%+v", a)
 	}
 }
@@ -414,7 +414,7 @@ func TestExpiry(t *testing.T) {
 	}
 	k.pass(time.Second)
 	v.purge() // nobody asks
-	if len(v.seen)+len(v.networks)+len(v.devices) != 0 || !v.at.IsZero() {
+	if len(v.seen)+len(v.configs) != 0 || !v.at.IsZero() {
 		t.Errorf("still in memory: %+v", v.seen)
 	}
 	want(t, k.at(v, "192.0.2.10", 0), Unavailable)
@@ -873,13 +873,120 @@ func TestNetworkLabelsKeepToTheirTime(t *testing.T) {
 		check(ago.String()+" before", start.Add(-ago), start.Add(-ago), Unavailable)
 		check("across the read, from "+ago.String(), start.Add(-ago), start, Unavailable)
 	}
+	// Up to the refresh, and across a renaming that the refresh finds.
 	k.pass(slow)
-	read := k.clock()
+	read := start.Add(slow)
 	k.set(func() { k.networks[1].(m)["name"] = "Doors" })
 	check("renamed", read, read, Resolved, "Doors")
-	check("just before the new name", read.Add(-ms), read.Add(-ms), Unavailable)
+	check("just before the new name", read.Add(-ms), read.Add(-ms), Resolved, "Cameras")
 	check("across the change", read.Add(-ms), read, Unavailable)
-	check("under the old name", start, start, Unavailable)
+	check("under the old name", start, start, Resolved, "Cameras")
+	if l := v.Lookup(context.Background(), ip, 30, start, start).Network; !l.AsOf.Equal(start) {
+		t.Error("lost the time of the read:", l.AsOf)
+	}
+	k.pass(keep - slow - ms) // the old read is now a moment younger than what may be kept
+	check("the old read is almost too old", start, start, Resolved, "Cameras")
+	k.pass(ms)
+	check("the old read is too old", start, start, Unavailable)
+	check("the new one is not", read, k.clock(), Resolved, "Doors")
+	// Before the refresh is due, nothing is said about the time from then on.
+	k = start36(t)
+	v = k.inventory()
+	check("first read", start, start, Resolved, "Cameras")
+	k.pass(slow - ms)
+	check("just before the refresh", read.Add(-ms), read.Add(-ms), Resolved, "Cameras")
+	check("the refresh is not covered yet", read, read, Unavailable)
+}
+
+// If the refresh fails, the old configuration keeps its own time and gets no more.
+func TestFailedRefreshExtendsNothing(t *testing.T) {
+	for _, path := range []string{"/clients", "/networks"} {
+		k := start36(t)
+		v := k.inventory()
+		k.at(v, "192.0.2.10", 0)
+		k.pass(slow)
+		k.set(func() {
+			k.hook = func(w http.ResponseWriter, r *http.Request) bool {
+				if !strings.HasSuffix(r.URL.Path, path) {
+					return false
+				}
+				w.WriteHeader(503)
+				return true
+			}
+		})
+		read, ms := start.Add(slow), time.Millisecond
+		for name, x := range map[string]struct {
+			from, to time.Time
+			state    State
+		}{
+			"just before":      {read.Add(-ms), read.Add(-ms), Resolved},
+			"the whole time":   {start, read.Add(-ms), Resolved},
+			"at the refresh":   {read, read, Unavailable},
+			"across it":        {read.Add(-ms), read, Unavailable},
+			"half a minute on": {read.Add(30 * time.Second), read.Add(30 * time.Second), Unavailable},
+		} {
+			l := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, x.from, x.to).Network
+			if l.State != x.state || (l.State == Resolved) != (len(l.Names) == 1 && l.Names[0] == "Default" && l.AsOf.Equal(start)) {
+				t.Errorf("%s, %s: %+v", path, name, l)
+			}
+		}
+	}
+}
+
+// A device that was renamed keeps the name it had at each look, and has none if the last read is too old.
+func TestDeviceNamesKeepToTheirTime(t *testing.T) {
+	k := start36(t)
+	v := k.inventory()
+	rename := func(s string) { k.set(func() { k.devices[0].(m)["name"] = s }) }
+	for i := range 13 {
+		if i == 10 {
+			rename("switch-new.invalid")
+		}
+		if i == 12 {
+			k.set(func() { k.devices[0].(m)["name"] = "not read yet" })
+		}
+		k.at(v, "192.0.2.10", 0)
+		k.pass(time.Minute)
+	}
+	k.pass(-time.Minute)
+	at := func(n int) time.Time { return start.Add(time.Duration(n) * time.Minute) }
+	a := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, start, k.clock())
+	old, now := Attachment{"wired", "switch-a.invalid", Reported, "unknown", at(0), at(9)}, Attachment{"wired", "switch-new.invalid", Reported, "unknown", at(10), at(12)}
+	if want(t, a, Resolved, "nas"); !slices.Equal(a.Attachments, []Attachment{old, now}) || a.Names[0].Confidence != "medium" {
+		t.Errorf("%+v", a)
+	}
+	if a := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, at(5), at(5)); !slices.Equal(a.Attachments, []Attachment{old}) {
+		t.Errorf("%+v", a.Attachments)
+	}
+	if a := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, at(11), at(11)); !slices.Equal(a.Attachments, []Attachment{now}) {
+		t.Errorf("%+v", a.Attachments)
+	}
+	// The next refresh of the devices fails: the client is there, the name of its switch is not known.
+	k.set(func() {
+		k.hook = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasSuffix(r.URL.Path, "/devices") {
+				return false
+			}
+			w.WriteHeader(503)
+			return true
+		}
+	})
+	for range 8 {
+		k.pass(time.Minute)
+		k.at(v, "192.0.2.10", 0)
+	}
+	a = k.at(v, "192.0.2.10", 0)
+	if want(t, a, Resolved, "nas"); len(a.Attachments) != 1 || a.Attachments[0].Device != "" || !a.Attachments[0].From.Equal(at(20)) {
+		t.Errorf("%+v", a.Attachments)
+	}
+	// Old names go with the time they belong to: first the early part, then all of it.
+	for _, x := range []struct{ minute, from, left int }{{21, 7, 3}, {23, 10, 2}} {
+		k.set(func() { k.now = at(x.minute) })
+		v.purge()
+		if s := v.seen[0].stays; len(s) != x.left || !s[0].from.Equal(at(x.from)) {
+			t.Errorf("minute %d: %+v", x.minute, s)
+		}
+	}
 }
 
 // What was learned about a missing address goes as soon as what was learned about a present one.

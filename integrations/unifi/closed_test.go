@@ -39,7 +39,7 @@ func TestAccessLostDuringARefresh(t *testing.T) {
 			if a := k.at(v, "192.0.2.10", 0); a.State != Unavailable || a.Network.State != Unavailable || len(a.Names)+len(a.Attachments) != 0 {
 				t.Errorf("%s %d: %+v", part, code, a)
 			}
-			if len(v.seen)+len(v.networks)+len(v.devices) != 0 {
+			if len(v.seen)+len(v.configs) != 0 {
 				t.Error(part, code, "kept evidence")
 			}
 		}
@@ -76,7 +76,7 @@ func TestClockSetBack(t *testing.T) {
 	k.at(v, "192.0.2.10", 0)
 	k.pass(-time.Hour)
 	v.purge()
-	if len(v.seen)+len(v.networks) != 0 {
+	if len(v.seen)+len(v.configs) != 0 {
 		t.Error("kept evidence from the future")
 	}
 	want(t, k.at(v, "192.0.2.10", 0), Resolved, "nas") // asked anew
