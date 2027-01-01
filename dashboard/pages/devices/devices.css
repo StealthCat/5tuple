@@ -1,0 +1,40 @@
+/* Device pages. Colors come only from ../../ui/tokens.css. */
+.dv-lead { align-items: center; padding: 16px 20px; }
+.dv-lead p { margin: 4px 0 0; }
+.dv-choices { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 220px)) auto; align-items: start; justify-content: start; margin: 14px 0; }
+.dv-choices > .fw-button { margin-top: 27px; }
+.dv-name.fw-button { justify-content: flex-start; min-height: 32px; margin-left: -10px; padding: 2px 10px; text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.dv-who { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 400; font-size: var(--fw-size-small); overflow-wrap: anywhere; }
+.dv-who > * { min-width: 0; }
+.dv-table.fw-table .fw-badge { white-space: normal; }
+.dv-table.fw-table th[scope=row], .dv-table.fw-table td { vertical-align: baseline; }
+.dv-table th[scope=row] { padding: 10px 12px 10px 0; }
+.dv-more.fw-button { min-height: 28px; padding: 2px 8px; font-size: var(--fw-size-small); }
+.dv-proof { max-width: 46ch; font-weight: 400; font-size: var(--fw-size-small); overflow-wrap: anywhere; }
+.dv-proof > p { margin: 6px 0 0; }
+.dv-title { overflow-wrap: anywhere; }
+.dv-back { margin: 0 0 6px -14px; }
+.dv-panels { display: grid; gap: var(--fw-gap); grid-template-columns: minmax(0, 2.08fr) minmax(300px, 1fr); align-items: start; }
+.dv-panels > * { min-width: 0; }
+.dv-plot { margin-top: 12px; }
+.dv-plot h3 { font-size: var(--fw-size-body); }
+.dv-names, .dv-bars { margin: 8px 0; padding: 0; list-style: none; }
+.dv-names li { display: grid; gap: 2px; padding: 9px 0; border-top: 1px solid var(--fw-rule); font-size: var(--fw-size-body); overflow-wrap: anywhere; }
+.dv-bars li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 12px; padding: 9px 0; border-top: 1px solid var(--fw-rule); font-size: var(--fw-size-body); }
+.dv-key { font-weight: 600; overflow-wrap: anywhere; }
+.dv-bars progress { grid-column: 1 / -1; width: 100%; height: 6px; appearance: none; border: 0; border-radius: 3px; background: var(--fw-page); }
+.dv-bars progress::-webkit-progress-bar { background: var(--fw-page); border-radius: 3px; }
+.dv-bars progress::-webkit-progress-value { background: var(--fw-observed); border-radius: 3px; }
+.dv-bars progress::-moz-progress-bar { background: var(--fw-observed); border-radius: 3px; }
+@media (max-width: 960px) {
+  .dv-panels { grid-template-columns: minmax(0, 1fr); }
+  /* Each row becomes a small card with its own labels. */
+  .dv-table, .dv-table tbody, .dv-table tr, .dv-table th[scope=row], .dv-table td { display: block; height: auto; }
+  .dv-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .dv-table tr { padding: 10px 0; border-top: 1px solid var(--fw-rule); }
+  .dv-table.fw-table th[scope=row] { padding: 0 0 6px; border: 0; }
+  .dv-table.fw-table td { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0; white-space: normal; }
+  .dv-table td::before { content: attr(data-label); color: var(--fw-text-2); }
+}
+@media (max-width: 620px) { .dv-choices { grid-template-columns: minmax(0, 1fr); } .dv-choices > .fw-button { margin-top: 0; } }
+@media (forced-colors: active) { .dv-bars progress { border: 1px solid CanvasText; } .dv-bars progress::-webkit-progress-value { background: CanvasText; } }
