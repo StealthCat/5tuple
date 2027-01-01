@@ -8,7 +8,7 @@
 
 ![Desktop viewer showing 9,324 synthetic records, two hatched gaps and a separate stretch of zero activity](docs/images/traffic-overview.png)
 
-*Both screenshots show the built-in synthetic demo.*
+*The desktop view uses Navy. The phone shows the same synthetic demo in Oxblood.*
 
 ## Try the offline demo
 
@@ -25,8 +25,10 @@ cd 5tuple
 4. Choose **Inspect peak** to find the highest rate. Tap the chart or use the arrow keys to move between windows.
 
 <p align="center">
-  <img width="280" src="docs/images/coverage-mobile.png" alt="Phone view with the first gap selected. The tooltip reports five minutes without a usable window.">
+  <img width="280" src="docs/images/coverage-mobile.png" alt="Oxblood phone view with the first gap selected. The tooltip reports five minutes without a usable window.">
 </p>
+
+Use **Theme** to switch between **Navy** (the default), **Oxblood**, **Light** and **System**. System follows your device and uses Navy in dark mode. The viewer remembers only your theme when browser storage is available. [Compare all three palettes](dashboard/README.md#screenshots).
 
 ## What you can check
 

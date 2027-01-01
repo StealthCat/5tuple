@@ -10,7 +10,8 @@ const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 test('offline viewer embeds the same tokens, motion and graphics without a build', () => {
   const viewer = read('../index.html').replaceAll('\r', '');
   const components = read('components.css');
-  for (const part of [read('tokens.css'), read('graphics.js'), components.slice(components.indexOf('.fw-spark {'), components.indexOf('.fw-legend {'))]) {
+  const theme = read('ui.js').match(/function installTheme\(\) \{[\s\S]*?\n  \}/)[0];
+  for (const part of [read('tokens.css'), theme, read('graphics.js'), components.slice(components.indexOf('.fw-spark {'), components.indexOf('.fw-legend {'))]) {
     assert.ok(part.length > 0 && viewer.includes(part.trim().replaceAll('\r', '')));
   }
 });
@@ -39,20 +40,26 @@ function luminance(hex) {
 const ratio = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
 const [normal, more] = read('tokens.css').split('@media (prefers-contrast: more)');
-const base = tokens(normal);
+function palettes(css) {
+  const [shared, oxblood] = css.split(':root[data-theme="oxblood"]');
+  const colors = tokens(shared);
+  for (const [name, [value]] of Object.entries(tokens(oxblood))) colors[name].push(value);
+  return colors;
+}
+const base = palettes(normal);
 const TEXT = [['text', 'page'], ['text', 'panel'], ['text', 'soft'], ['text-2', 'page'], ['text-2', 'panel'], ['text-2', 'soft'], ['text-2', 'neutral-fill'],
   ['action', 'panel'], ['action', 'page'], ['action', 'soft'], ['on-action', 'action'], ['header-text', 'header'], ['header-active', 'header'], ['bad', 'panel'],
   ['good', 'good-fill'], ['warn', 'warn-fill'], ['bad', 'bad-fill'], ['neutral', 'neutral-fill']];
 const SHAPES = [['control', 'panel'], ['control', 'page'], ['focus', 'panel'], ['focus', 'page'], ['header-focus', 'header'], ['observed', 'panel'], ['prior', 'panel'], ['warn', 'panel']];
 
-for (const [name, set, text, shape] of [['normal', base, 4.5, 3], ['high contrast', { ...base, ...tokens(more) }, 4.5, 4.5]]) {
-  test(`${name} token pairs meet contrast minimums in both themes`, () => {
+for (const [name, set, text, shape] of [['normal', base, 4.5, 3], ['high contrast', { ...base, ...palettes(more) }, 4.5, 4.5]]) {
+  test(`${name} token pairs meet contrast minimums in all three palettes`, () => {
     const low = [];
     for (const [pairs, min] of [[TEXT, text], [SHAPES, shape]]) {
       for (const [fg, bg] of pairs) {
-        for (const i of [0, 1]) {
+        for (const i of [0, 1, 2]) {
           const r = ratio(set[fg][i], set[bg][i]);
-          if (r < min) low.push(`${fg} on ${bg} (${['light', 'dark'][i]}): ${r.toFixed(2)} < ${min}`);
+          if (r < min) low.push(`${fg} on ${bg} (${['light', 'navy', 'oxblood'][i]}): ${r.toFixed(2)} < ${min}`);
         }
       }
     }
@@ -60,8 +67,18 @@ for (const [name, set, text, shape] of [['normal', base, 4.5, 3], ['high contras
   });
 }
 
-test('tokens keep the approved Current colors', () => {
-  assert.deepEqual([base.page, base.action, base.observed, base.prior], [['#f3f6f6', '#0c181c'], ['#007565', '#6eeaca'], ['#009980', '#44d9b5'], ['#8773d3', '#b29bf8']]);
+test('tokens preserve Light and use the approved Navy and Oxblood colors', () => {
+  assert.deepEqual(base.page, ['#f3f6f6', '#081327', '#180e14']);
+  assert.deepEqual(base.action, ['#007565', '#8edbff', '#ffadaa']);
+  assert.deepEqual(base.observed, ['#009980', '#61b1ff', '#ff737a']);
+  assert.deepEqual(base.prior, ['#8773d3', '#c8a7ff', '#a4cffe']);
+  for (const set of [base, { ...base, ...palettes(more) }]) {
+    for (const i of [1, 2]) {
+      for (const [fg, bg] of [...SHAPES, ['control', 'header'], ['observed', 'soft'], ['prior', 'soft']]) {
+        assert.ok(ratio(set[fg][i], set[bg][i]) >= 4.5, fg + ' on ' + bg);
+      }
+    }
+  }
 });
 
 test('components use only defined tokens and no loose colors', () => {

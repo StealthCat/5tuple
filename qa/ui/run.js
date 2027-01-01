@@ -22,6 +22,10 @@ async function exercise(page, label, capture) {
       assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).zoom), '2');
     }
     await page.evaluate(() => document.fonts.ready.then(() => true));
+    // Allow chart ResizeObservers to redraw after zoom and font layout.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const palette = await page.evaluate(() => [document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor]);
+    assert.deepEqual(palette, ['system', label.endsWith('-dark') ? 'rgb(8, 19, 39)' : 'rgb(243, 246, 246)'], label + ' ' + area);
   };
   async function check(state, target, modal = false) {
     const name = label + '-' + state;
@@ -101,6 +105,8 @@ async function exercise(page, label, capture) {
           offline: true, reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US'
         });
         page.setDefaultTimeout(4000);
+        // A fresh profile is Navy even on a light OS. Exercise both system palettes explicitly.
+        await page.addInitScript(() => localStorage.setItem('flowwatch.theme', 'system'));
         page.on('request', r => {
           if (!r.url().startsWith('file:')) failures.push(label + ' external request');
         });

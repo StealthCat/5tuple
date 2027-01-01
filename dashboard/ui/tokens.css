@@ -1,41 +1,47 @@
-/* FlowWatch design tokens: the approved Current direction (design/direction/README.md).
+/* 5Tuple colors. Navy is the default, including before scripts run.
    light-dark(LIGHT, DARK) follows color-scheme, which data-theme on <html> can force. */
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
 
   /* Surfaces and text */
-  --fw-page: light-dark(#f3f6f6, #0c181c);
-  --fw-panel: light-dark(#ffffff, #132529);
-  --fw-rule: light-dark(#dee7e7, #2b4246);
-  --fw-text: light-dark(#112c31, #ecf6f5);
-  --fw-text-2: light-dark(#52696f, #abc1c3);
-  --fw-soft: light-dark(#e5f5f2, #153d39);
-  --fw-control: light-dark(#6f868b, #728b90); /* outlines that must be seen to find a control */
+  --fw-page: light-dark(#f3f6f6, #081327);
+  --fw-panel: light-dark(#ffffff, #10223e);
+  --fw-rule: light-dark(#dee7e7, #263f62);
+  --fw-text: light-dark(#112c31, #f0f7ff);
+  --fw-text-2: light-dark(#52696f, #bbcee9);
+  --fw-soft: light-dark(#e5f5f2, #143665);
+  --fw-control: light-dark(#6f868b, #7f9bc3); /* outlines that must be seen to find a control */
 
   /* Header, dark in both themes */
-  --fw-header: light-dark(#0b2c31, #091519);
-  --fw-header-text: #d7e7e9;
-  --fw-header-active: #86f3cd;
-  --fw-header-focus: #fdcf61;
+  --fw-header: light-dark(#0b2c31, #061023);
+  --fw-header-text: light-dark(#d7e7e9, #dceaff);
+  --fw-header-active: light-dark(#86f3cd, #82cfff);
+  --fw-header-focus: light-dark(#fdcf61, #ffe099);
 
   /* Interaction */
-  --fw-action: light-dark(#007565, #6eeaca);
-  --fw-on-action: light-dark(#ffffff, #132529);
-  --fw-focus: light-dark(#5472de, #8e9fff);
+  --fw-action: light-dark(#007565, #8edbff);
+  --fw-on-action: light-dark(#ffffff, #071830);
+  --fw-focus: light-dark(#5472de, #90caff);
 
   /* Data. Pair with line style, never color alone. */
-  --fw-observed: light-dark(#009980, #44d9b5);
-  --fw-prior: light-dark(#8773d3, #b29bf8);
+  --fw-observed: light-dark(#009980, #61b1ff);
+  --fw-prior: light-dark(#8773d3, #c8a7ff);
 
   /* Status. Always pair with an icon and words. */
-  --fw-good: light-dark(#08734f, #7beda7);
-  --fw-good-fill: light-dark(#e1f7ed, #193d32);
-  --fw-warn: light-dark(#854805, #ffda8f);
-  --fw-warn-fill: light-dark(#fff2d3, #42321e);
-  --fw-bad: light-dark(#a4262c, #ffb4ad);
-  --fw-bad-fill: light-dark(#fdeae9, #4a2326);
-  --fw-neutral: light-dark(#435a60, #c3d3d5);
-  --fw-neutral-fill: light-dark(#e6eded, #263c41);
+  --fw-good: light-dark(#08734f, #84ebba);
+  --fw-good-fill: light-dark(#e1f7ed, #103a35);
+  --fw-warn: light-dark(#854805, #ffda91);
+  --fw-warn-fill: light-dark(#fff2d3, #382d21);
+  --fw-bad: light-dark(#a4262c, #ffaca8);
+  --fw-bad-fill: light-dark(#fdeae9, #461f32);
+  --fw-neutral: light-dark(#435a60, #c7dcff);
+  --fw-neutral-fill: light-dark(#e6eded, #223957);
+
+  --fw-mark-1: light-dark(#96f8cd, #c7efff);
+  --fw-mark-2: light-dark(#79f5c4, #93deff);
+  --fw-mark-3: light-dark(#50e7bb, #63bfff);
+  --fw-mark-4: light-dark(#35cead, #489bff);
+  --fw-mark-5: light-dark(#22b9a0, #407dfa);
 
   /* Type, in rem so browser text size settings apply */
   --fw-font: "Segoe UI", system-ui, sans-serif;
@@ -61,7 +67,39 @@
 }
 
 :root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="system"] { color-scheme: light dark; }
+:root[data-theme="oxblood"] {
+  --fw-page: #180e14;
+  --fw-panel: #251d24;
+  --fw-rule: #51323c;
+  --fw-text: #fff3ee;
+  --fw-text-2: #e2c3c4;
+  --fw-soft: #4a1d2a;
+  --fw-control: #b28d93;
+  --fw-header: #370d19;
+  --fw-header-text: #ffe5e3;
+  --fw-header-active: #ffa29e;
+  --fw-header-focus: #ffdf95;
+  --fw-action: #ffadaa;
+  --fw-on-action: #240d17;
+  --fw-focus: #ffc0b3;
+  --fw-observed: #ff737a;
+  --fw-prior: #a4cffe;
+  --fw-good: #84ebba;
+  --fw-good-fill: #14362e;
+  --fw-warn: #ffda91;
+  --fw-warn-fill: #402b1f;
+  --fw-bad: #ffc2df;
+  --fw-bad-fill: #571e3b;
+  --fw-neutral: #f4d8dc;
+  --fw-neutral-fill: #3c2b34;
+  --fw-mark-1: #ffe1d6;
+  --fw-mark-2: #ffb7ae;
+  --fw-mark-3: #ff8583;
+  --fw-mark-4: #f45660;
+  --fw-mark-5: #eb374f;
+}
+
 [data-density="compact"] { --fw-row: 40px; }
 
 @media (max-width: 1100px) {
@@ -75,12 +113,20 @@
 }
 @media (prefers-contrast: more) {
   :root {
-    --fw-rule: light-dark(#52696f, #abc1c3);
-    --fw-control: light-dark(#112c31, #ecf6f5);
-    --fw-text-2: light-dark(#2c4449, #d9e6e7);
-    --fw-focus: light-dark(#2743b0, #c3ccff);
-    --fw-observed: light-dark(#00695a, #6eeaca);
-    --fw-prior: light-dark(#5b45b0, #cdbcff);
+    --fw-rule: light-dark(#52696f, #bcd5f6);
+    --fw-control: light-dark(#112c31, #f0f7ff);
+    --fw-text-2: light-dark(#2c4449, #e0edff);
+    --fw-focus: light-dark(#2743b0, #bddeff);
+    --fw-observed: light-dark(#00695a, #96d7ff);
+    --fw-prior: light-dark(#5b45b0, #decbff);
+  }
+  :root[data-theme="oxblood"] {
+    --fw-rule: #e2c3c4;
+    --fw-control: #fff3ee;
+    --fw-text-2: #ffe9e9;
+    --fw-focus: #ffdf95;
+    --fw-observed: #ffaaa9;
+    --fw-prior: #cae2ff;
   }
 }
 @media (prefers-reduced-motion: reduce) {

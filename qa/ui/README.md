@@ -19,7 +19,9 @@ Only dependency installation needs network access. Tests use local files, offlin
 
 ## Coverage
 
-Each light and dark run captures seven states at 360×844, 768×1024 and 1440×960. The shell provides the overview and custom time filters. The table provides long-name details with an IPv6 address and a no-match result. Onboarding provides first run and invalid import. The chart demo provides synthetic traffic ranges. Modal images use the viewport. Other images cover the page.
+Each light and dark run captures seven states at 360×844, 768×1024 and 1440×960. Each page starts with the explicit System choice. The runner verifies the resulting Light or Navy page background before capture. The shell provides the overview and custom time filters. The table provides long-name details with an IPv6 address and a no-match result. Onboarding provides first run and invalid import. The chart demo provides synthetic traffic ranges. Modal images use the viewport. Other images cover the page.
+
+The [standalone viewer](../../dashboard/README.md#screenshots) and shared UI suites cover Oxblood separately at desktop and phone sizes. The shared suite also checks first paint, stored choices, blocked storage and synchronization between tabs on a synthetic origin.
 
 The same journeys also run at 320 CSS pixels and desktop 200% CSS zoom without images. Checks cover page and dialog overflow, a primary target of at least 24×24 CSS pixels per state, reduced motion, selected accessible roles and names, chart keyboard readout, forward and reverse onboarding focus, visible outlines, help dialog entry and focus return.
 

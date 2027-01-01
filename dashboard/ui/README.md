@@ -2,9 +2,9 @@
 
 The approved [Current direction](../../design/direction/README.md) as plain CSS and one script. Open [gallery.html](gallery.html) from disk to see every component and state. There is no build, dependency or network use.
 
-| Light | Dark |
-|---|---|
-| ![Gallery, light theme](screenshots/desktop-light.png) | ![Gallery, dark theme](screenshots/desktop-dark.png) |
+| Navy | Oxblood | Light |
+|---|---|---|
+| ![Navy gallery](screenshots/desktop-dark.png) | ![Oxblood gallery](screenshots/desktop-oxblood.png) | ![Light gallery](screenshots/desktop-light.png) |
 
 `screenshots/` also has phone, high contrast, forced colors and 200% zoom views.
 
@@ -18,7 +18,7 @@ The approved [Current direction](../../design/direction/README.md) as plain CSS 
 
 Load `ui.js` in `<head>` without `defer`, so a saved theme applies before the page appears. It works with a content security policy of `script-src 'self'; style-src 'self'`.
 
-The offline viewer (`../index.html`) embeds the tokens, sparkline and motion styles, and `graphics.js` to stay portable. When editing these blocks, mirror them in the viewer. The unit suite compares the sources across line endings.
+The offline viewer (`../index.html`) embeds the tokens, the `installTheme` function from `ui.js`, sparkline and motion styles, and `graphics.js` to stay portable. When editing these blocks, mirror them in the viewer. The unit suite compares the sources across line endings.
 
 Load `graphics.js` before the page script to use `windowTrace(rows, start, end, value)`. Pass ordered windows with numeric start and end times in the same units as the bounds. The callback supplies a nonnegative measurement. The result contains a step path for a `0 0 100 30` viewBox and the peak, or null for absent or invalid measurements. Use `fw-spark` on the SVG and provide nearby values or an accessible label. The optional fifth argument tests whether a time difference separates windows. Only the offline viewer tolerates timestamp rounding.
 
@@ -50,7 +50,7 @@ Sort buttons are styled only. The working table is issue #13, and the chart is i
 
 | Call or attribute | Does |
 |---|---|
-| `data-fw-theme` on a `<select>` | theme picker with values `system`, `light` and `dark` |
+| `data-fw-theme` on a labeled `<select>` | populated on page load with Navy (`dark`), Oxblood (`oxblood`), Light (`light`) and System (`system`) |
 | `data-fw-open="ID"`, `data-fw-close` | open and close a dialog |
 | `data-fw-icon="NAME"` | replaced by a decorative icon |
 | `FlowUI.openDialog(dialog, opener)` | opens it, then returns focus to the opener, or to `<main>` if the opener is gone |
@@ -58,17 +58,15 @@ Sort buttons are styled only. The working table is issue #13, and the chart is i
 | `FlowUI.setError(input, message)` | shows a field error linked to its input; an empty message clears it |
 | `FlowUI.format` | `count`, `rate`, `bytes`, `percent`, `duration` and `time` (UTC) |
 
-The theme choice is the only thing stored: the word `light` or `dark`, in local storage under `flowwatch.theme`. Choosing System removes it.
+The only saved preference is the selected value under `flowwatch.theme`. A missing or invalid choice starts in Navy. Previously saved `dark` selects Navy and `light` stays Light. System is saved explicitly so it can follow device changes between Light and Navy. Earlier versions cleared the key for System, so people who chose it previously will need to select it once more. Tabs on the same origin follow changes. If storage is unavailable, you can still switch for the current page.
 
-## Additions to the approved palette
+## Palette roles
 
-The direction had no error color, and its rule color is too faint to mark the edge of a form field. Three roles were added for review:
-
-| Role | Light | Dark |
-|---|---|---|
-| Error text / fill | `#a4262c` / `#fdeae9` | `#ffb4ad` / `#4a2326` |
-| Neutral text / fill | `#435a60` / `#e6eded` | `#c3d3d5` / `#263c41` |
-| Control outline | `#6f868b` | `#728b90` |
+| Role | Light | Navy | Oxblood |
+|---|---|---|---|
+| Error text / fill | `#a4262c` / `#fdeae9` | `#ffaca8` / `#461f32` | `#ffc2df` / `#571e3b` |
+| Neutral text / fill | `#435a60` / `#e6eded` | `#c7dcff` / `#223957` | `#f4d8dc` / `#3c2b34` |
+| Control outline | `#6f868b` | `#7f9bc3` | `#b28d93` |
 
 ## Checks
 
