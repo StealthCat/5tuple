@@ -32,7 +32,7 @@ var FlowChart = (function (UI, M) {
     var root = el('div', 'fc'), head = el('div', 'fc-head'), title = el('h3'), legend = el('ul', 'fw-legend');
     var when = el('p', 'fw-muted'), box = el('div', 'fc-box'), plot = el('div', 'fc-plot'), tip = el('div', 'fc-tip');
     var note = el('p', 'fw-muted fc-note'), help = el('p', 'fw-muted', 'Drag across the chart to zoom, or press Select range and choose two points. With the keyboard: arrows move, Shift+arrows select, Enter zooms, Escape cancels.');
-    var tools = el('div', 'fw-row'), details = el('details', 'fc-data'), tableBox = el('div'), status = el('p', 'fw-sr');
+    var tools = el('div', 'fw-row'), details = el('details', 'fc-data'), tableBox = el('div'), wrap = el('div', 'fw-table-wrap fc-table'), status = el('p', 'fw-sr');
     title.id = id + '-title'; help.id = id + '-help';
     plot.tabIndex = 0;
     plot.setAttribute('role', 'slider');
@@ -41,6 +41,9 @@ var FlowChart = (function (UI, M) {
     tip.hidden = true;
     tip.setAttribute('aria-hidden', 'true'); // the slider's value text says the same
     status.setAttribute('role', 'status');
+    // The region stays in place and only its rows come and go. So Tab reaches it as soon as the details are open, and a redraw keeps its focus.
+    wrap.tabIndex = 0;
+    wrap.setAttribute('role', 'region');
     details.append(el('summary', '', 'Data table'), tableBox);
     function button(text, act) {
       var b = el('button', 'fw-button', text);
@@ -88,12 +91,15 @@ var FlowChart = (function (UI, M) {
         if (from !== view.from || to !== view.to) { view = to > from ? { from: from, to: to } : null; if (o.onrange) o.onrange(view && { from: from, to: to }); }
       }
       title.textContent = o.title;
+      wrap.setAttribute('aria-label', o.title + ', data table');
       draw();
     }
 
     // --- Drawing ---
-    function draw() {
+    // resized: only the width changed, so the table stays where the reader left it.
+    function draw(resized) {
       cancelAnimationFrame(frame); frame = 0;
+      var first = resized ? visible()[page * PAGE] : null;
       var keep = cursor >= 0 ? middle(tail) : null, held = anchor && geo ? selection() : null, drawn = !!chosen(), measured = !!held && covers(held);
       tip.hidden = true;
       if (!domain) {
@@ -201,8 +207,8 @@ var FlowChart = (function (UI, M) {
       fit.hidden = !limit && !focus; press(fit, focus);
       plot.setAttribute('aria-label', o.title);
       plot.setAttribute('aria-valuemax', String(seen.length));
-      page = 0;
-      if (details.open) table();
+      page = first ? Math.floor((at(first.start) - edges()[0]) / PAGE) : 0;
+      if (details.open) table(resized);
       if (held) resume(held, drawn, measured);
       if (anchor) show(at(middle(tail)));
       else if (keep !== null && keep >= v.from && keep < v.to && document.activeElement === plot) move(at(keep)); else describe();
@@ -396,7 +402,7 @@ var FlowChart = (function (UI, M) {
     plot.addEventListener('pointerleave', function (e) { if (e.pointerType === 'mouse' && !dragging && !half && !plot.matches(':focus-visible')) hide(); });
 
     // --- Table: the same points as the plot, built only when opened ---
-    function table() {
+    function table(stay) {
       var list = visible(), pages = Math.max(1, Math.ceil(list.length / PAGE)), t = el('table', 'fw-table'), thead = el('thead'), tbody = el('tbody'), tr = el('tr');
       t.setAttribute('data-density', 'compact');
       page = Math.max(0, Math.min(page, pages - 1));
@@ -417,13 +423,12 @@ var FlowChart = (function (UI, M) {
         tbody.append(row);
       });
       t.append(el('caption', 'fw-sr', o.title), thead, tbody);
-      var wrap = el('div', 'fw-table-wrap fc-table');
-      wrap.tabIndex = 0;
-      wrap.setAttribute('role', 'region');
-      wrap.setAttribute('aria-label', o.title + ', data table');
-      wrap.append(t);
-      var old = tableBox.querySelector('.fc-table');
-      if (old) old.replaceWith(wrap); else tableBox.append(wrap, pager);
+      if (!wrap.firstChild) stay = false;
+      wrap.replaceChildren(t);
+      if (!stay) {
+        if (document.activeElement !== wrap) tableBox.prepend(wrap); // inserting it again also ends a scroll that is still moving
+        wrap.scrollTop = wrap.scrollLeft = 0;
+      }
       pager.hidden = pages === 1;
       where.textContent = 'Page ' + (page + 1) + ' of ' + pages;
       able(back, page > 0); able(on, page < pages - 1);
@@ -432,12 +437,16 @@ var FlowChart = (function (UI, M) {
     var back = button('Previous page', function () { page--; table(); }), on = button('Next page', function () { page++; table(); });
     where.setAttribute('role', 'status');
     pager.append(back, where, on);
-    details.addEventListener('toggle', function () { if (details.open && geo) table(); else tableBox.replaceChildren(); });
+    pager.hidden = true;
+    tableBox.append(wrap, pager);
+    // The toggle event comes late. A reader who is faster gets the rows on arrival.
+    wrap.addEventListener('focus', function () { if (geo && !wrap.firstChild) table(); });
+    details.addEventListener('toggle', function () { if (details.open && geo) table(true); else { wrap.replaceChildren(); pager.hidden = true; } });
 
     var seenWidth = 0, watch = new ResizeObserver(function () {
       if (plot.clientWidth === seenWidth) return;
       seenWidth = plot.clientWidth;
-      if (!frame) frame = requestAnimationFrame(draw);
+      if (!frame) frame = requestAnimationFrame(function () { draw(true); });
     });
     update(options);
     seenWidth = plot.clientWidth;

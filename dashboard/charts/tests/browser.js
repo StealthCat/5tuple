@@ -209,6 +209,132 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     assert.equal((await cells('empty'))[0][2], 'Unknown');
   }
 
+  // The data table with the keyboard: opened and entered without a pause, and resized while in use.
+  async function tableFocus(name, viewport, media) {
+    const page = await visit({ viewport }, media), keys = page.keyboard;
+    const where = () => page.evaluate(() => {
+      const n = document.activeElement, s = n.closest('section');
+      return `${s ? s.id : '-'} ${n.matches('.fc-table') ? 'table' : n.matches('summary') ? 'summary' : n.matches('.fc-plot') ? 'plot' : n.textContent.trim() || n.localName}`;
+    });
+    const at = async (expected, when) => assert.equal(await where(), expected, `${name}: ${when}`);
+    const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done)))));
+    const state = (id) => page.evaluate((i) => {
+      const s = document.getElementById(i), w = s.querySelector('.fc-table'), pager = s.querySelector('.fc-pager');
+      const list = [...w.querySelectorAll('tbody tr')], edge = w.getBoundingClientRect().top;
+      return { top: w.scrollTop, max: w.scrollHeight - w.clientHeight, first: list.findIndex((r) => r.getBoundingClientRect().bottom > edge + 1), label: w.getAttribute('aria-label'), page: pager.checkVisibility() ? pager.querySelector('span').textContent : '',
+        rows: list.map((r) => [...r.children].map((c) => c.textContent).join('|')), selected: /Selected.*/.exec(s.querySelector('.fc-plot').getAttribute('aria-valuetext'))?.[0] };
+    }, id);
+
+    // Fixed order: open, move on, and only then the toggle event. A page cannot press Tab itself, so this takes the first stop after the summary.
+    const order = await page.evaluate(async () => {
+      const d = document.querySelector('#hour details'), log = [], rows = () => d.querySelectorAll('tbody tr').length;
+      log.push('closed ' + rows());
+      const toggled = new Promise((done) => d.addEventListener('toggle', () => { log.push('toggle'); done(); }, { once: true }));
+      d.querySelector('summary').focus(); d.querySelector('summary').click();
+      log.push((d.open ? 'open ' : 'shut ') + rows());
+      const next = [...d.querySelectorAll('[tabindex="0"], button')].find((n) => n.checkVisibility());
+      if (next) next.focus();
+      log.push(next && next.matches('.fc-table') && document.activeElement === next ? 'entered ' + rows() : 'no region to enter');
+      if (next) next.scrollTop = 100; // reading has begun
+      await toggled; await new Promise((done) => setTimeout(done));
+      log.push(document.activeElement === next && next.scrollTop === 100 ? 'stayed ' + rows() : 'focus or place lost');
+      d.open = false; await new Promise((done) => d.addEventListener('toggle', () => setTimeout(done), { once: true }));
+      log.push('closed ' + rows());
+      return log;
+    });
+    assert.deepEqual(order.map((s) => s.replace(/[1-9]\d+/, 'some')), ['closed 0', 'open 0', 'entered some', 'toggle', 'stayed some', 'closed 0'], name);
+
+    // Real keys, sent together. day has several pages on a desktop. Few points fit on a short screen, so one page there.
+    const paged = viewport === DESKTOP;
+    for (const id of ['hour', 'day']) for (let i = 0; i < 5; i++) {
+      await page.focus(`#${id} summary`);
+      await Promise.all([keys.press('Enter'), keys.press('Tab')]);
+      await at(id + ' table', 'Enter and Tab');
+      await frames();
+      await at(id + ' table', 'after the toggle event');
+      await keys.press('Shift+Tab');
+      await at(id + ' summary', 'back to the summary');
+      await Promise.all([keys.press('Enter'), keys.press('Tab')]); // closed again, so Tab leaves the chart
+      await at((id === 'hour' ? 'day' : 'month') + ' plot', 'past a closed table');
+      await frames();
+      assert.equal(await page.locator(`#${id} tbody tr`).count(), 0, name + ': a closed table has no rows');
+    }
+    await page.focus('#day summary');
+    await Promise.all([keys.press('Enter'), keys.press('Tab'), keys.press('Tab')]);
+    await at(paged ? 'day Previous page' : 'month plot', 'Enter, Tab, Tab');
+    await page.focus('#day summary');
+    await keys.press('Enter');
+    await frames();
+
+    // Resizing in use. A range with its first point chosen outlives the focus of the plot, so it has to survive as well.
+    await page.click('#hour button:has-text("Select range")');
+    await page.click(plot('hour'), { position: { x: 120, y: 60 } });
+    await page.evaluate(() => { document.querySelectorAll('#hour details, #day details').forEach((d) => { d.open = true; }); });
+    await frames();
+    const resize = async (by) => {
+      const width = page.viewportSize().width + by;
+      await page.setViewportSize({ width, height: viewport.height });
+      await page.waitForFunction(() => [...document.querySelectorAll('.fc-plot svg')].every((s) => +s.getAttribute('width') === s.parentNode.clientWidth));
+      await frames();
+    };
+    const scrolled = (id, past) => page.waitForFunction(([i, y]) => document.querySelector(`#${i} .fc-table`).scrollTop > y, [id, past]);
+    for (const id of ['hour', 'day']) {
+      if (id === 'day' && paged) {
+        await page.focus('#day .fc-table');
+        await keys.press('PageDown');
+        await scrolled('day', 0);
+        await page.focus('#day button:has-text("Next page")');
+        await keys.press('Enter');
+        await at('day Next page', 'paging keeps the button');
+        await page.waitForTimeout(300); // the scroll by PageDown must not go on in the new page
+        assert.equal((await state('day')).top, 0, name + ': a new page starts at the top');
+        await keys.press('Shift+Tab'); await keys.press('Shift+Tab');
+      } else await page.focus(`#${id} .fc-table`);
+      await at(id + ' table', 'in the table');
+      await keys.press('PageDown');
+      await scrolled(id, 0);
+      await page.waitForTimeout(300); // the end of a smooth scroll
+      const before = await state(id);
+      await page.evaluate((i) => { window.old = document.querySelector(`#${i} .fc-table table`); }, id);
+      for (const by of [45, -45]) {
+        await resize(by);
+        await at(id + ' table', `resized by ${by}`);
+        const now = await state(id);
+        // Rows get lower in a wider table, and the browser then moves the offset to keep the row at the top. So compare rows, not pixels.
+        assert.ok(before.first > 0 && now.top > 0 && now.top <= now.max + 1 && Math.abs(now.first - before.first) <= 1, `${name}: ${id} went from row ${before.first} to ${now.first}`);
+        assert.deepEqual([now.label, now.page, now.selected, now.rows], [before.label, before.page, before.selected, before.rows], name + ': the same table after a resize');
+      }
+      assert.ok(await page.evaluate(() => !window.old.isConnected), name + ': the resize did redraw the table');
+      if (id === 'hour') {
+        assert.match(before.selected, /^Selected Dec 1, 13:\d\d to 13:\d\d UTC/);
+        assert.ok(before.rows.some((r) => /^2026-12-01 13:29:00\|2026-12-01 13:33:00\|Unknown.*No usable window for 4 min$/.test(r)), name + ': gap row');
+      } else assert.match(before.page, paged ? /^Page 2 of 3$/ : /^$/);
+      const top = (await state(id)).top;
+      await keys.press('PageDown');
+      await scrolled(id, top);
+      // Someone who leaves, before or during the redraw, is not pulled back.
+      await keys.press('Shift+Tab');
+      await resize(45);
+      await at(id + ' summary', 'left before a resize');
+      await keys.press('Tab');
+      await page.evaluate((i) => new Promise((done) => { // the chart has seen its new width, and redraws in the next frame
+        const card = document.getElementById(i);
+        let calls = 0;
+        const sizes = new ResizeObserver(() => {
+          if (!calls++) return setTimeout(() => { card.style.paddingRight = '60px'; });
+          sizes.disconnect(); document.querySelector('#month .fc-plot').focus(); done();
+        });
+        sizes.observe(card.querySelector('.fc-plot'));
+      }), id);
+      await frames();
+      await at('month plot', 'left during a resize');
+      await page.evaluate((i) => { document.getElementById(i).style.paddingRight = ''; }, id);
+      await resize(-45);
+      await at('month plot', 'still there');
+    }
+    await page.context().close();
+  }
+
   async function updates() {
     const page = await visit();
     const out = await page.evaluate(() => {
@@ -385,7 +511,9 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'reflows with 200% text');
   }
 
-  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), updates(), gaps(), forcedLabels(), layout(), require('./integration.js')(browser, url)];
+  const SHORT = { width: 316, height: 221 }, FORCED = { forcedColors: 'active' };
+  const tables = [tableFocus('desktop', DESKTOP), tableFocus('short', SHORT), tableFocus('desktop, forced colors', DESKTOP, FORCED), tableFocus('short, forced colors', SHORT, FORCED)];
+  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), ...tables, updates(), gaps(), forcedLabels(), layout(), require('./integration.js')(browser, url)];
   if (!process.env.NO_SCREENSHOTS) checks.push(screenshots());
   await Promise.all(checks);
   assert.deepEqual(problems, []);
