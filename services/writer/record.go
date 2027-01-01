@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -56,10 +58,17 @@ func (d records) check() error {
 	return nil
 }
 
-// read returns the record as it is now. A missing one is an error like any other.
+// read returns the record as it is now. A missing one is an error like any other. A
+// marker counts more than the file: see mark.
 func (d records) read() (record, error) {
 	if err := d.check(); err != nil {
 		return record{}, err
+	}
+	switch marked, err := d.markers(); {
+	case err != nil:
+		return record{}, err
+	case len(marked) > 0:
+		return marked[0], nil
 	}
 	path := filepath.Join(string(d), recordName)
 	info, err := os.Lstat(path)
@@ -92,21 +101,60 @@ func (r record) line() []byte {
 	return append(b, '\n')
 }
 
+// A marker is a file that only its name describes: a withdrawal, and when it was asked for.
+var markerName = regexp.MustCompile(`^withdrawn-([1-9][0-9]{12})$`)
+
+// markers returns the withdrawals that could not be written down, the earliest first.
+func (d records) markers() ([]record, error) {
+	files, err := os.ReadDir(string(d)) // sorted by name, and all times have 13 digits
+	if err != nil {
+		return nil, err
+	}
+	var marked []record
+	for _, f := range files {
+		if m := markerName.FindStringSubmatch(f.Name()); m != nil {
+			at, _ := strconv.ParseInt(m[1], 10, 64)
+			marked = append(marked, record{Version: 1, State: stateWithdrawn, WithdrawnAt: at, Token: f.Name()})
+		}
+	}
+	return marked, nil
+}
+
+// mark turns the record into a marker. That takes the permission away and keeps the time
+// of the withdrawal in one step, and needs no room for data on a full disk.
+func (d records) mark(at int64) error {
+	if err := d.check(); err != nil {
+		return err
+	}
+	marker := filepath.Join(string(d), fmt.Sprintf("withdrawn-%d", at))
+	err := os.Rename(filepath.Join(string(d), recordName), marker)
+	if errors.Is(err, os.ErrNotExist) { // nothing to take away, but the time still matters
+		var f *os.File
+		if f, err = os.OpenFile(marker, os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			err = f.Close()
+		}
+	}
+	if err != nil {
+		return err
+	}
+	return d.sync()
+}
+
 func (r record) check() error {
-	bound, withdrawn := r.Revision != 0 && r.SinceMilli > 0, r.WithdrawnAt > 0
+	bound := r.Revision != 0 && r.SinceMilli > 0
 	empty := r.Revision == 0 && r.SinceMilli == 0
 	if r.Version == 1 && r.Token != "" {
 		switch r.State {
 		case stateEnabled:
-			if bound && !withdrawn {
+			if bound && r.WithdrawnAt == 0 {
 				return nil
 			}
 		case stateChanging:
-			if (bound || empty) && !withdrawn {
+			if (bound || empty) && r.WithdrawnAt == 0 {
 				return nil
 			}
 		case stateWithdrawn, stateOff:
-			if empty && withdrawn {
+			if empty && r.WithdrawnAt > 0 {
 				return nil
 			}
 		}
@@ -125,6 +173,11 @@ func (d records) change(decide func(old record) (record, error)) (record, error)
 		return record{}, err
 	}
 	defer unlock()
+	if left, err := filepath.Glob(filepath.Join(string(d), recordName+".new-*")); err == nil {
+		for _, path := range left { // of a program that was killed
+			_ = os.Remove(path)
+		}
+	}
 	old, err := d.read()
 	if err != nil {
 		old = record{}
@@ -137,7 +190,23 @@ func (d records) change(decide func(old record) (record, error)) (record, error)
 	if err := r.check(); err != nil {
 		return record{}, err
 	}
-	return r, d.replace(r.line())
+	if err := d.replace(r.line()); err != nil {
+		return record{}, err
+	}
+	// The record holds the earliest time now. Until every marker is gone, they count.
+	marked, err := d.markers()
+	if err != nil {
+		return record{}, err
+	}
+	for _, m := range marked {
+		if err := os.Remove(filepath.Join(string(d), m.Token)); err != nil {
+			return record{}, err
+		}
+	}
+	if len(marked) > 0 {
+		return r, d.sync()
+	}
+	return r, nil
 }
 
 // replace returns once the new record would survive a power loss.
@@ -205,7 +274,7 @@ func (d records) authorize(p policy) error {
 
 type connector func() (*client, error)
 
-// remove takes the permission away without writing anything, for example on a full disk.
+// remove is the last way to take the permission away. It loses the time.
 func (d records) remove() error {
 	if err := d.check(); err != nil {
 		return err
@@ -216,41 +285,112 @@ func (d records) remove() error {
 	return d.sync()
 }
 
-// disable blocks every use first, without the database, and then deletes. If the record
-// cannot be written, it is removed, which blocks too. If that fails as well, nothing
-// blocks while the database is away, and the error says so.
-func (d records) disable(ctx context.Context, connect connector, now time.Time) error {
+// withdrawal is what disable reports, also if it fails. It holds no activity.
+type withdrawal struct {
+	RequestedAt string `json:"requested_at"`
+	DeleteBy    string `json:"delete_by"` // 24 hours later. The limits of the policy may end earlier
+	// BlockedBy is what keeps every reader and writer out: "detail record" also works
+	// while the database is away, "database" only as long as this database stays.
+	BlockedBy string `json:"blocked_by"`
+	Deleted   bool   `json:"deletion_confirmed"`
+	Deadline  string `json:"deadline"` // open, met, missed or unproven
+}
+
+const blockedByNothing = "NOTHING"
+
+// disable blocks every use first, without the database, and then deletes. asked is when
+// the withdrawal was really asked for, if that was before now. An earlier time that is
+// already known always counts.
+//
+// If the record cannot be written, it becomes a marker, or else it is removed. All of
+// that blocks. If nothing works and the database is away, nothing blocks, and the
+// report and the error say so.
+func (d records) disable(ctx context.Context, connect connector, asked, now time.Time) (withdrawal, error) {
+	at, unproven := min(asked.UnixMilli(), now.UnixMilli()), false
+	before, unreadable := d.read()
+	if unreadable == nil && before.State == stateWithdrawn {
+		at = min(at, before.WithdrawnAt)
+	}
+	out := withdrawal{BlockedBy: "detail record", Deadline: "open"}
 	r, blocked := d.change(func(old record) (record, error) {
-		at := now.UnixMilli()
 		if old.State == stateWithdrawn {
-			at = old.WithdrawnAt // still the same one
+			at = min(at, old.WithdrawnAt)
 		}
 		return record{State: stateWithdrawn, WithdrawnAt: at}, nil
 	})
 	if blocked != nil {
-		if err := d.remove(); err != nil {
-			blocked = fmt.Errorf("DETAIL IS NOT BLOCKED by the detail record: stop everything that reads or writes detail, then run disable again: %w", errors.Join(blocked, err))
-		} else {
-			blocked = fmt.Errorf("the withdrawal could not be recorded. The detail record was removed, which blocks detail. Run disable again: %w", blocked)
+		blocked = fmt.Errorf("the withdrawal could not be written to the detail record: %w", blocked)
+		// Look at what is there, not at what was there.
+		if now, err := d.read(); err != nil || now.State != stateWithdrawn || now.WithdrawnAt > at {
+			if err := d.mark(at); err != nil {
+				blocked = errors.Join(blocked, err)
+				if err := d.remove(); err != nil {
+					blocked, out.BlockedBy = errors.Join(blocked, err), blockedByNothing
+				}
+			}
 		}
 	}
+	out.RequestedAt = time.UnixMilli(at).UTC().Format(time.RFC3339Nano)
+	due := time.UnixMilli(at).Add(withdrawalLimit)
+	out.DeleteBy = due.UTC().Format(time.RFC3339Nano)
+
 	db, err := connect()
+	var found uint64
 	if err == nil {
-		err = withdraw(ctx, db, now)
+		// Without a valid record, an earlier withdrawal may have been lost.
+		var p policy
+		if p, err = loadPolicy(ctx, db); err == nil {
+			found, err = storedRows(ctx, db)
+			unproven = unreadable != nil && (p.Enabled || found > 0)
+		}
+		err = errors.Join(err, withdraw(ctx, db, now)) // whatever could be learned
 	}
 	if err != nil {
-		return errors.Join(blocked, fmt.Errorf("deletion is not confirmed, so run disable again: %w", err))
+		if now.After(due) {
+			out.Deadline = "missed"
+		}
+		err = fmt.Errorf("deletion is not confirmed, so run disable again: %w", err)
+		if out.BlockedBy == blockedByNothing {
+			err = errors.Join(errors.New("DETAIL IS NOT BLOCKED. Stop the API and the writer, and do not start them with detail until disable has confirmed the deletion"), err)
+		}
+		return out, errors.Join(err, blocked)
+	}
+	out.Deleted = true
+	switch late := now.After(due); {
+	case late && found > 0:
+		out.Deadline = "missed"
+	case late || unproven: // maintenance may have deleted it in time, or not
+		out.Deadline = "unproven"
+	default:
+		out.Deadline = "met"
 	}
 	if blocked != nil {
-		return blocked
+		if out.BlockedBy == blockedByNothing {
+			out.BlockedBy = "database"
+		}
+		return out, fmt.Errorf("deleted, but repair the directory of the detail record and run disable again: %w", blocked)
 	}
 	_, err = d.change(record{State: stateOff, WithdrawnAt: r.WithdrawnAt}.from(r.Token))
-	return err
+	return out, err
 }
 
-// withdraw turns storage off in the database, and checks that it is.
+// withdraw turns storage off in the database, deletes everything and checks both.
 func withdraw(ctx context.Context, db *client, now time.Time) error {
-	if err := disable(ctx, db, now); err != nil {
+	err := disable(ctx, db, now)
+	// A batch may have been under way. The writer sends no other.
+	for try := 0; err == nil; try++ {
+		var left uint64
+		if left, err = storedRows(ctx, db); err != nil || left == 0 {
+			break
+		}
+		if try == 5 {
+			err = errors.New("activity data is still stored after deleting it")
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+		err = purge(ctx, db)
+	}
+	if err != nil {
 		return err
 	}
 	p, err := loadPolicy(ctx, db)
@@ -260,25 +400,31 @@ func withdraw(ctx context.Context, db *client, now time.Time) error {
 	return err
 }
 
-// enable blocks every use until the database has confirmed the new policy. What is
-// stored is kept only if the record proves that it was never withdrawn. Otherwise it is
-// deleted first. So an interrupted withdrawal is finished before anything new is stored.
+var errAmbiguous = errors.New("refused, and nothing was deleted: the detail record does not prove what may happen to this database. " +
+	"To delete everything in it, run disable, and then enable again")
+
+// enable blocks every use until the database has confirmed the new policy. It changes the
+// limits of the policy that the record permits, or starts on a store that is proven to be
+// off and empty. It refuses everything else, and only disable decides to delete.
 func (d records) enable(ctx context.Context, connect connector, p policy, now time.Time) error {
 	if err := p.check(); err != nil {
 		return err
 	}
-	// Nothing is changed for an old record that permits nothing.
-	r, err := d.change(func(old record) (record, error) {
-		if old.State == stateEnabled {
-			old.State = stateChanging
-		}
-		if old.State == "" {
-			old = record{State: stateWithdrawn, WithdrawnAt: now.UnixMilli()}
-		}
-		return old, nil
-	})
-	if err != nil {
+	if err := d.check(); err != nil {
 		return err
+	}
+	r, err := d.read()
+	if err != nil {
+		r = record{} // proves nothing, and stays as it is until the database has answered
+	}
+	switch r.State {
+	case stateWithdrawn:
+		return errors.New("a withdrawal is not finished: run disable first")
+	case stateEnabled:
+		changing := record{State: stateChanging, Revision: r.Revision, SinceMilli: r.SinceMilli}
+		if r, err = d.change(changing.from(r.Token)); err != nil {
+			return err
+		}
 	}
 	db, err := connect()
 	if err != nil {
@@ -288,13 +434,15 @@ func (d records) enable(ctx context.Context, connect connector, p policy, now ti
 	if err != nil {
 		return err
 	}
-	proven := r.State == stateChanging && current.SinceMilli == r.SinceMilli && current.Revision >= r.Revision
-	if current.Enabled && !proven {
-		if err := withdraw(ctx, db, now); err != nil {
+	same := current.Enabled && r.State == stateChanging && r.Revision != 0 && current.SinceMilli == r.SinceMilli && current.Revision >= r.Revision
+	if !same {
+		rows, err := storedRows(ctx, db)
+		if err != nil {
 			return err
 		}
-	}
-	if r.State != stateChanging {
+		if current.Enabled || rows > 0 {
+			return errAmbiguous
+		}
 		if r, err = d.change(record{State: stateChanging}.from(r.Token)); err != nil {
 			return err
 		}

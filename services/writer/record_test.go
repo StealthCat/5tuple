@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -62,7 +63,57 @@ func (s *server) as(role string) connector {
 	return func() (*client, error) { return newClient(s.url, "test_"+role, "TEST-ONLY") }
 }
 
+func disableAt(d records, connect connector, now time.Time) error {
+	_, err := d.disable(context.Background(), connect, now, now)
+	return err
+}
+
 func away() (*client, error) { return nil, errors.New("the database is away") }
+
+// The API runs the same cases. See storage/clickhouse/README.md.
+func TestDetailRecordCases(t *testing.T) {
+	b, err := os.ReadFile("../../storage/clickhouse/detail-record-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, File string
+		Permits    bool
+	}
+	if err := json.Unmarshal(b, &cases); err != nil || len(cases) < 30 {
+		t.Fatalf("%d cases, %v", len(cases), err)
+	}
+	d := recordDir(t)
+	permitted := 0
+	for _, c := range cases {
+		if err := os.WriteFile(filepath.Join(string(d), recordName), []byte(c.File), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := d.permits()
+		if (err == nil) != c.Permits {
+			t.Errorf("%s: %v", c.Name, err)
+		}
+		if c.Permits {
+			permitted++
+		}
+	}
+	if permitted != 1 {
+		t.Errorf("%d cases permit", permitted)
+	}
+	// The time is exactly 0 while nothing is withdrawn, and above 0 afterwards.
+	for _, state := range []string{stateEnabled, stateChanging, stateWithdrawn, stateOff} {
+		r := record{Version: 1, State: state, Token: "T"}
+		withdrawn := state == stateWithdrawn || state == stateOff
+		if !withdrawn {
+			r.Revision, r.SinceMilli = 1, 1
+		}
+		for at, want := range map[int64]bool{-1: false, 0: !withdrawn, 1: withdrawn} {
+			if r.WithdrawnAt = at; (r.check() == nil) != want {
+				t.Errorf("%s with the time %d: valid %t", state, at, !want)
+			}
+		}
+	}
+}
 
 // Only a whole, valid record for exactly this policy permits anything.
 func TestDetailRecord(t *testing.T) {
@@ -156,11 +207,11 @@ func TestWithdrawalNeedsNoDatabase(t *testing.T) {
 	d := recordDir(t)
 	enabled := record{State: stateEnabled, Revision: 7, SinceMilli: began.UnixMilli()}
 	d.put(t, enabled)
-	if d.disable(ctx, away, began) == nil {
+	if disableAt(d, away, began) == nil {
 		t.Error("an unconfirmed deletion was reported as done")
 	}
 	// Asking again keeps the time of the first request, and enable cannot undo it.
-	if d.disable(ctx, away, began.Add(time.Hour)) == nil || d.enable(ctx, away, keep, began) == nil {
+	if disableAt(d, away, began.Add(time.Hour)) == nil || d.enable(ctx, away, keep, began) == nil {
 		t.Error("no error without a database")
 	}
 	if r := d.state(t, stateWithdrawn); r.WithdrawnAt != began.UnixMilli() {
@@ -182,34 +233,6 @@ func TestWithdrawalNeedsNoDatabase(t *testing.T) {
 	}
 	d.state(t, stateChanging)
 
-	// If nothing can be written, the old permission goes as well.
-	d.put(t, enabled)
-	lock := filepath.Join(string(d), recordName+".lock")
-	if err := errors.Join(os.Remove(lock), os.Mkdir(lock, 0o755)); err != nil { // so that locking fails
-		t.Fatal(err)
-	}
-	if err := d.disable(ctx, away, began); err == nil || !strings.Contains(err.Error(), "was removed, which blocks detail") {
-		t.Errorf("%v", err)
-	}
-	if _, err := d.permits(); !errors.Is(err, errDisabled) || !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("%v", err)
-	}
-	if err := os.Remove(lock); err != nil {
-		t.Fatal(err)
-	}
-	// And if not even that works, the operator hears that nothing blocks.
-	if err := errors.Join(d.remove(), os.MkdirAll(filepath.Join(string(d), recordName, "x"), 0o755)); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range []records{d, "/does/not/exist"} {
-		if err := d.disable(ctx, away, began); err == nil || !strings.Contains(err.Error(), "DETAIL IS NOT BLOCKED") {
-			t.Errorf("%v", err)
-		}
-	}
-	if err := os.RemoveAll(filepath.Join(string(d), recordName)); err != nil {
-		t.Fatal(err)
-	}
-
 	// Maintenance cannot delete, and says since when.
 	m := newMaintainer(nil, d)
 	m.db, err = newClient("http://127.0.0.1:1", "u", "p")
@@ -222,6 +245,127 @@ func TestWithdrawalNeedsNoDatabase(t *testing.T) {
 		if r, err := m.run(ctx); err == nil || r.Purged || r.Record != stateWithdrawn || r.Overdue != overdue {
 			t.Errorf("after %s: %+v, %v", after, r, err)
 		}
+	}
+}
+
+// The record cannot be written. The time of the withdrawal must survive that.
+func TestWithdrawalNotWritten(t *testing.T) {
+	ctx, began := context.Background(), time.UnixMilli(time.Now().UnixMilli())
+	enabled := record{State: stateEnabled, Revision: 7, SinceMilli: began.UnixMilli()}
+	d := recordDir(t)
+	lock, path := filepath.Join(string(d), recordName+".lock"), filepath.Join(string(d), recordName)
+	locked := func(on bool) { // a directory in its place makes every write fail
+		t.Helper()
+		err := os.RemoveAll(lock)
+		if on {
+			err = errors.Join(err, os.Mkdir(lock, 0o755))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, prepare := range map[string]func(){
+		"enabled": func() { d.put(t, enabled) },
+		"missing": func() {},
+		"damaged": func() { _ = os.WriteFile(path, []byte("{"), 0o644) },
+	} {
+		prepare()
+		locked(true)
+		out, err := d.disable(ctx, away, began, began.Add(time.Minute))
+		if err == nil || out.BlockedBy != "detail record" || out.Deleted || out.Deadline != "open" ||
+			out.RequestedAt != began.UTC().Format(time.RFC3339Nano) || out.DeleteBy != began.Add(withdrawalLimit).UTC().Format(time.RFC3339Nano) {
+			t.Errorf("%s: %+v, %v", name, out, err)
+		}
+		// The API looks at the file only. This program also knows since when.
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the old record is still there", name)
+		}
+		if r := d.state(t, stateWithdrawn); r.WithdrawnAt != began.UnixMilli() {
+			t.Errorf("%s: withdrawn at %d", name, r.WithdrawnAt)
+		}
+		// Later tries fail as well, and change nothing about the time.
+		if out, _ := d.disable(ctx, away, began.Add(time.Hour), began.Add(25*time.Hour)); out.Deadline != "missed" || d.state(t, stateWithdrawn).WithdrawnAt != began.UnixMilli() {
+			t.Errorf("%s: %+v", name, out)
+		}
+		locked(false)
+		// A marker counts more than a grant, and enable cannot pass it.
+		if err := os.WriteFile(path, record{1, stateEnabled, 7, 1, 0, "t"}.line(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.permits(); !errors.Is(err, errDisabled) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if d.enable(ctx, away, keep, began) == nil {
+			t.Errorf("%s: enabled", name)
+		}
+		// Once it can be written, it is in the record, with the first time.
+		_ = disableAt(d, away, began.Add(time.Hour))
+		if marked, err := d.markers(); err != nil || len(marked) > 0 || d.state(t, stateWithdrawn).WithdrawnAt != began.UnixMilli() {
+			t.Errorf("%s: %v, %v", name, marked, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// An earlier time that only the operator knows, and one that is known already.
+	if out, _ := d.disable(ctx, away, began.Add(-time.Hour), began); d.state(t, stateWithdrawn).WithdrawnAt != began.Add(-time.Hour).UnixMilli() || out.Deadline != "open" {
+		t.Errorf("%+v", out)
+	}
+	_ = disableAt(d, away, began)
+	if at := d.state(t, stateWithdrawn).WithdrawnAt; at != began.Add(-time.Hour).UnixMilli() {
+		t.Errorf("withdrawn at %d", at)
+	}
+
+	// Nothing works: no directory, and a read-only one with a grant.
+	for _, d := range []records{"/does/not/exist", "", "relative"} {
+		if out, err := d.disable(ctx, away, began, began); err == nil || !strings.Contains(err.Error(), "DETAIL IS NOT BLOCKED") || out.BlockedBy != blockedByNothing || out.RequestedAt == "" {
+			t.Errorf("%q: %+v, %v", d, out, err)
+		}
+	}
+	if os.Geteuid() != 0 { // no mode stops root
+		d.put(t, enabled)
+		if err := os.Chmod(string(d), 0o555); err != nil {
+			t.Fatal(err)
+		}
+		out, err := d.disable(ctx, away, began, began)
+		if err == nil || !strings.Contains(err.Error(), "DETAIL IS NOT BLOCKED") || out.BlockedBy != blockedByNothing {
+			t.Errorf("read-only: %+v, %v", out, err)
+		}
+		if _, err := d.permits(); err != nil { // this is the danger that the error is about
+			t.Errorf("read-only: %v", err)
+		}
+		if err := os.Chmod(string(d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The API reads the file as another user, whatever umask the operator has.
+func TestRecordModes(t *testing.T) {
+	d := recordDir(t)
+	old := syscall.Umask(0o077)
+	_, err := d.change(func(record) (record, error) { return record{State: stateOff, WithdrawnAt: 1}, nil })
+	syscall.Umask(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // new, and replaced
+		for name, want := range map[string]os.FileMode{recordName: 0o644, recordName + ".lock": 0o600} {
+			info, err := os.Stat(filepath.Join(string(d), name))
+			if err != nil || name == recordName && info.Mode() != want || info.Mode().Perm()&^want != 0 {
+				t.Errorf("%s: %v, %v", name, info, err)
+			}
+		}
+		// What a killed program left is cleared.
+		if err := os.WriteFile(filepath.Join(string(d), recordName+".new-1"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d.put(t, record{State: stateOff, WithdrawnAt: 2})
+	}
+	files, err := os.ReadDir(string(d))
+	if err != nil || len(files) != 2 {
+		t.Errorf("%v, %v", files, err)
 	}
 }
 
@@ -261,7 +405,7 @@ func TestRecordChangesTogether(t *testing.T) {
 			}
 		})
 	}
-	changing.Go(func() { _ = d.disable(context.Background(), away, time.Now()) })
+	changing.Go(func() { _ = disableAt(d, away, time.Now()) })
 	changing.Wait()
 	close(stop)
 	reading.Wait()
@@ -269,7 +413,7 @@ func TestRecordChangesTogether(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = d.disable(context.Background(), away, time.Now())
+	_ = disableAt(d, away, time.Now())
 	if _, err := d.change(record{State: stateEnabled, Revision: 1, SinceMilli: 1}.from(r.Token)); !errors.Is(err, errChangedMeanwhile) {
 		t.Errorf("an older command ended with %v", err)
 	}
@@ -314,7 +458,7 @@ func TestWriterObeysRecord(t *testing.T) {
 	d.put(t, record{State: stateEnabled, Revision: 2, SinceMilli: s.since.UnixMilli()})
 	send("another policy", s, w, 0)
 	s, w, d = start()
-	w.record = during{d, func() { _ = d.disable(ctx, away, time.Now()) }}
+	w.record = during{d, func() { _ = disableAt(d, away, time.Now()) }}
 	send("withdrawn while asking the database", s, w, 0)
 
 	// A running writer ends soon, although it cannot ask the database.
@@ -332,7 +476,7 @@ func TestWriterObeysRecord(t *testing.T) {
 		t.Fatalf("ended before the withdrawal: %v", err)
 	case <-time.After(200 * time.Millisecond):
 	}
-	_ = d.disable(ctx, away, time.Now())
+	_ = disableAt(d, away, time.Now())
 	select {
 	case err := <-ended:
 		if !errors.Is(err, errDisabled) {
@@ -546,31 +690,122 @@ func TestRecordAndDatabase(t *testing.T) {
 	s.expect("test_admin", storedCount, "1")
 	on(keep, now)
 
-	// Without a record nobody knows whether this was withdrawn. So it does not come back.
-	for name, text := range map[string]string{"missing": "", "damaged": "{"} {
-		store()
-		path := filepath.Join(string(d), recordName)
-		if err := os.Remove(path); err != nil {
+	// Without proof, enable deletes nothing and starts nothing. Maintenance goes on with expiry only.
+	path := filepath.Join(string(d), recordName)
+	p := current()
+	proof := record{State: stateEnabled, Revision: p.Revision, SinceMilli: p.SinceMilli}
+	refused := func(name string) {
+		t.Helper()
+		before, rows := current(), s.value("test_admin", storedCount)
+		if rows == "0" {
+			t.Errorf("%s: nothing is stored, so this proves nothing", name)
+		}
+		for range 2 {
+			if err := d.enable(ctx, s.as("policy"), keep, now); !errors.Is(err, errAmbiguous) {
+				t.Errorf("%s: enable ended with %v", name, err)
+			}
+		}
+		if after := current(); after.Revision != before.Revision || d.authorize(after) == nil {
+			t.Errorf("%s: %+v", name, after)
+		}
+		s.expect("test_admin", storedCount, rows)
+	}
+	for name, spoil := range map[string]func() error{
+		"missing":   func() error { return nil },
+		"damaged":   func() error { return os.WriteFile(path, []byte("{"), 0o644) },
+		"directory": func() error { return os.Mkdir(path, 0o755) },
+		"unreadable": func() error {
+			return errors.Join(os.WriteFile(path, record{1, stateEnabled, p.Revision, p.SinceMilli, -1, "t"}.line(), 0o644), os.Chmod(path, 0))
+		},
+	} {
+		if err := errors.Join(os.Remove(path), spoil()); err != nil {
 			t.Fatal(err)
 		}
-		if text != "" {
-			if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
-				t.Fatal(err)
-			}
+		left, _ := os.Lstat(path)
+		refused(name)
+		if now, _ := os.Lstat(path); (left == nil) != (now == nil) || left != nil && !os.SameFile(left, now) {
+			t.Errorf("%s: the evidence was replaced", name)
 		}
 		if r := maintained(); r.Purged || r.Record != "missing or damaged" {
 			t.Errorf("%s: %+v", name, r)
 		}
-		s.expect("test_admin", "SELECT count() > 0 FROM flowwatch.events", "1")
-		on(keep, now.Add(-time.Hour))
+		s.expect("test_admin", storedCount, "1")
+		_ = os.Remove(path)
+		d.put(t, proof)
+	}
+	for name, r := range map[string]record{
+		"newer than the database": {State: stateEnabled, Revision: p.Revision + 1, SinceMilli: p.SinceMilli},
+		"turned on at another":    {State: stateEnabled, Revision: p.Revision, SinceMilli: p.SinceMilli - 1},
+		"first start interrupted": {State: stateChanging},
+		"off":                     {State: stateOff, WithdrawnAt: 1},
+	} {
+		d.put(t, r)
+		refused(name)
+		d.put(t, proof)
+	}
+	// The policy is off, but data is left.
+	s.exec("INSERT INTO flowwatch.policy SELECT revision + 1, false, enabled_since, changed_at, 0, 0, 0 FROM flowwatch.policy ORDER BY revision DESC LIMIT 1")
+	refused("off with data")
+
+	// disable decides to delete, and reports whether that was in time.
+	deadline := func(name string, asked time.Time, want string) {
+		t.Helper()
+		out, err := d.disable(ctx, s.as("policy"), asked, now)
+		if err != nil || !out.Deleted || out.Deadline != want || out.BlockedBy != "detail record" {
+			t.Errorf("%s: %+v, %v, want %s", name, out, err, want)
+		}
 		s.expect("test_admin", storedCount, "0")
+		d.state(t, stateOff)
+	}
+	long := now.Add(-25 * time.Hour)
+	deadline("data is there, but late", long, "missed")
+	deadline("nothing is left, but late", long, "unproven")
+	deadline("in time", now, "met")
+	// Even with nothing left, an unfinished withdrawal is finished by disable only.
+	d.put(t, record{State: stateWithdrawn, WithdrawnAt: now.UnixMilli()})
+	if d.enable(ctx, s.as("policy"), keep, now) == nil || current().Enabled {
+		t.Error("enable passed an unfinished withdrawal")
+	}
+	d.state(t, stateWithdrawn)
+	deadline("finished", now, "met")
+	on(keep, now.Add(-time.Hour))
+	store()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	deadline("no record of an earlier withdrawal", now, "unproven")
+
+	// A marker is enough for maintenance: it deletes, and says if that was late.
+	on(keep, now.Add(-time.Hour))
+	for _, c := range []struct {
+		asked time.Time
+		late  bool
+	}{{now, false}, {long, true}} {
+		store()
+		if err := d.mark(c.asked.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+		if r := maintained(); !r.Purged || r.Record != stateWithdrawn || r.Overdue != c.late {
+			t.Errorf("%+v", r)
+		}
+		s.expect("test_admin", storedCount, "0")
+		if r := maintained(); !r.Purged || r.Overdue {
+			t.Errorf("nothing was left: %+v", r)
+		}
+		if err := disableAt(d, s.as("policy"), now); err != nil {
+			t.Fatal(err)
+		}
+		if r := d.state(t, stateOff); r.WithdrawnAt != c.asked.UnixMilli() {
+			t.Errorf("withdrawn at %d", r.WithdrawnAt)
+		}
+		on(keep, now.Add(-time.Hour))
 	}
 
 	// A copy of the database from before a withdrawal returns: off in the record, on in the database.
 	store()
 	s.exec("CREATE TABLE flowwatch.test_policy ENGINE = Memory AS SELECT * FROM flowwatch.policy")
 	s.exec("CREATE TABLE flowwatch.test_events ENGINE = Memory AS SELECT * FROM flowwatch.events")
-	if err := d.disable(ctx, s.as("policy"), now); err != nil {
+	if err := disableAt(d, s.as("policy"), now); err != nil {
 		t.Fatal(err)
 	}
 	d.state(t, stateOff)
@@ -590,12 +825,16 @@ func TestRecordAndDatabase(t *testing.T) {
 	}
 	s.expect("test_admin", storedCount, "0")
 	restore()
+	refused("old copy")
+	if err := disableAt(d, s.as("policy"), now); err != nil {
+		t.Fatal(err)
+	}
 	on(keep, now.Add(-time.Hour))
 	s.expect("test_admin", storedCount, "0")
 
 	// Two commands at once: the withdrawal comes while enable waits for the database.
 	err := d.enable(ctx, func() (*client, error) {
-		if err := d.disable(ctx, s.as("policy"), now); err != nil {
+		if err := disableAt(d, s.as("policy"), now); err != nil {
 			t.Error(err)
 		}
 		return s.as("policy")()
@@ -609,7 +848,7 @@ func TestRecordAndDatabase(t *testing.T) {
 	}
 
 	// The record cannot be written: the database still deletes, and the command fails.
-	if records("/does/not/exist").disable(ctx, s.as("policy"), now) == nil {
+	if disableAt("/does/not/exist", s.as("policy"), now) == nil {
 		t.Error("success without a record")
 	}
 	if current().Enabled {

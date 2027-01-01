@@ -16,3 +16,7 @@ WHERE policies > 0 AND copies = 1;
 
 GRANT SELECT ON flowwatch.read_policy TO flowwatch_view_owner;
 GRANT SELECT ON flowwatch.read_policy TO flowwatch_read_flows;
+
+-- How many rows the tables hold, and nothing about them: enough to confirm a deletion,
+-- and to refuse a start on top of old data.
+GRANT SELECT(active, database, table, rows) ON system.parts TO flowwatch_policy;

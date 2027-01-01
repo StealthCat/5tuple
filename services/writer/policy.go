@@ -144,6 +144,20 @@ func setGateway(ctx context.Context, db *client, id string, verified bool, now t
 		params{"revision": revision, "id": uuid(id), "verified": verified})
 }
 
+// storedRows counts what the tables about traffic hold.
+func storedRows(ctx context.Context, db *client) (uint64, error) {
+	type total struct{ N uint64 }
+	rows, err := query[total](ctx, db, "SELECT sum(rows) AS N FROM system.parts WHERE active AND database = 'flowwatch' AND has({tables:Array(String)}, table)",
+		params{"tables": "['" + strings.Join(activityTables, "','") + "']"})
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) != 1 {
+		return 0, errors.New("unexpected reply from ClickHouse")
+	}
+	return rows[0].N, nil
+}
+
 // activityTables are all tables that describe traffic.
 var activityTables = []string{"incoming", "checking", "events", "conflicts", "hourly", "daily", "hours"}
 

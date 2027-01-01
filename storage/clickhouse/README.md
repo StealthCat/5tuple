@@ -34,27 +34,31 @@ It is the file `detail.json` in the directory `FLOWWATCH_DETAIL_RECORD`:
 |---|---|---|---|
 | `enabled` | Permits exactly this revision of the policy | That policy's | 0 |
 | `changing` | `enable` has begun and the database has not confirmed it | The last confirmed policy's, or both 0 | 0 |
-| `withdrawn` | `disable` was asked for, and deletion is not confirmed | 0 | When it was first asked for |
+| `withdrawn` | `disable` was asked for, and deletion is not confirmed | 0 | When it was first asked for, above 0 |
 | `off` | `disable` has emptied every table, and the database has confirmed that its policy is off | 0 | The same |
 
 **For every reader**, such as the API:
 
 1. Read the file again for each use, also just before sending an answer. Never keep an earlier result.
 2. Continue only with a whole, valid record of version 1 in the state `enabled`. Anything else means no, without contacting the database: no file, no access to it, more than 1024 bytes, not a regular file, a missing, unknown or repeated field, an empty `token`, text after it, or values that do not fit the table.
+   A negative number is never valid. [`detail-record-cases.json`](detail-record-cases.json) has 32 files and whether each permits. Every reader should pass them.
 3. Compare `revision` with the one from `read_policy`. If they differ, refuse.
 
 `token` is new with every change. Only `enable` and `disable` use it, to notice that another command came in between, so that an older command cannot undo a withdrawal. Readers need not compare it.
 
 Every change of the limits gets a new revision, so an older record never permits a newer policy.
 
-Only `disable` writes `off`, after the database has answered. `maintain` never changes the file. It deletes on its own while the state is `withdrawn` or `off`, and checks on every run that no rows are left. Repeating `disable` keeps `withdrawn_at_ms` until `off`.
+Only `disable` writes `off`, after the database has answered. `maintain` never changes the file. If the file cannot be written, `disable` renames it to `withdrawn-` and the time in milliseconds. The writer and `maintain` understand that as `withdrawn`. Other readers need only see that `detail.json` is missing.
+
+`maintain` deletes on its own while the state is `withdrawn` or `off`, and checks on every run that no rows are left. Repeating `disable` keeps `withdrawn_at_ms` until `off`.
 
 Revisions use all 64 bits, so do not read them as floating-point numbers.
 
 **Where to keep it**
 - On a disk that survives a restart: not a temporary file system, and **not the database's volume**, or an old copy of that volume would bring its permission along.
 - Mount the directory, not the file. Every change replaces the file.
-- Only `enable` and `disable` may write. Everything else gets it read-only. Never log its contents. The file has mode `0644` and holds no secrets or activity.
+- The directory belongs to the user of `enable` and `disable`, with mode `0755`. Create it before the first use.
+- Only `enable` and `disable` may write. Everything else gets it read-only. Never log its contents. The file has mode `0644` whatever the umask is, and holds no secrets or activity. Its lock file is for the owner only, and readers do not need it.
 - Do not restore it from a backup.
 
 The view `read_policy` gives the API the database's side: `enabled`, `raw_hours`, `cutoff_utc` in Unix seconds (hours that start at or before it have expired) and `revision`. It has one row, or none if there is no policy or the newest revision is not unique. A missing row permits nothing.
@@ -101,7 +105,7 @@ Migrations create roles, not users. Give each program its own user with one role
 |---|---|
 | `flowwatch_writer` | Insert into `incoming`; read the policy and the last maintenance time |
 | `flowwatch_maintenance` | Check, copy and delete events; replace totals; read the gateway list |
-| `flowwatch_policy` | Change the policy and the gateway list; empty the other tables, but not read them |
+| `flowwatch_policy` | Change the policy and the gateway list; empty the other tables and count their rows, but not read them |
 | `flowwatch_read_totals` | Read `live_hourly` and `live_daily` |
 | `flowwatch_read_flows` | Read `live_flows`, `live_conflicts`, `live_unverified_hourly` and `read_policy` |
 

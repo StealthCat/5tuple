@@ -24,7 +24,7 @@ Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` 
 | Command | Role | What it does |
 |---|---|---|
 | `migrate` | administrator | Creates or updates the schema. Safe to repeat |
-| `enable -raw-hours 24 -hourly-days 30 -daily-days 30` | policy | Turns storage on, or changes the limits |
+| `enable -raw-hours 24 -hourly-days 30 -daily-days 30` | policy | [Turns storage on, or changes the limits](#turning-on-and-changing-limits) |
 | `gateway -verify ID` or `-remove ID` | policy | Says whether an exporter is a [shared gateway](../../storage/clickhouse/README.md#exporters). Without this it gets no stored totals |
 | `maintain` | maintenance | Deletes expired data and updates totals every 10 seconds. Run exactly one |
 | `write` | writer | Stores flow v1 JSON Lines from standard input, or from the collector with [`-socket PATH`](#socket) |
@@ -39,16 +39,39 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 `disable` first records the withdrawal outside the database. If it then fails, detail is already blocked and stays blocked, through any restart of the database and the programs:
 
 1. The writer drops what it holds and exits within a few seconds.
-2. Once the database is back, `maintain` deletes everything, without waiting for anyone. Until then it prints an error on every run. It reports `"detail_record":"withdrawn"`, and `"withdrawal_overdue":true` if the deletion fails for more than 24 hours.
-3. Run `disable` again. That turns the policy in the database off too, and ends the withdrawal.
+2. Once the database is back, `maintain` deletes everything, without waiting for anyone. Until then it prints an error on every run. It reports `"detail_record":"withdrawn"`, and `"withdrawal_overdue":true` if anything was still stored 24 hours after the withdrawal.
+3. Run `disable` again until it exits with 0. That turns the policy in the database off too, and ends the withdrawal.
 
-**If the record cannot be written**, for example on a full or read-only disk, `disable` removes it instead. That blocks as well, but maintenance does not delete early, so repeat `disable`. If removing fails too and the database is away, nothing blocks: the error says `DETAIL IS NOT BLOCKED`. Stop the API, the writer and the collector then.
+**`disable` prints a report**, also when it fails:
 
-Nothing turns detail on again except `enable`, which finishes an open withdrawal first and starts empty.
+| Field | Meaning |
+|---|---|
+| `requested_at`, `delete_by` | When the withdrawal was first asked for, and 24 hours later. An event whose own limit ends earlier expires earlier |
+| `blocked_by` | `detail record`: holds through outages and restarts. `database`: only this database blocks, so an old copy of it would not. `NOTHING`: detail can be used |
+| `deletion_confirmed` | Every table is empty and the policy is off |
+| `deadline` | `open`, `met` or `missed`. `unproven`: nothing was left, but it is too late to know since when, or the record of an earlier withdrawal may be lost |
 
-**Changing the limits** blocks in the same way until the database has confirmed the change. If `enable` fails, run it again. The data is kept, and its old limits apply until then.
+**If the record cannot be written**, for example on a full disk, `disable` renames it to `withdrawn-` and the time. That blocks in the same way and keeps the time, so `maintain` still deletes. If renaming fails too, it removes the record. That blocks, but loses the time.
 
-**Record missing, damaged or for another policy**, for example with an old copy of the database: detail is blocked. Data still expires on time, but is not deleted early, because nothing says that it was withdrawn. `maintain` reports it. Nothing proves that it was not withdrawn either, so `enable` deletes it before it starts again.
+**If nothing works and the database is away**, for example on a read-only disk, the old permission stays and **nothing blocks**. `disable` reports `"blocked_by":"NOTHING"` and `DETAIL IS NOT BLOCKED`. No program can repair this alone:
+
+1. Stop the API and the writer. **Do not start them with detail**, because they would use the old permission as soon as the database is back.
+2. Note `requested_at` from the report.
+3. Repair the disk, start the database, and run `disable -requested-at TIME` with that time. Repeat it until it exits with 0 and reports `"deletion_confirmed":true`.
+4. Only then start the programs with detail again. They refuse until someone runs `enable`.
+
+Until step 3 succeeds, data expires by its normal limits only, so the 24 hours can be missed.
+
+## Turning on and changing limits
+
+Only `enable` permits detail, and it never decides to delete. It needs one of these:
+
+- **A valid record for the database's policy:** it changes the limits and keeps the data. Detail is blocked until the database has confirmed the change. If `enable` fails, run it again. The old limits apply until then.
+- **A database that is off and empty:** it starts from nothing.
+
+It refuses everything else and changes nothing in the database: a missing, damaged or unreadable record with data present, a record for another policy, an old copy of the database, or an unfinished withdrawal. Detail stays blocked, and the data expires on time. To delete it, run `disable`, and then `enable`. **This includes every store from before this record existed.**
+
+If the very first `enable` is interrupted, it may refuse as well. Run `disable` and then `enable`.
 
 `gateway -remove` is not covered: if it fails, the totals of that exporter stay readable until it is repeated.
 
@@ -162,12 +185,14 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Deadlines | The database and the program agree for 10 random policy histories and every hour or day in range |
 | Expiry by the database alone | TTL deletes the row without maintenance |
 | Withdrawal during an outage | With the database stopped, `disable` fails and blocks. After the database and the programs return, the writer refuses, maintenance deletes everything, and only `enable` permits again, from empty. Before this change, both the old and a new event were readable |
+| Record cannot be written | The old permission is gone and the time of the withdrawal is kept, on a full disk too. On a read-only one the report says that nothing blocks |
+| `enable` without proof | With a missing, damaged, unreadable or mismatched record, or an old copy of the database, it refuses and the stored data is unchanged |
 | Detail record | A missing, damaged, repeated-field, linked or contradicting record, or one for another policy, permits nothing. A change interrupted before or after the database has it blocks and keeps the data. An old copy of the database stays blocked. A withdrawal during `enable` wins |
 | Withdrawal | Reads stop, a batch landing afterwards is deleted, and old events are refused after turning storage on again |
 | Files | Gone from disk about 60 seconds after deletion |
 | Database killed during writing | All 20,000 events stored and counted once after a restart |
 | Disk full | Events refused, retried and counted as dropped; totals and deletion still work; writing resumes when space returns |
-| Migrations | Same schema and grants after stopping behind each of 62 statements and running again |
+| Migrations | Same schema and grants after stopping behind each of 63 statements and running again |
 | Access | Each role is denied everything outside its job |
 | Logs | A marker address is in no log or text file, even after a failing query that names it |
 | Size and speed | 57 bytes per event; about 12,000 events per second for one writer; 2.4 seconds to check and total 500,000 events, 22 to 28 seconds for 4 million |

@@ -31,7 +31,7 @@ func newMaintainer(db *client, d records) *maintainer {
 type maintenanceResult struct {
 	Purged         bool   `json:"purged"`
 	Record         string `json:"detail_record,omitempty"`      // what keeps detail blocked
-	Overdue        bool   `json:"withdrawal_overdue,omitempty"` // not deleted in 24 hours
+	Overdue        bool   `json:"withdrawal_overdue,omitempty"` // something was still stored after 24 hours
 	Admitted       uint64 `json:"events_admitted"`
 	Repeated       uint64 `json:"events_repeated"`
 	Conflicting    uint64 `json:"events_conflicting"`
@@ -227,8 +227,7 @@ func (m *maintainer) purgeAll(ctx context.Context) error {
 	if err := purge(ctx, m.db); err != nil {
 		return err
 	}
-	n, err := m.count(ctx, "SELECT sum(rows) AS N FROM system.parts WHERE active AND database = 'flowwatch' AND has({tables:Array(String)}, table)",
-		params{"tables": "['" + strings.Join(activityTables, "','") + "']"})
+	n, err := storedRows(ctx, m.db)
 	if err == nil && n > 0 {
 		err = errors.New("activity data is still stored after deleting it")
 	}
@@ -241,11 +240,13 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 	var r maintenanceResult
 	local, unproven := m.record()
 	if unproven == nil && (local.State == stateWithdrawn || local.State == stateOff) {
-		err := m.purgeAll(ctx)
+		found, err := storedRows(ctx, m.db)
+		err = errors.Join(err, m.purgeAll(ctx))
 		r.Purged = err == nil
 		if local.State == stateWithdrawn {
 			r.Record = local.State
-			r.Overdue = err != nil && m.now().Sub(time.UnixMilli(local.WithdrawnAt)) > withdrawalLimit
+			late := m.now().Sub(time.UnixMilli(local.WithdrawnAt)) > withdrawalLimit
+			r.Overdue = late && (err != nil || found > 0)
 		}
 		return r, err
 	}
