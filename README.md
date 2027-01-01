@@ -1,12 +1,55 @@
-# FlowWatch
+# 5Tuple
 
-FlowWatch is a passive network visibility project. The first milestone is to find out what a single gateway actually exports over IPFIX. The collector reports aggregate counts only. It does not keep conversations or expose a web service.
+**See every flow**
 
-- [Run the pilot](docs/pilot.md)
-- [Summary format and synthetic example](docs/summary-v1.md)
-- [Dashboard assignment](docs/tasks/dashboard.md)
-- [Lab validation assignment](docs/tasks/lab.md)
+5Tuple helps you understand what your gateway reports over IPFIX. Follow the rate of decoded records, spot missing templates and tell a quiet interval from a gap in collection. What you can see depends on the gateway’s export settings, sampling and coverage.
 
-Use one repository with independently buildable components. The collector lives in `collector/`. The dashboard and lab harness can evolve separately under `dashboard/` and `lab/`. Agree on changes to the versioned summary before changing either end.
+[Try the demo](#try-the-offline-demo) · [Pilot runbook](docs/pilot.md) · [Roadmap](https://github.com/StealthCat/5tuple/issues/1) · [Release checklist](https://github.com/StealthCat/5tuple/issues/47)
 
-Keep site addresses, configuration, credentials, captures, and live logs outside Git. Use synthetic examples in tests and reviews.
+![Desktop viewer showing 9,324 synthetic records, two hatched gaps and a separate stretch of zero activity](docs/images/traffic-overview.png)
+
+*Both screenshots show the built-in synthetic demo. The current viewer still displays the [previous name, FlowWatch](https://github.com/StealthCat/5tuple/issues/120).*
+
+## Try the offline demo
+
+You need Git and a browser. The demo runs from one local file without a build, account, server or gateway.
+
+```sh
+git clone --depth 1 https://github.com/StealthCat/5tuple.git
+cd 5tuple
+```
+
+1. Open `dashboard/index.html` from the checkout in your browser. Choose **Load synthetic demo**.
+2. Select **Inspect first gap**. The hatched interval spans five minutes with no usable window. Activity during that time is unknown.
+3. Compare it with the flat stretch at zero. The collector reported windows there and counted no records.
+4. Choose **Inspect peak** to find the highest rate. Tap the chart or use the arrow keys to move between windows.
+
+<p align="center">
+  <img width="280" src="docs/images/coverage-mobile.png" alt="Phone view with the first gap selected. The tooltip reports five minutes without a usable window.">
+</p>
+
+## What you can check
+
+- **Collection health** — Compare received datagrams, discarded traffic from other sources, invalid data and missing templates.
+- **Traffic over time** — Change the time range and inspect records per second. Open **Window table** for raw counts.
+- **Field coverage** — See how often records include IPv4, IPv6, VLAN and interface information.
+
+The [viewer guide](dashboard/README.md) explains how the calculations work and how to open a [summary v1](docs/summary-v1.md) JSON Lines file. The viewer processes files in memory and leaves the originals on your device.
+
+## Project status
+
+5Tuple is in development. The [collector](collector/README.md) and offline viewer support a single-gateway pilot. By default the collector writes aggregate counts. Review the [privacy boundaries](docs/architecture/privacy.md) and [pilot runbook](docs/pilot.md) before collecting traffic. Detailed storage is off by default.
+
+The [service-backed overview](dashboard/pages/overview/README.md) and [flow explorer](dashboard/pages/flows/README.md) are separate from this demo. The explorer requires an authorized session and an API with flow detail available. Follow the [roadmap](https://github.com/StealthCat/5tuple/issues/1) for integration and release progress.
+
+## Development
+
+With Node.js 24, run the viewer tests from the repository root without installing packages.
+
+```sh
+node --test dashboard/tests/core.test.js
+```
+
+See [CI and local checks](docs/development/ci.md), the [dashboard assignment](docs/tasks/dashboard.md) and the [lab assignment](docs/tasks/lab.md). Keep the existing command names and environment variables exactly as documented.
+
+Use synthetic data in tests and reviews. Keep site addresses, configuration, credentials, captures and live logs outside Git.
