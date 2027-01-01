@@ -159,6 +159,14 @@ class Check(unittest.TestCase):
         for bad in ("", "null", "[]", "{}", "[{}]", "[1]", json.dumps([one(1) | {"Created": "yesterday"}]), json.dumps([one(1) | {"Created": "2027-01-20T11:00:00"}])):
             self.expect(2, "NOT VERIFIED", one(1), inspect=bad or " ")
 
+    def test_ids_must_be_complete(self):
+        """Also if both answers of Docker agree on a bad one."""
+        good = one(1)
+        for bad in (good["Id"][:12], "z" * 64, good["Id"].upper().replace("0", "A"), good["Id"] + "0"):
+            for args in ([], ["--list"]):
+                self.expect(2, "not a full container ID", one(1), good | {"Id": bad}, args=args)
+        self.assertEqual(self.run_check(good, args=["--list"]), (0, good["Id"] + "\n"))
+
     def test_limits(self):
         self.expect(1, "OVERDUE", one(25), args=["--limit", "24", "--within", "2"])
         for bad in (["--limit", "169"], ["--limit", "nan"], ["--limit", "-1"], ["--within", "x"]):
@@ -200,7 +208,7 @@ class Check(unittest.TestCase):
 
         def docker(*args):
             asked.append(args)
-            return "a b" if args[0] == "ps" else json.dumps([one(1)])  # one of two
+            return "a" * 64 + " " + "b" * 64 if args[0] == "ps" else json.dumps([one(1)])  # one of two
         with mock.patch.object(check, "docker", docker), self.assertRaises(check.Unverified):
             check.containers()
         self.assertIn("--all", asked[0])

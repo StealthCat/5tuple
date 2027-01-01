@@ -53,12 +53,19 @@ def moment(text):
     return None if at.year == 1 else at.astimezone(timezone.utc)
 
 
+def full(ids):
+    """Whether these are complete container IDs. A shortened one could stand for another container."""
+    return all(isinstance(i, str) and re.fullmatch("[0-9a-f]{64}", i) for i in ids)
+
+
 def containers():
     """Every container of the engine, also stopped ones. One may vanish between the two questions, so they are repeated."""
     for last in (False, False, True):
         ids = docker("ps", "--all", "--quiet", "--no-trunc").split()
         if not ids:
             return []
+        if not full(ids):
+            raise Unverified("Docker listed something that is not a full container ID")
         try:
             found = json.loads(docker("inspect", "--type", "container", *ids))
             if len(set(ids)) != len(ids) or sorted(c["Id"] for c in found) != sorted(ids):
@@ -134,7 +141,7 @@ def previous(path):
             ids = f.read().split()
     except (OSError, UnicodeDecodeError):
         raise Unverified("the list of previous containers cannot be read") from None
-    if not ids or not all(re.fullmatch("[0-9a-f]{64}", i) for i in ids):
+    if not ids or not full(ids):
         raise Unverified("the list of previous containers is empty or damaged")
     return set(ids)
 
