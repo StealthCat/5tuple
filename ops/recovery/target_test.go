@@ -92,7 +92,7 @@ func TestTargetPreflight(t *testing.T) {
 }
 
 func TestTargetFloor(t *testing.T) {
-	for _, name := range []string{"equal", "later", "earlier", "no-report", "future", "disabled", "failure", "cancel", "checkpoint", "clock-back", "elapsed"} {
+	for _, name := range []string{"equal", "later", "earlier", "no-report", "future", "disabled", "failure", "cancel", "checkpoint", "clock-back", "expired"} {
 		t.Run(name, func(t *testing.T) {
 			f := sample(t)
 			f.pair(t, f.event("summary", "retention", "", 3600, 40), "failed")
@@ -137,8 +137,8 @@ func TestTargetFloor(t *testing.T) {
 					f.publish(t)
 				case "clock-back":
 					f.now = f.now.Add(-time.Second)
-				case "elapsed":
-					f.now = f.now.Add(24 * time.Hour)
+				case "expired":
+					f.now = f.now.Add(7 * 24 * time.Hour)
 				}
 				return until, nil
 			})
@@ -158,6 +158,76 @@ func TestTargetFloor(t *testing.T) {
 			}
 			if in.stageSummary(context.Background(), root, "trial", noAdapter(t)) != refused {
 				t.Fatal("reused attempt")
+			}
+		})
+	}
+}
+
+func TestTargetCatchUp(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		delay time.Duration
+		calls int
+		ok    bool
+	}{
+		{"cross-second", 500 * time.Millisecond, 2, true},
+		{"slow", 5 * time.Second, 2, true},
+		{"already-later", 5 * time.Second, 1, true},
+		{"moving", 5 * time.Second, 2, false},
+		{"short-first", 5 * time.Second, 1, false},
+		{"short-second", 5 * time.Second, 2, false},
+		{"uncertain-first", 5 * time.Second, 1, false},
+		{"uncertain-second", 5 * time.Second, 2, false},
+		{"checkpoint", 5 * time.Second, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := sample(t)
+			root, in := targetLab(t, f)
+			f.now = f.now.Add(750 * time.Millisecond)
+			calls := 0
+			dir := filepath.Join(root, "trial")
+			err := in.stageSummary(context.Background(), root, "trial", func(_ context.Context, path string, until time.Time) (time.Time, error) {
+				calls++
+				if calls > 2 || path != dir || !until.Equal(f.now.Truncate(time.Second).Add(-24*time.Hour)) {
+					t.Fatal("extra pass, different copy or speculative cutoff")
+				}
+				if calls == 1 {
+					fakeCopy(t, path)
+					f.now = f.now.Add(tc.delay)
+					switch tc.name {
+					case "already-later":
+						return until.Add(tc.delay), nil
+					case "short-first":
+						return until.Add(-time.Nanosecond), nil
+					case "uncertain-first":
+						return until, refused
+					case "checkpoint":
+						f.cp.Revision++
+						f.publish(t)
+					}
+				} else {
+					load(t, filepath.Join(path, "history"))
+					switch tc.name {
+					case "moving":
+						f.now = f.now.Add(time.Second)
+					case "short-second":
+						return until.Add(-time.Nanosecond), nil
+					case "uncertain-second":
+						return until, refused
+					}
+				}
+				return until, nil
+			})
+			if calls != tc.calls || (err == nil) != tc.ok {
+				t.Fatalf("calls=%d err=%v", calls, err)
+			}
+			if tc.ok {
+				load(t, filepath.Join(dir, ".verified"))
+			} else {
+				noCopy(t, dir)
+			}
+			if _, err := reserveTarget(root, "trial"); err == nil {
+				t.Fatal("attempt reusable")
 			}
 		})
 	}
@@ -253,6 +323,7 @@ func TestTargetRestart(t *testing.T) {
 	must(t, os.Rename(lost+".aside", lost))
 	must(t, discardInterrupted(root, "lost"))
 	noCopy(t, lost)
+	must(t, discardInterrupted(root, "lost"))
 	load(t, filepath.Join(neighbor, "history-journal"))
 	if _, err := reserveTarget(root, "lost"); err == nil {
 		t.Fatal("discard cleared spent state")
@@ -265,6 +336,149 @@ func TestTargetRestart(t *testing.T) {
 		t.Fatal("discarded verified copy")
 	}
 	load(t, filepath.Join(root, "fresh", "history"))
+}
+
+func TestTargetPartialDiscard(t *testing.T) {
+	root, _ := targetLab(t, sample(t))
+	a, err := reserveTarget(root, "partial")
+	must(t, err)
+	must(t, a.create())
+	fakeCopy(t, a.path)
+	neighbor := filepath.Join(root, "neighbor")
+	must(t, os.Mkdir(neighbor, 0700))
+	fakeCopy(t, neighbor)
+	if runtime.GOOS != "windows" {
+		must(t, os.Symlink(neighbor, filepath.Join(a.path, "link")))
+	}
+	// Simulate interruption immediately after removing the first payload.
+	err = a.discard(func(path string) error {
+		must(t, os.RemoveAll(path))
+		return errors.New("interrupted")
+	})
+	if err != discardFailed {
+		t.Fatal("partial cleanup reported success")
+	}
+	noCopy(t, filepath.Join(a.path, "history"))
+	load(t, filepath.Join(a.path, "history-journal"))
+	if !a.ownsCopy() {
+		t.Fatal("lost marker before journal cleanup")
+	}
+	must(t, discardInterrupted(root, "partial"))
+	must(t, discardInterrupted(root, "partial"))
+	noCopy(t, a.path)
+	load(t, filepath.Join(neighbor, "history-journal"))
+	if string(load(t, a.path+".spent")) != a.owner {
+		t.Fatal("spent receipt changed")
+	}
+	if _, err := reserveTarget(root, "partial"); err == nil {
+		t.Fatal("discarded name reused")
+	}
+}
+
+func TestTargetDiscardRechecksOwnership(t *testing.T) {
+	root, _ := targetLab(t, sample(t))
+	a, err := reserveTarget(root, "partial")
+	must(t, err)
+	must(t, a.create())
+	write(t, filepath.Join(a.path, "history"), []byte("synthetic"))
+	err = a.discard(func(path string) error {
+		must(t, os.Remove(path))
+		write(t, filepath.Join(a.path, ".owner"), []byte("foreign"))
+		return nil
+	})
+	if err != discardFailed || string(load(t, filepath.Join(a.path, ".owner"))) != "foreign" {
+		t.Fatal("removed foreign marker")
+	}
+}
+
+func TestTargetDiscardSwappedDirectory(t *testing.T) {
+	root, _ := targetLab(t, sample(t))
+	a, err := reserveTarget(root, "partial")
+	must(t, err)
+	must(t, a.create())
+	fakeCopy(t, a.path)
+	moves := 0
+	err = a.discard(func(path string) error {
+		moves++
+		must(t, os.Remove(path))
+		if moves == 1 {
+			must(t, os.Rename(a.path, a.path+".aside"))
+			must(t, os.Mkdir(a.path, 0700))
+			fakeCopy(t, a.path)
+		}
+		return nil
+	})
+	if err != discardFailed || moves != 1 {
+		t.Fatal("continued deletion in foreign directory")
+	}
+	load(t, filepath.Join(a.path, "history-journal"))
+	load(t, filepath.Join(a.path+".aside", "history-journal"))
+}
+
+func TestTargetFinalChecks(t *testing.T) {
+	for _, name := range []string{"cancel", "receipt", "directory", "active", "ambiguous"} {
+		t.Run(name, func(t *testing.T) {
+			f := sample(t)
+			root, in := targetLab(t, f)
+			dir := filepath.Join(root, "trial")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			current := in.current
+			calls := 0
+			in.current = func() (Checkpoint, error) {
+				cp, err := current()
+				if calls == 1 {
+					switch name {
+					case "cancel":
+						cancel()
+					case "receipt":
+						write(t, dir+".spent", []byte("changed"))
+					case "directory":
+						// Matching marker text alone cannot identify the original directory.
+						owner := load(t, filepath.Join(dir, ".owner"))
+						must(t, os.Rename(dir, dir+".aside"))
+						must(t, os.Mkdir(dir, 0700))
+						write(t, filepath.Join(dir, ".owner"), owner)
+						fakeCopy(t, dir)
+					case "ambiguous":
+						write(t, filepath.Join(dir, ".verified"), []byte("uncertain"))
+					}
+				}
+				return cp, err
+			}
+			err := in.stageSummary(ctx, root, "trial", func(_ context.Context, path string, until time.Time) (time.Time, error) {
+				calls++
+				fakeCopy(t, path)
+				if name == "active" {
+					return until, adapterActive
+				}
+				return until, nil
+			})
+			if calls != 1 || err == nil {
+				t.Fatal("sealed or repeated uncertain pass")
+			}
+			if name == "cancel" {
+				if err != refused {
+					t.Fatal("cancelled copy not discarded")
+				}
+				noCopy(t, dir)
+			} else {
+				if err != discardFailed {
+					t.Fatal("ambiguity not isolated")
+				}
+				load(t, filepath.Join(dir, "history-journal"))
+				load(t, filepath.Join(dir, ".owner"))
+				if name == "active" {
+					// The supervisor has now joined the simulated writer.
+					must(t, discardInterrupted(root, "trial"))
+					noCopy(t, dir)
+				}
+			}
+			if _, err := reserveTarget(root, "trial"); err == nil {
+				t.Fatal("attempt reused")
+			}
+		})
+	}
 }
 
 func TestTargetRefusesExisting(t *testing.T) {

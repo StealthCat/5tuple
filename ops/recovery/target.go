@@ -24,7 +24,12 @@ type targetInputs struct {
 
 // The simulated adapter must report the verified stored mark, including
 // any later mark already present. A process exit code cannot attest it.
+// It must stop and join all writers before returning (including on error
+// or panic). If quiescence cannot be established, return adapterActive
+// and leave cleanup to the offline supervisor after all writers stop.
 type summaryAdapter func(context.Context, string, time.Time) (time.Time, error)
+
+var adapterActive = errors.New("adapter not confirmed stopped")
 
 // Validate the entire stream, including detail-only records and the final
 // resolution, before projecting it onto the single summary withdrawal mark.
@@ -77,7 +82,17 @@ func privateDir(path string) (os.FileInfo, error) {
 	if err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
 		return nil, refused
 	}
-	return info, nil
+	// On Windows, Lstat can defer the identity lookup until SameFile.
+	// Record the identity from an open handle before the path can change.
+	dir, err := os.Open(path)
+	if err != nil {
+		return nil, refused
+	}
+	pinned, err := dir.Stat()
+	if dir.Close() != nil || err != nil || !os.SameFile(info, pinned) {
+		return nil, refused
+	}
+	return pinned, nil
 }
 
 func attemptPath(parent, name string) (string, error) {
@@ -139,15 +154,46 @@ func (a *targetAttempt) create() error {
 
 func (a targetAttempt) ownsCopy() bool {
 	dir, err := privateDir(a.path)
-	if err != nil || a.dir != nil && !os.SameFile(a.dir, dir) {
+	if err != nil || a.dir == nil || !os.SameFile(a.dir, dir) {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(a.path, ".verified")); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	receipt, err := read(a.path + ".spent")
+	if err != nil || string(receipt) != a.owner {
 		return false
 	}
 	data, err := read(filepath.Join(a.path, ".owner"))
 	return err == nil && string(data) == a.owner
 }
 
-func (a targetAttempt) discard() error {
-	if !a.ownsCopy() || os.RemoveAll(a.path) != nil {
+// Only for a quiescent, exclusively held copy. RemoveAll on each child
+// unlinks symlinks without traversing them. Never pass the copy itself
+// to RemoveAll: a crash must leave .owner alongside any remaining data.
+func (a targetAttempt) discard(removePayload func(string) error) error {
+	if !a.ownsCopy() {
+		return discardFailed
+	}
+	entries, err := os.ReadDir(a.path)
+	if err != nil {
+		return discardFailed
+	}
+	for _, entry := range entries {
+		if entry.Name() == ".owner" {
+			continue
+		}
+		// Do not apply a stale listing to a replacement directory.
+		dir, err := os.Lstat(a.path)
+		if err != nil || !dir.IsDir() || !os.SameFile(a.dir, dir) || removePayload(filepath.Join(a.path, entry.Name())) != nil {
+			return discardFailed
+		}
+	}
+	entries, err = os.ReadDir(a.path)
+	if err != nil || len(entries) != 1 || entries[0].Name() != ".owner" || !a.ownsCopy() {
+		return discardFailed
+	}
+	if os.Remove(filepath.Join(a.path, ".owner")) != nil || os.Remove(a.path) != nil {
 		return discardFailed
 	}
 	return nil
@@ -156,6 +202,9 @@ func (a targetAttempt) discard() error {
 // After a process interruption only the offline supervisor, once it knows
 // the adapter has stopped, may discard that attempt. Never run on a retry.
 // The private parent and spent records must survive the restart.
+// A lost seal acknowledgement never permits activation or another attempt
+// on that copy. Isolate sealed or ambiguous copies and start on a fresh
+// target. Any later use requires independent CURRENT and stored-state checks.
 func discardInterrupted(parent, name string) error {
 	path, err := attemptPath(parent, name)
 	if err != nil {
@@ -168,7 +217,14 @@ func discardInterrupted(parent, name string) error {
 	if _, err := hex.DecodeString(string(receipt[len(name)+1:])); err != nil {
 		return refused
 	}
-	return targetAttempt{path: path, owner: string(receipt)}.discard()
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	dir, err := privateDir(path)
+	if err != nil {
+		return discardFailed
+	}
+	return targetAttempt{path: path, owner: string(receipt), dir: dir}.discard(os.RemoveAll)
 }
 
 func (in targetInputs) stageSummary(ctx context.Context, parent, name string, apply summaryAdapter) (err error) {
@@ -191,40 +247,44 @@ func (in targetInputs) stageSummary(ctx context.Context, parent, name string, ap
 	if err = a.create(); err != nil {
 		return err
 	}
-	accepted := false
+	accepted, quiescent := false, true
 	defer func() {
-		if !accepted && a.discard() != nil {
+		if !accepted && (!quiescent || a.discard(os.RemoveAll) != nil) {
 			err = discardFailed
 		}
 	}()
-	if ctx.Err() != nil {
-		return refused
+	// One catch-up is allowed only after a fully attested success. Never
+	// project the floor into the future or retry an uncertain operation.
+	for pass := 0; pass < 2; pass++ {
+		if ctx.Err() != nil {
+			return refused
+		}
+		stored, applyErr := apply(ctx, a.path, until)
+		quiescent = !errors.Is(applyErr, adapterActive)
+		if applyErr != nil || stored.Before(until) || ctx.Err() != nil {
+			return refused
+		}
+		end := in.clock().UTC()
+		if end.Before(start) || stored.After(end) {
+			return refused
+		}
+		floor, e := in.summaryFloor(cp, end)
+		if e != nil {
+			return refused
+		}
+		current, e := in.current()
+		if e != nil || current != cp || !a.ownsCopy() || ctx.Err() != nil {
+			return refused
+		}
+		if stored.Before(floor) {
+			start, until = end, floor
+			continue
+		}
+		if os.Rename(filepath.Join(a.path, ".owner"), filepath.Join(a.path, ".verified")) != nil {
+			return refused
+		}
+		accepted = true
+		return nil
 	}
-	stored, err := apply(ctx, a.path, until)
-	if err != nil || stored.Before(until) || ctx.Err() != nil {
-		return refused
-	}
-	current, err := in.current()
-	if err != nil || current != cp {
-		return refused
-	}
-	end := in.clock().UTC()
-	if end.Before(start) || stored.After(end) {
-		return refused
-	}
-	floor, err := in.summaryFloor(current, end)
-	if err != nil || stored.Before(floor) || ctx.Err() != nil || !a.ownsCopy() {
-		return refused
-	}
-	receipt, err := read(a.path + ".spent")
-	if err != nil || string(receipt) != a.owner {
-		return refused
-	}
-	// Only an unfinished copy has an ownership marker eligible for discard.
-	// A sealed fixture is still offline and cannot be attempted again.
-	if os.Rename(filepath.Join(a.path, ".owner"), filepath.Join(a.path, ".verified")) != nil {
-		return refused
-	}
-	accepted = true
-	return nil
+	return refused
 }
