@@ -24,7 +24,16 @@ A version 1 definition includes a name, 1–1440 minutes, end_utc (null for roll
 
 The bounded store holds up to 50 views per owner and 1000 per process in memory. Links survive a page reload in the same authorized scope. Restarting the service loses them. No disk persistence is proposed. Rolling definitions expire within one source retention period of creation. Fixed definitions expire when the oldest minute leaves retention. An earlier source deadline wins. A shorter policy can reduce the deadline and rename cannot extend it.
 
-The API checks the live account on each action. A committed role change, disable, deletion or password reset by another administrator synchronously removes only the affected account’s views. Restoring permissions or signing in with the new credential cannot recover them. A failed reset or a self-service password change verified with the current password preserves the views. Sign-out invalidates the session but leaves definitions available to the same owner on the next sign-in. The server checks expiry on access and sweeps idle entries every minute. Browser cancellation and local state cleanup await shell integration. Follow the [privacy policy](../../docs/architecture/privacy.md).
+The API checks the live account on each action. A committed role change, disable, deletion or password reset by another administrator synchronously removes only the affected account’s views. Restoring permissions or signing in with the new credential cannot recover them. A failed reset preserves the views. Sign-out invalidates the session but leaves definitions available to the same owner on the next sign-in. The server checks expiry on access and sweeps idle entries every minute. Browser cancellation and local state cleanup await shell integration. Follow the [privacy policy](../../docs/architecture/privacy.md).
+
+### Changing your own password
+
+Both routes preserve your saved views when only the password changes.
+
+- `POST /api/session/password` verifies the current password and renews the session that made the change.
+- An administrator can also send `PATCH /api/accounts/{id}` for their own account without supplying the current password. This ends the current session. Sign in again with the new password to access the same views.
+
+A denied delete leaves the original ID and definition intact, including when the session ends or account data becomes unavailable during the request.
 
 ### Trusted host recovery
 
