@@ -75,7 +75,8 @@ const FlowDevices = (() => {
       const before = picked.device;
       view = { ...next };
       picked = handoff.restore();
-      if (shown && shown.key === key() && (cleared() || !shown.problem && shown.done === session.now())) return render();
+      if (shown?.key === key() && cleared()) return; // nothing on the page changes, so the focus stays
+      if (shown && shown.key === key() && !shown.problem && shown.done === session.now()) return render();
       load();
       if (before !== picked.device) focusTop(before);
     }
@@ -100,7 +101,7 @@ const FlowDevices = (() => {
       if (s.retryAfter) notBefore = ticks() + s.retryAfter * 1000;
       const inside = page.contains(document.activeElement);
       forget(CLEAR.includes(kind) ? kind : 'unverified');
-      if (inside) lead.focus({ preventScroll: true });
+      if (inside && !leadAct.contains(document.activeElement)) lead.focus({ preventScroll: true });
       return true;
     }
     // The shell calls this with its own look at the session, also for a paused range. It reads only the status. A yes changes nothing.
@@ -215,6 +216,7 @@ const FlowDevices = (() => {
       const s = shown, stamp = fmt();
       page.setAttribute('aria-busy', String(!!s?.loading));
       const text = s?.problem && PROBLEM[s.problem], old = s?.problem && (s.table || s.entity);
+      const acting = leadAct.contains(document.activeElement);
       lead.hidden = !text && !picked.lost;
       lead.className = 'fw-notice dv-lead ' + (text && !['disabled', 'not_permitted', 'range', 'expired'].includes(s.problem) ? 'fw-bad' : '');
       if (text) leadBody.replaceChildren(el('h2', '', text[0]), el('p', '', text[1] + (old ? ' Showing the last data that loaded.' : '')));
@@ -225,13 +227,15 @@ const FlowDevices = (() => {
       else if (s?.problem === 'filter') acts.push(button('Clear filters', () => refilter({})));
       else if (s?.problem === 'range') { const a = el('a', 'fw-button', 'Show the last 24 hours of this range'); a.href = FlowView.link({ ...view, minutes: 1440 }); acts.push(a); }
       else if (text && !['signed_out', 'expired'].includes(s.problem)) acts.push(button('Try again', load));
-      leadAct.replaceChildren(...acts);
+      // The same button stays in place, so a redraw does not take the focus from it. If it goes, the focus moves to what replaced the notice.
+      if (acts.length !== leadAct.childNodes.length || acts.some((a, i) => !a.isEqualNode(leadAct.childNodes[i]))) leadAct.replaceChildren(...acts);
       const gone = s?.problem && !old;
       list.hidden = !view || gone || !!picked.device; one.hidden = !view || gone || !picked.device;
       if (list.hidden) { rowsKey = ''; wrap.replaceChildren(); foot.replaceChildren(); note.textContent = small.textContent = ''; }
       if (one.hidden) { dropChart(); one.replaceChildren(); }
       if (!list.hidden) drawList(stamp);
       if (!one.hidden) drawOne(stamp);
+      if (acting && !leadAct.firstChild) { const h = picked.device ? one.querySelector('h2') : listTitle; if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
     }
 
     function caveats(d, r) {
