@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -680,6 +681,105 @@ func TestCloseDiscardsAtOnce(t *testing.T) {
 		t.Fatal(d, o.counts.stopped.Load())
 	}
 	o.balanced(t)
+}
+
+// A stop must end a blocked write at once, and the final counts must match what
+// the peer can read: a row counts as sent only if the socket took all of it.
+func TestStopEndsBlockedWrite(t *testing.T) {
+	t.Parallel()
+	const rows = 5000
+	for name, c := range map[string]struct {
+		healthy bool
+		stalled time.Duration // before the stop
+	}{"healthy reader": {healthy: true}, "just stalled": {}, "stalled for 1 s": {stalled: time.Second}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(socketDir(t), "s")
+			sink, out := newSink(t, path), &log{}
+			o := newFlowOutput(testExporter, path, time.Hour, out)
+			go o.run(time.Hour)
+			o.push(rowsAt(time.Now(), rows), "", 0)
+			conn, err := sink.l.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			read := make(chan []byte, 1)
+			drain := func() { b, _ := io.ReadAll(conn); read <- b }
+			if c.healthy {
+				go drain()
+				eventually(t, "some rows", func() bool { return o.counts.sent.Load() > 0 })
+			} else {
+				last, since := uint64(0), time.Now()
+				eventually(t, "a blocked write", func() bool {
+					if n := o.counts.sent.Load(); n != last {
+						last, since = n, time.Now()
+					}
+					return last > 0 && time.Since(since) > 50*time.Millisecond+c.stalled
+				})
+			}
+			start := time.Now()
+			o.close()
+			took := time.Since(start)
+			if !c.healthy {
+				go drain()
+			}
+			b := <-read
+			whole := b[:bytes.LastIndexByte(b, '\n')+1]
+			seen := sequences(t, bytes.Split(bytes.TrimSuffix(whole, []byte("\n")), []byte("\n")))
+			sent, lost := o.counts.sent.Load(), o.counts.stopped.Load()
+			for i := range uint32(sent) {
+				if seen[i] != 1 {
+					t.Fatalf("row %d arrived %d times", i, seen[i])
+				}
+			}
+			if len(seen) != int(sent) || sent+lost != rows || !c.healthy && lost == 0 {
+				t.Errorf("%d whole rows arrived, %d counted as sent, %d as lost", len(seen), sent, lost)
+			}
+			if want := fmt.Sprintf("sent=%d lost_full=0 lost_aged=0 lost_shutdown=%d ", sent, lost); !strings.Contains(out.String(), want) {
+				t.Errorf("want %q in the final report: %s", want, out)
+			}
+			o.balanced(t)
+			if took > 500*time.Millisecond {
+				t.Errorf("the stop took %v", took)
+			}
+			t.Logf("stopped in %v: %d sent, %d lost, %d bytes of an unfinished row", took.Round(time.Microsecond), sent, lost, len(b)-len(whole))
+		})
+	}
+}
+
+// The stop comes while a row is half written. net.Pipe has no buffer, so the
+// reader decides exactly how much is taken.
+func TestStopInsideRow(t *testing.T) {
+	t.Parallel()
+	for _, extra := range []int{0, 10} {
+		o := newFlowOutput(testExporter, "", time.Hour, io.Discard)
+		close(o.done) // run is not used here
+		batch := rowsAt(time.Now(), 3)
+		first := len(batch[0].appendJSON(nil, testExporter))
+		var buf []byte
+		for i := range batch {
+			buf = batch[i].appendJSON(buf, testExporter)
+		}
+		client, server := net.Pipe()
+		go func() {
+			io.ReadFull(server, make([]byte, first+extra))
+			o.close()
+		}()
+		var since time.Time
+		start := time.Now()
+		lines, ok := o.write(client, buf, batch, &since)
+		if took := time.Since(start); lines != 1 || ok || took > 500*time.Millisecond {
+			t.Errorf("%d bytes of the second row: %d lines, ok=%v after %v", extra, lines, ok, took)
+		}
+		// The same for a write that begins after the stop.
+		start, since = time.Now(), time.Time{}
+		lines, ok = o.write(client, buf, batch, &since)
+		if took := time.Since(start); lines != 0 || ok || took > 500*time.Millisecond {
+			t.Errorf("after the stop: %d lines, ok=%v after %v", lines, ok, took)
+		}
+		client.Close()
+	}
 }
 
 func TestQueuedRowsAge(t *testing.T) {

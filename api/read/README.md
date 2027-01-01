@@ -1,6 +1,6 @@
 # Authorized read service trial
 
-Run only with synthetic data and disposable storage. The command defaults to loopback TLS. It registers [local sign-in](../auth/README.md) and the five [v1 read operations](../../contracts/api/README.md) under the same session middleware. It does not serve the dashboard, register OIDC or enable exports or name resolution.
+Run only with synthetic data and disposable storage. The command defaults to loopback TLS. It registers [local sign-in](../auth/README.md) and the five [v1 read operations](../../contracts/api/README.md) under the same session middleware. With [two more flags](../alerts/README.md) it also serves the alert inbox. It does not serve the dashboard, register OIDC or enable exports or name resolution.
 
 ## Verify from api/
 
