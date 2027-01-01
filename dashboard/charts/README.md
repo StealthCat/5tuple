@@ -20,7 +20,7 @@ const chart = FlowChart.create(element, {
   prior: { name: 'Prior day', rows, shift: 86400000 },
   onrange: (range) => {}                        // {from, to}, or null after a reset
 });
-chart.update({ rows, from, to });               // keeps the zoom while it is in range
+chart.update({ rows, from, to });               // keeps the zoom, and a selection in progress, while in range
 chart.zoom({ from, to });                       // null resets
 chart.range(); chart.destroy();
 ```
@@ -33,11 +33,14 @@ chart.range(); chart.destroy();
 
 `fromSummary` takes the rows of the offline viewer's parser. `fromQuery` takes window rows of the read API **as drafted** in #18, one source at a time. Check it again when that contract merges.
 
+Rows with a `windows` count above 1 are averages already, as the read API returns for `bucket_seconds`. `fromQuery` passes that count on. The length of a row is not used for this, because a collector may use long windows.
+
 ## What the drawing means
 
 - **A line never crosses missing time.** Points are cut at every gap of one second or more. Even a gap thinner than a pixel is drawn 5 px wide, hatched, with a mark on the baseline. A window that covers a second or more less than its own length breaks the line on both sides too. Its missing part is drawn hatched where `missing` gives the time. Otherwise the line parts by a few pixels, and the readout says how much is missing.
 - **Unknown is not zero.** Missing time reads "Unknown". A measured idle window sits on the baseline and reads "Idle".
 - **Long ranges are averaged, and say so.** When there are too many windows to draw, each point is records divided by covered seconds for a UTC-aligned bucket. The shading spans the lowest to the highest window, so a short spike stays visible. Zoom in for single windows. Bucket size depends on the width of the chart.
+- **Averaged rows are called averages.** Rows that add up several windows read "1 h average" in the text, legend, readout, spoken value and table, and the text adds that shorter changes are not visible. An hour still in progress is marked partial, not missing.
 - **Partial points** have an open marker and state how much time they cover. Beside a gap the marker moves a few pixels sideways, to keep the gap open.
 - **The scale is linear and starts at zero.** When a few points are over five times the usual level, a button limits the scale to the rest. Points above it get a triangle, and the text gives the limit and the true highest value.
 - **Values are as observed.** Windows with sampling metadata are labeled, which does not prove the gateway samples. Nothing is multiplied.
@@ -52,6 +55,8 @@ chart.range(); chart.destroy();
 | Touch | tap or swipe | **Select range**, then tap two points or drag | Reset zoom |
 | Keyboard | arrows, Page Up/Down, Home, End | Shift+arrows, then Enter; Enter alone zooms in | Escape, Reset zoom |
 
+**A refresh does not end a selection.** Both ends are kept by UTC time, also when rows change size. If part of it leaves the range, it is shortened. If nothing is left, or its data is gone, it is canceled. Both are said on screen and to screen readers.
+
 The plot is a slider to assistive technology, so each move announces the same facts as the readout. The data table holds the same points, 100 a page.
 
 ## Checks
@@ -64,7 +69,7 @@ node charts/tests/browser.js     # also refreshes screenshots; NO_SCREENSHOTS=1 
 node charts/tests/measure.js     # draw time and memory
 ```
 
-`npm test` and CI do not run these yet, because `package.json` is shared with other open work.
+`npm test` and `npm run test:browser` run the first two, as does CI. `browser.js` also runs `integration.js`, which covers averaged rows and refreshes during a selection.
 
 `tests/snapshots/` holds the drawing for each theme as SVG with final colors. Layout does not depend on fonts, so the files are identical from run to run and can be reviewed as a text diff or opened as pictures. After an intended change, run the browser tests with `UPDATE_SNAPSHOTS=1` and review the diff. They cover the plot, not the text and buttons around it. A separate test counts screen pixels to confirm that one missing minute stays visible at 1 hour, 24 hours and 30 days.
 

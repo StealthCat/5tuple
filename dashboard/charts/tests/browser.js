@@ -325,7 +325,7 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'reflows with 200% text');
   }
 
-  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), updates(), gaps(), layout()];
+  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), updates(), gaps(), layout(), require('./integration.js')(browser, url)];
   if (!process.env.NO_SCREENSHOTS) checks.push(screenshots());
   await Promise.all(checks);
   assert.deepEqual(problems, []);

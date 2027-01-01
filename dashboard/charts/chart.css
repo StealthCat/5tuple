@@ -23,6 +23,8 @@
 .fc-tip { position: absolute; z-index: 1; display: grid; gap: 2px; max-width: min(260px, 72%); padding: 8px 11px; color: var(--fw-header-text); background: var(--fw-header); border: 1px solid var(--fw-control); border-radius: 8px; font-size: var(--fw-size-axis); overflow-wrap: anywhere; pointer-events: none; }
 .fc-tip strong { font-size: var(--fw-size-body); }
 
+.fc-status { padding-left: 10px; border-left: 3px solid var(--fw-warn); }
+
 .fw-legend .fc-key-band::before { height: 11px; border: 0; background: var(--fw-observed); opacity: .3; }
 .fw-legend .fc-key-partial::before { width: 9px; height: 9px; border: 2px solid var(--fw-observed); border-radius: 50%; }
 .fw-legend .fc-key-gap::before { height: 11px; border: 0; border-bottom: 3px solid var(--fw-warn); background: repeating-linear-gradient(125deg, transparent 0 3px, var(--fw-text-2) 3px 4px); }

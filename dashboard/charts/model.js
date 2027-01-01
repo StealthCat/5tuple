@@ -27,7 +27,7 @@ var FlowChartModel = (function (UI) {
     return rows.map(function (r) {
       if (r.source_id !== source) throw new Error('Chart one source at a time. Windows from different sources overlap.');
       return { start: Date.parse(r.start_utc), end: Date.parse(r.end_utc), seconds: r.covered_seconds,
-        count: BigInt(r.counts[measure]), sampled: BigInt(r.counts.sampling) > 0n };
+        windows: r.windows, count: BigInt(r.counts[measure]), sampled: BigInt(r.counts.sampling) > 0n };
     });
   }
 
@@ -41,11 +41,15 @@ var FlowChartModel = (function (UI) {
     shift = shift || 0;
     var out = [];
     rows.forEach(function (r) {
-      if (usable(r)) out.push({ start: r.start + shift, end: r.end + shift, seconds: r.seconds, count: r.count, sampled: !!r.sampled, partial: !!r.partial });
+      if (usable(r)) out.push({ start: r.start + shift, end: r.end + shift, seconds: r.seconds, count: r.count, sampled: !!r.sampled, partial: !!r.partial, windows: r.windows });
     });
     out.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
     var seconds = out.map(function (r) { return r.seconds; }).sort(function (a, b) { return a - b; });
-    return { rows: out, skipped: rows.length - out.length, typical: seconds.length ? seconds[seconds.length >> 1] : 0 };
+    // Rows that already add up several collector windows are averages. Length alone cannot tell: a collector may use long windows.
+    // '' for windows, otherwise what to call one row, such as '1 h average'.
+    var size = out.length ? out[0].end - out[0].start : 0, average = '';
+    if (out.some(function (r) { return r.windows > 1; })) average = (out.every(function (r) { return r.end - r.start === size; }) ? UI.format.duration(size / 1000) + ' ' : '') + 'average';
+    return { rows: out, average: average, skipped: rows.length - out.length, typical: seconds.length ? seconds[seconds.length >> 1] : 0 };
   }
 
   // Exact sums: switch to BigInt before a number would round.
@@ -92,23 +96,26 @@ var FlowChartModel = (function (UI) {
       var first = reached === null, hole = !first && r.start - reached >= DRIFT;
       // A second or more short of its own span: data is missing somewhere inside, so it cannot join its neighbors.
       // Rounded to a microsecond, or a fractional covered time could fall just under the limit.
-      var inside = Math.round((r.end - r.start - r.seconds * 1000) * 1000) / 1000, holed = inside >= DRIFT;
+      // An average at the edge of the range can reach past it. That part was not asked for, so it is not missing.
+      var beyond = data.average && domain ? Math.max(0, domain.from - r.start) + Math.max(0, r.end - domain.to) : 0;
+      var inside = Math.round((r.end - r.start - beyond - r.seconds * 1000) * 1000) / 1000, holed = inside >= DRIFT;
+      var part = holed || beyond > 0 || r.partial;
       var key = step ? Math.floor(r.start / step) : i, rate = Number(r.count) / r.seconds;
       if (!cur || hole || holed || cur.holed || key !== cur.key) {
         var before = cur ? cur.holed : false;
         close(hole);
         if (hole) items.push({ gap: true, start: reached, end: r.start });
-        cur = { key: key, start: r.start, end: r.end, seconds: 0, count: 0, low: rate, high: rate, highAt: r.start, windows: 0,
+        cur = { key: key, start: r.start, end: r.end, seconds: 0, count: 0, low: rate, high: -1, highAt: 0, highPartial: false, windows: 0,
           span: r.end - r.start, partial: holed, sampled: false, overlap: false, holed: holed, inside: holed ? inside : 0, openLeft: first || hole,
           joined: !first && !hole && !holed && !before };
-        if (!step && r.seconds < 0.9 * data.typical) { cur.partial = true; cur.span = data.typical * 1000; }
+        if (!step && !data.average && r.seconds < 0.9 * data.typical) { cur.partial = true; cur.span = data.typical * 1000; }
       }
       if (reached !== null && reached - r.start >= DRIFT) cur.overlap = true;
       cur.end = Math.max(cur.end, r.end);
       cur.seconds += r.seconds; cur.count = add(cur.count, r.count); cur.windows++;
       cur.low = Math.min(cur.low, rate);
-      if (rate > cur.high) { cur.high = rate; cur.highAt = r.start; }
-      cur.sampled = cur.sampled || r.sampled; cur.partial = cur.partial || r.partial;
+      if (rate > cur.high) { cur.high = rate; cur.highAt = r.start; cur.highPartial = part; }
+      cur.sampled = cur.sampled || r.sampled; cur.partial = cur.partial || part;
       reached = Math.max(reached === null ? r.end : reached, r.end);
     }
     var lost = next !== null && reached !== null && next.start - reached >= DRIFT;
@@ -122,7 +129,7 @@ var FlowChartModel = (function (UI) {
       if (rows[0].start - domain.from >= DRIFT) items.unshift({ gap: true, start: domain.from, end: rows[0].start });
       if (next === null && domain.to - reached >= DRIFT) items.push({ gap: true, start: reached, end: domain.to });
     }
-    items.forEach(function (p) { p.visible = p.end > from && p.start < to; });
+    items.forEach(function (p) { p.average = data.average; p.visible = p.end > from && p.start < to; });
     return items;
   }
 
@@ -170,12 +177,13 @@ var FlowChartModel = (function (UI) {
   // Plain words for everything unusual about a point.
   function notes(p) {
     var d = function (ms) { return UI.format.duration(ms / 1000); }, out = [];
-    if (p.gap) return ['No usable window for ' + d(p.end - p.start)];
+    if (p.gap) return [(p.average ? 'No usable data for ' : 'No usable window for ') + d(p.end - p.start)];
+    if (p.average) out.push(p.windows > 1 ? 'Combines ' + p.windows + ' rows, each a ' + p.average : 'A ' + p.average);
     if (p.partial) out.push('Partial: covers ' + UI.format.duration(p.seconds) + ' of ' + d(p.span));
-    if (p.inside) out.push(d(p.inside) + ' missing within this window');
+    if (p.inside) out.push(d(p.inside) + ' missing within this ' + (p.average ? 'average' : 'window'));
     if (Number(p.count) === 0) out.push('Idle: measured, nothing seen');
     if (p.sampled) out.push('Sampling metadata seen, value as observed');
-    if (p.overlap) out.push('Windows overlap, average shown');
+    if (p.overlap) out.push((p.average ? 'Averages' : 'Windows') + ' overlap, average shown');
     return out;
   }
 
