@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -274,27 +275,38 @@ def merged(stack, detail):
     return json.loads(stack.dc("--profile", "tools", "config", "--format", "json", detail=detail).stdout)
 
 
+def helper(name):
+    """A program for the stand-in below, which has no path to look it up. Quoted for the shell."""
+    path = shutil.which(name)
+    if not path or not os.path.isabs(path):
+        raise RuntimeError(f"{name} is not in an absolute directory of PATH")
+    return shlex.quote(path)
+
+
 def intercepted(c):
-    """Stack.sql itself, with a made-up password and a stand-in for docker that repeats its input and then fails."""
-    for end, want in (("exit 3", "database query: exit 3"), ("exec sleep 9", "database query: not done after 1 s")):
+    """Stack.sql itself, with a made-up password and a stand-in for docker that repeats its input and then fails.
+
+    Runs before other scenarios start processes, which could hold the new script open for a moment. Linux then refuses to run it.
+    The path holds nothing else, so that no real docker can take its place."""
+    cat, sleep = helper("cat"), helper("sleep")
+    for end, want in (("exit 3", "database query: exit 3"), (f"exec {sleep} 9", "database query: not done after 1 s")):
         with tempfile.TemporaryDirectory(prefix="fwtest-") as d:
             marker, out, s = os.urandom(16).hex(), io.StringIO(), Stack.__new__(Stack)
             os.mkdir(d + "/secrets")
             with open(d + "/secrets/probe", "w") as f:
                 f.write(marker + "\n")
             with open(d + "/docker", "w") as f:
-                f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > {d}/args\ncat > {d}/input\ncat {d}/input\ncat {d}/input >&2\n{end}\n')
+                f.write(f'#!/bin/sh\ncd {shlex.quote(d)} || exit\nprintf "%s\\n" "$@" > args\n{cat} > input\n{cat} input\n{cat} input >&2\n{end}\n')
             os.chmod(d + "/docker", 0o700)
-            s.dir, s.project, s.detail, s.env = d, "fwtest0", True, {"PATH": d + ":" + os.environ["PATH"]}
+            s.dir, s.project, s.detail, s.env = d, "fwtest0", True, {"PATH": d}
             Checks("x", out).guard(lambda: s.sql("probe", "probe", "SELECT 1", timeout=1))
-            text, (args, given) = out.getvalue(), [open(f"{d}/{x}").read() for x in ("args", "input")]
+            text, (args, given) = out.getvalue(), [open(f"{d}/{x}").read() if os.path.exists(f"{d}/{x}") else "" for x in ("args", "input")]
             c.same(f"a database password goes to standard input only, and a failure says just '{want}'",
                    (marker in given, "SELECT 1" in args, marker in args, marker in text, text.strip().endswith("stopped by RuntimeError: " + want)), (True, True, False, False, True))
 
 
 def settings(c, _):
     """The files themselves, and settings that must stop everything before it starts."""
-    intercepted(c)
     s = Stack(5, True, c)
     try:
         for detail in (False, True):
@@ -487,6 +499,13 @@ def browser(c, s):
     if not BROWSER:
         c.skip("browser journey, needs --browser")
         return
+    # A Docker network that comes or goes makes Chromium drop its requests (net::ERR_NETWORK_CHANGED). So the two journeys come last, one after
+    # the other: summary when detail has come this far and the rest has ended, detail when summary has ended too.
+    if s.detail:
+        QUIET[c.name].set()
+    for name, quiet in QUIET.items():
+        if name != c.name:
+            quiet.wait()
     time.sleep(61 - time.time() % 60)  # the page shows whole minutes that are over
     r = sh("node", HERE + "/browser.js", s.origin, "detail" if s.detail else "summary", str(s.sent), s.name("api"), ok=False)
     print(r.stdout + r.stderr, end="")
@@ -836,7 +855,7 @@ SCENARIOS = {"settings": (settings, 0), "summary": (summary, 1), "detail": (deta
 
 
 def main():
-    global TAG, BROWSER
+    global TAG, BROWSER, QUIET
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("scenario", nargs="*", help="default: all, side by side")
     p.add_argument("--build", action="store_true", help="build the images first")
@@ -847,29 +866,41 @@ def main():
     chosen = a.scenario or list(SCENARIOS)
     if set(chosen) - set(SCENARIOS):
         p.error("unknown scenario")
+    if len(set(chosen)) < len(chosen):
+        p.error("a scenario is named twice")  # both would use the same project
+    if "settings" in chosen:
+        try:
+            helper("cat"), helper("sleep")
+        except RuntimeError as e:
+            p.error(str(e))
     TAG, BROWSER = os.environ.get("FLOWWATCH_TAG", "local"), a.browser
     if a.build:
         s = Stack(9, True, Checks("build"))
         proxy = [f"--build-arg=GOPROXY={os.environ['GOPROXY']}"] if os.environ.get("GOPROXY") else []
         s.dc("--profile", "tools", "build", *proxy)
         shutil.rmtree(s.dir)
-    results = []
+    QUIET = {name: threading.Event() for name in chosen}  # set once a scenario leaves Docker alone
+    results = {name: Checks(name) for name in chosen}
+    if "settings" in chosen:
+        results["settings"].guard(lambda: intercepted(results["settings"]))
 
     def one(name):
-        c = Checks(name)
-        results.append(c)
-        c.guard(lambda: SCENARIOS[name][0](c, SCENARIOS[name][1]))
+        c = results[name]
+        try:
+            c.guard(lambda: SCENARIOS[name][0](c, SCENARIOS[name][1]))
+        finally:
+            QUIET[name].set()
     threads = [threading.Thread(target=one, args=(x,)) for x in chosen]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    for c in results:
+    for c in results.values():
         print(f"{c.name}: {c.count - c.failed} of {c.count} checks passed" + "".join(f"; NOT RUN: {x}" for x in c.skipped))
     for name in SCENARIOS:
         if name not in chosen:
             print(f"{name}: NOT RUN")
-    sys.exit(any(c.failed for c in results))
+    sys.exit(any(c.failed for c in results.values()))
 
 
 if __name__ == "__main__":
