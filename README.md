@@ -8,7 +8,7 @@
 
 ![Desktop viewer showing 9,324 synthetic records, two hatched gaps and a separate stretch of zero activity](docs/images/traffic-overview.png)
 
-*Both screenshots show the built-in synthetic demo. The current viewer still displays the [previous name, FlowWatch](https://github.com/StealthCat/5tuple/issues/120).*
+*Both screenshots show the built-in synthetic demo.*
 
 ## Try the offline demo
 
