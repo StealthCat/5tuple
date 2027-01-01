@@ -109,10 +109,14 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'file');
 
-  // The policy in the page must block requests outright.
-  assert.equal(await page.evaluate(() => fetch('https://example.invalid/').then(() => 'sent', () => 'blocked')), 'blocked');
-  assert.ok(errors.length && errors.every((e) => /Content Security Policy|example\.invalid/.test(e)), errors.join('\n'));
-  assert.deepEqual(requests.filter((r) => !r.startsWith('https://example.invalid')), []);
+  // No earlier page may use even the exact URL of the policy probe.
+  assert.deepEqual(requests, []);
+  assert.deepEqual(errors, []);
+  const probe = 'https://example.invalid/';
+  assert.equal(await page.evaluate(target => fetch(target).then(() => 'sent', () => 'blocked'), probe), 'blocked');
+  assert.ok(errors.length && errors.every(e => /Content Security Policy/i.test(e)), errors.join('\n'));
+  // Chromium can report a blocked attempt. Allow only one exact probe.
+  if (requests.length) assert.deepEqual(requests, [probe]);
   await browser.close();
   console.log('browser checks passed');
 })().catch((e) => { console.error(e); process.exit(1); });
