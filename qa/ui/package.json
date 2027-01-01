@@ -6,7 +6,7 @@
     "update": "node run.js --update"
   },
   "devDependencies": {
-    "playwright": "1.62.1",
+    "playwright": "1.66.1",
     "pngjs": "7.0.0"
   }
 }
