@@ -145,6 +145,14 @@ Without `--remove-orphans` the detail containers keep running. Without the last 
 
   Sink counters without any addresses are in `docker compose logs collector writer maintain`. To count stored details, sign in as an administrator and use the overview.
 - **Ready.** `up --wait` fails if the collector cannot get UDP 2055 or keeps restarting. Healthy containers are still no proof that data arrives. Sign in and check that totals move.
+
+  If something else on the host was using UDP 2055, find out what it is and resolve that safely first. Then, with the same project and files as before:
+
+  ```bash
+  docker compose stop collector && docker compose up -d --wait
+  ```
+
+  Without the `stop`, `up --wait` can fail again at once, because Docker waits longer and longer between restarts. With details on and storage not enabled, leave out `--wait`, because the writer is not healthy then. If the collector still does not become healthy, read `docker compose logs collector`.
 - **Stop and start.** `docker compose down` keeps the volumes. Summaries, accounts and details are there after `up`. Everyone must sign in again after an API restart.
 - **Update.** Build again, then start as [below](#change-a-setting). Set `FLOWWATCH_TAG` to build and run under another tag, so that going back is a change of one value. Stored formats may not go back; make a backup first.
 - **Logs.** Each container keeps at most 3 files of 5 MB. The proxy writes no access or error log, because both would hold client addresses.
