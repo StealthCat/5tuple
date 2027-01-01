@@ -134,6 +134,7 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Program killed while reading | The next start replaces the socket; nothing is stored twice |
 | Storage disabled or maintenance stale | Without traffic, the socket is gone within 10 seconds. Under load, nothing old is stored after enabling again |
 | Socket access | Wrong modes, owners, links, files, live sockets and a second writer are refused. Users outside the group cannot connect, and those in it cannot replace the socket |
+| Database closes idle connections | The writer opens a new connection for every request, so it never sends one on a connection that the database is closing. Writes around ClickHouse's 10-second limit all succeed. Reusing connections, as before, loses some replies |
 | Reply lost after the insert | One stored event and one outcome: `written` if a retry is confirmed, otherwise `unconfirmed`, also after opt-out or a stop |
 | Unverified exporters | Never in a stored total and not readable by the totals role. Verifying and taking it back moves the totals; nothing is left after 24 hours |
 | Changing limits | Without any maintenance run, 24 → 2 → 24 hours hides a three-hour-old event at once and for good, and 30 → 3 → 30 days does the same to totals. New events for the expired hour are refused |
