@@ -149,6 +149,23 @@ module.exports = async ({ browser, only, shots }) => {
       await p.focus('#skip'); await p.keyboard.press('Enter'); assert.equal(await p.evaluate(() => document.activeElement.id), 'main');
       await p.setViewportSize({ width: 390, height: 800 }); await p.focus('#menu'); await p.keyboard.press('Enter'); await p.waitForSelector('#drawer[open]'); assert.deepEqual(await p.locator('#drawer nav a').allInnerTexts(), LINKS); await p.keyboard.press('Escape'); await until(async () => await p.evaluate(() => !document.querySelector('#drawer').open && document.activeElement.id === 'menu'), 'focus back on the menu button');
     },
+    'the menu closed after the window grew: focus goes to a visible link, and on from there': async open => {
+      const at = p => p.evaluate(() => { const e = document.activeElement, r = e.getBoundingClientRect(); return [e.closest('nav')?.className ?? e.id, e.textContent.trim() || e.ariaLabel, r.width > 0 && getComputedStyle(e).outlineStyle !== 'none']; });
+      // Listens before the key is pressed, and a close that never comes fails.
+      const arm = p => p.evaluate(() => { const d = document.querySelector('dialog[open]'); window.dialogClosed = new Promise((done, no) => { d.addEventListener('close', () => requestAnimationFrame(() => requestAnimationFrame(done)), { once: true }); setTimeout(() => no(new Error('never closed')), 5000); }); window.dialogClosed.catch(() => {}); });
+      for (const [theme, colors] of [['dark', {}], ['oxblood', {}], ['dark', { forcedColors: 'active', reducedMotion: 'reduce' }]]) {
+        const t = await open({ hash: FIXED, viewport: { width: 960, height: 800 }, ...colors }), p = t.p; await t.says(/27 records/); await p.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+        const menu = async () => { await p.setViewportSize({ width: 960, height: 800 }); await p.focus('#menu'); await p.keyboard.press('Enter'); await p.waitForSelector('#drawer[open]'); };
+        const dismiss = async keys => { await arm(p); for (const k of keys) await p.keyboard.press(k); await p.evaluate(() => window.dialogClosed); };
+        const link = async name => { for (let i = 0; i < 12 && await p.evaluate(() => document.activeElement.dataset.page) !== name; i++) await p.keyboard.press('Tab'); assert.equal(await p.evaluate(() => document.activeElement.dataset.page), name); };
+        // Dismissed on a link: the same link in the header. With the Close button: the link of this page.
+        await menu(); await link('networks'); await p.setViewportSize({ width: 961, height: 800 }); await dismiss(['Escape']); assert.deepEqual(await at(p), ['fw-nav', 'Networks', true]); await p.keyboard.press('Tab'); assert.deepEqual(await at(p), ['fw-nav', 'Conversations', true]);
+        await menu(); await link('networks'); await p.setViewportSize({ width: 961, height: 800 }); await p.focus('#drawer [data-fw-close]'); await dismiss(['Enter']); assert.deepEqual(await at(p), ['fw-nav', 'Protocols', true]); await p.keyboard.press('Tab'); assert.deepEqual(await at(p), ['fw-nav', 'Alerts', true]);
+        // At the same width the button that opened it wins, and going to a page still ends on its title.
+        await menu(); await link('networks'); await dismiss(['Escape']); assert.deepEqual(await at(p), ['menu', 'Open navigation', true]);
+        await menu(); await link('collector'); await p.setViewportSize({ width: 961, height: 800 }); await p.keyboard.press('Enter'); await until(async () => /page=collector/.test(p.url()) && await p.evaluate(() => document.activeElement.id) === 'title', 'title');
+      }
+    },
     'phones: the link is in the menu, and nothing overflows from 320 px': async open => {
       for (const width of [390, 320]) { const t = await open({ page: 'collector', viewport: { width, height: 844 } }), p = t.p; await p.waitForSelector('#health:not([hidden])'); await p.click('#menu'); await p.click('#drawer [data-page=protocols]'); await t.says(/27 records/); await t.pick([6, 443]); assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' overflows'); }
       for (const width of [768, 960, 961, 1024, 1280, 1440]) { const t = await open({ viewport: { width, height: 900 } }); await t.says(/27 records/); assert.ok(await t.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' overflows');
