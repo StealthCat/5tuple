@@ -359,9 +359,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     }],
     ['live shell: another page stops retries, and tidying a link keeps history keys', async open => {
       const t = await open({ url: LIVE }), p = t.page;
-      t.api.down = true; await t.pass(1); await t.leadIs(/Can’t reach/); await p.click('nav [data-page="collector"]:visible'); await until(async () => /not connected yet/.test(await t.text()), 'other page');
-      const n = t.api.calls.length; await p.clock.runFor(120000); assert.equal(t.api.calls.length, n, 'no retry for a page that is not shown');
-      t.api.down = false; await p.evaluate(() => history.replaceState({ ...history.state, other: 7 }, '', '#page=overview')); await p.reload(); await t.settled();
+      t.api.down = true; await t.pass(1); await t.leadIs(/Can’t reach/); await p.click('nav [data-page="collector"]:visible'); await until(async () => /Can’t reach/.test(await t.text('#health')), 'other page');
+      t.api.down = false; await p.clock.runFor(120000); await until(() => t.count('windows') > 2, 'the collector page retries'); assert.equal(t.count('rankings'), 3, 'no retry for a page that is not shown');
+      await p.evaluate(() => history.replaceState({ ...history.state, other: 7 }, '', '#page=overview')); await p.reload(); await t.settled();
       assert.match(p.url(), /minutes=60/); assert.equal(await p.evaluate(() => history.state.other), 7);
     }],
     ['live shell: only its own policy allows requests, and only to its origin', async open => {

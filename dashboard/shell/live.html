@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="../charts/chart.css">
 <link rel="stylesheet" href="../pages/overview/overview.css">
 <link rel="stylesheet" href="../pages/flows/flows.css">
+<link rel="stylesheet" href="../pages/health/health.css">
 <script src="../ui/ui.js"></script>
 <script defer src="view.js"></script>
 <script defer src="../charts/model.js"></script>
@@ -24,6 +25,8 @@
 <script defer src="../pages/overview/overview.js"></script>
 <script defer src="../pages/flows/model.js"></script>
 <script defer src="../pages/flows/flows.js"></script>
+<script defer src="../pages/health/model.js"></script>
+<script defer src="../pages/health/health.js"></script>
 <script defer src="live.js"></script>
 <script defer src="shell.js"></script>
 </head>
@@ -69,7 +72,7 @@
   <div id="announcement" class="fw-sr" role="status"></div>
   <div id="overview"></div>
   <div id="flows" hidden></div>
-  <p id="later" class="fw-card" hidden></p>
+  <div id="health" hidden></div>
 </main>
 
 <dialog class="fw-dialog" id="drawer" aria-labelledby="drawer-title">

@@ -123,6 +123,7 @@ const FlowHealth = (() => {
     function draw(next) {
       const zone = view?.zone;
       view = { ...next };
+      source = handoff?.get().source ?? source;
       if (shown && shown.key === key(view)) {
         // A retry or the last refresh is still to come and will use the newest time, or this minute is already shown.
         const waiting = view.end === null && (retry || jobs.busy);
@@ -161,7 +162,7 @@ const FlowHealth = (() => {
       const status = s.data, state = status.capabilities.summary_windows;
       if (state !== 'available') return failed({ kind: state === 'not_permitted' ? 'denied' : 'unavailable', retryAfter: null });
       const sources = status.sources.map(x => x.source_id);
-      if (!sources.includes(source)) source = sources[0] ?? null;
+      if (!sources.includes(source)) { source = sources[0] ?? null; keepSource(true); }
       const origin = status.sources.find(x => x.source_id === source), end = asked.end ?? now(), to = end * H.MIN, start = to - asked.minutes * H.MIN;
       const mine = { key: key(asked), sources, freshness: origin?.freshness ?? status.freshness, live: asked.end === null };
       const done = () => { shown = mine; mine.complete = true; loaded = end; failures = 0; render(); };
@@ -184,22 +185,20 @@ const FlowHealth = (() => {
       done();
     }
 
-    // A sign-out counts for every page, whichever one notices it. Nothing stays here, also when this page is not shown.
-    function signedOut() {
+    // Losing access counts for every page, whichever one notices it. Nothing stays here, also when this page is not shown.
+    function clear(kind = 'signed_out') {
       if (dead) return;
       jobs.stop(); clearTimeout(retry); retry = 0; open = null; source = null;
-      if (shown) shown = { key: view && key(view), problem: 'signed_out' };
+      if (shown) shown = { key: view && key(view), problem: kind };
       render();
     }
-    handoff?.onClear(signedOut);
+    const unsubscribe = handoff?.onClear(() => clear());
 
     function failed({ kind, retryAfter }) {
-      if (kind === 'signed_out') { signedOut(); handoff?.clear(); return; }
-      const clear = kind === 'denied';
-      if (clear) { open = null; source = null; }
+      if (kind === 'signed_out' || kind === 'denied') { handoff?.clear(); clear(kind); return; }
       if (retryAfter) notBefore = ticks() + retryAfter * 1000;
-      shown = clear || !shown?.data ? { key: view && key(view), problem: kind } : { ...shown, problem: kind, complete: false }; // older data stays, marked
-      const wait = O.backoff(failures++, retryAfter), again = !clear && view?.end === null;
+      shown = !shown?.data ? { key: view && key(view), problem: kind } : { ...shown, problem: kind, complete: false }; // older data stays, marked
+      const wait = O.backoff(failures++, retryAfter), again = view?.end === null;
       shown.wait = again ? wait / 1000 : null;
       clearTimeout(retry);
       retry = again ? setTimeout(load, wait) : 0;
@@ -207,7 +206,9 @@ const FlowHealth = (() => {
     }
     function onVisible() { if (visible() && due) load(); }
     document.addEventListener('visibilitychange', onVisible);
-    from.addEventListener('change', () => { source = from.value; open = null; load(); });
+    from.addEventListener('change', () => { source = from.value; open = null; keepSource(false); load(); });
+    // The chosen source follows to the other pages. It stays in memory, like the filters that are passed on unchanged.
+    function keepSource(replace) { if (handoff && source) handoff.set({ ...handoff.get(), source }, { replace }); }
 
     // --- Rendering ---
     function put(node, ...children) { // leaves unchanged parts alone, so focus stays and screen readers are quiet
@@ -305,7 +306,7 @@ const FlowHealth = (() => {
       const s = shown, parts = s?.parts;
       if (!parts) {
         readout.textContent = ''; list.replaceChildren(); older.replaceChildren(); older.hidden = true;
-        plot.replaceChildren(s?.loading || !s ? el('div', 'fw-loading', 'Loading the timeline') : el('p', 'fw-empty', s.problem ? 'Nothing to show until the service answers.' : 'Nothing is stored for this range.'));
+        plot.replaceChildren(!s ? '' : s.loading ? el('div', 'fw-loading', 'Loading the timeline') : el('p', 'fw-empty', s.problem ? 'Nothing to show until the service answers.' : 'Nothing is stored for this range.'));
         return;
       }
       drawPlot(s, c);
@@ -397,7 +398,7 @@ const FlowHealth = (() => {
     render();
     return {
       draw, leave,
-      destroy() { dead = true; jobs.stop(); clearTimeout(retry); document.removeEventListener('visibilitychange', onVisible); host.replaceChildren(); }
+      destroy() { dead = true; unsubscribe?.(); jobs.stop(); clearTimeout(retry); document.removeEventListener('visibilitychange', onVisible); host.replaceChildren(); }
     };
   }
   return { create };

@@ -8,18 +8,22 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
 const fixtures = require('./fixtures.js');
+const flows = require('../../flows/tests/fixtures.json').flows, recorded = require('../../overview/tests/answers.json');
 
 const root = path.join(__dirname, '../../..'), shots = path.join(__dirname, '../screenshots'), update = process.argv.includes('--update');
-const ORIGIN = 'http://flowwatch.test', PAGE = ORIGIN + '/pages/health/preview.html', MIN = 60000, T0 = fixtures.NOW;
+const ORIGIN = 'http://flowwatch.test', PAGE = ORIGIN + '/pages/health/preview.html', LIVE = ORIGIN + '/shell/live.html', MIN = 60000, T0 = fixtures.NOW;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error('Timed out: ' + what); };
+// The other pages get their own recorded answers, for whatever range they ask.
+const ranking = d => { const k = Object.keys(recorded.answers).find(x => x.startsWith('healthy rankings/query') && JSON.parse(x.slice(23)).dimension === d); return JSON.parse(recorded.bodies[recorded.answers[k][1]]); };
+const whole = s => ({ ...s, capabilities: { ...s.capabilities, flows: 'available', rankings: 'available' }, retention: { ...s.retention, detail_seconds: 86400 } });
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
 (async () => {
   const browser = await chromium.launch(), results = [], only = process.env.ONLY;
 
   /* A page with a fake service. t.api.name and t.api.minutes can change at any time. api.edit(op, body, ask) may replace an answer or wait. */
-  async function visit({ name = 'healthy', hash = '#page=collector&minutes=60&zone=UTC', skew = 0, edit, ready = true, ...options } = {}) {
+  async function visit({ name = 'healthy', hash = '#page=collector&minutes=60&zone=UTC', skew = 0, edit, ready = true, url = PAGE, ...options } = {}) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options });
     const page = await context.newPage(), api = { name, minutes: 0, edit, down: false, calls: [], problems: [] };
     page.on('pageerror', e => api.problems.push(e.message));
@@ -34,19 +38,20 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       const op = url.pathname.slice('/api/v1/'.length), body = request.postDataJSON(), now = T0 + api.minutes * MIN;
       api.calls.push({ op, body });
       if (api.down) return route.abort('connectionrefused');
-      const ask = async () => ({ status: 200, data: op === 'status' ? fixtures.status(api.name, now)
+      const ask = async () => ({ status: 200, data: op === 'flows/query' ? { ...flows, range: body.range } : op === 'rankings/query' ? { ...ranking(body.dimension), range: body.range } : op === 'status' ? whole(fixtures.status(api.name, now))
         : fixtures.build(api.name, { from: Date.parse(body.range.from_utc), to: Date.parse(body.range.to_utc), bucket: body.bucket_seconds, now, source: body.source_id }) });
       try {
         const a = await (api.edit ? api.edit(op, body, ask) : ask());
         await route.fulfill({ status: a.status, contentType: 'application/json', headers: a.retry ? { 'Retry-After': a.retry } : {}, body: JSON.stringify(a.data) }).catch(() => {});
       } catch (e) { api.problems.push(e.message); }
     });
+    page.setDefaultTimeout(8000);
     await page.clock.install({ time: T0 + skew });
-    await page.goto(PAGE + hash);
+    await page.goto(url + hash);
     const t = {
       page, api, text: (sel = '#page') => page.innerText(sel), lead: () => page.innerText('.he-lead h2'),
       count: op => api.calls.filter(c => c.op.startsWith(op)).length,
-      settled: () => until(async () => await page.getAttribute('#page > .fw-stack', 'aria-busy') === 'false' && !/^Loading/.test(await t.lead()), 'page to load'),
+      settled: () => until(async () => await page.getAttribute(':is(#page, #health) > .fw-stack', 'aria-busy') === 'false' && !/^Loading/.test(await t.lead()), 'page to load'),
       async pass(minutes) { api.minutes += minutes; for (let left = minutes * MIN + 1000; left > 0; left -= 5000) { await page.clock.runFor(Math.min(left, 5000)); await pause(20); } },
       async leadIs(re) { await until(async () => re.test(await t.lead()), re + ', got ' + await t.lead()); },
       figure: async (name, card = '.he-counts') => (await page.locator(card + ' .fw-metrics > div', { has: page.locator('dt', { hasText: new RegExp('^' + name) }) }).first().locator('dd').innerText())
@@ -60,6 +65,8 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     try { await run(open); for (const t of pages) assert.deepEqual(t.api.problems, []); } catch (e) { e.message = name + ': ' + e.message; throw e; } finally { for (const t of pages) await t.page.context().close(); }
     results.push(name);
   }
+  const live = (open, o) => open({ name: 'recovered', url: LIVE, ...o }), go = (p, page) => p.click('nav [data-page="' + page + '"]:visible');
+  const range = (p, minutes) => p.evaluate(m => { location.hash = location.hash.replace(/minutes=\d+/, 'minutes=' + m); }, minutes);
   const refuse = (status, error, retry) => async () => ({ status, data: { error }, retry });
   async function shoot(page, name) { fs.mkdirSync(shots, { recursive: true }); await page.evaluate(() => { document.activeElement.blur(); scrollTo(0, 0); }); await page.mouse.move(0, 0); await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }); }
 
@@ -138,7 +145,7 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       t.api.name = 'failing'; await t.pass(1); await t.leadIs(/not being decoded/);
     }],
     ['next checks link to the pilot guide and change nothing', async open => {
-      const guide = fs.readFileSync(path.join(root, '../docs/pilot.md'), 'utf8'), anchors = new Set([...guide.matchAll(/^#+ (.+)$/gm)].map(m => m[1].toLowerCase().replace(/[^\w\- ]/g, '').replace(/ /g, '-')));
+      const anchors = new Set(fixtures.GUIDE); // the runner's copy has no docs folder, so the unit test reads the guide
       for (const name of ['idle', 'stale', 'failing', 'wrongsender', 'norecords', 'contradictory']) {
         const t = await open({ name }); assert.match(await t.text('.he-lead'), /Next checks/, name);
         for (const a of await t.page.$$eval('#page a[target]', n => n.map(a => [a.href, a.rel]))) { const [base, part] = a[0].split('#'); assert.equal(base, 'https://github.com/StealthCat/FlowWatch/blob/main/docs/pilot.md'); assert.ok(anchors.has(part), part); assert.match(a[1], /noreferrer/); }
@@ -160,11 +167,11 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       }
     }],
     ['a sign-out counts for every page, whichever one sees it', async open => {
-      // A second page with the shell's shared state, as described on #29. It counts clear() and calls what was registered.
+      // A second page with the shell's shared state.
       const t = await open({ name: 'recovered' }), p = t.page;
       await p.evaluate(now => {
-        const fns = [], box = document.createElement('div'); window.cleared = 0; document.querySelector('main').append(box); box.id = 'second';
-        window.handoff = { onClear: fn => fns.push(fn), clear() { window.cleared++; fns.forEach(fn => fn()); } };
+        const box = document.createElement('div'); window.cleared = 0; document.querySelector('main').append(box); box.id = 'second';
+        window.handoff = FlowHandoff.create(); window.handoff.onClear(() => window.cleared++);
         window.health = FlowHealth.create(box, { api: FlowApi.create(), now: () => now, handoff: window.handoff }); window.view = { page: 'collector', minutes: 60, zone: 'UTC', end: null }; window.health.draw(window.view);
       }, fixtures.TO / MIN);
       await until(async () => /Recovered/.test(await t.text('#second')), 'second page');
@@ -219,6 +226,63 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     ['times follow the chosen zone', async open => {
       const t = await open({ name: 'recovered', hash: '#page=collector&minutes=60&zone=Asia%2FTokyo' }); assert.match(await t.text('.he-lead'), /22:20 to 22:35/); assert.match(await t.text('.he-table tbody'), /22:20/);
       const wide = await open({ hash: '#page=collector&minutes=1440&zone=UTC' }); assert.match(await wide.text('.he-table tbody'), /30 Nov, 23:00/);
+    }],
+    ['live shell: the page opens there, and keeps the range on the way to the overview and back', async open => {
+      const t = await live(open), p = t.page;
+      assert.ok(await p.isHidden('#overview')); assert.ok(await p.isHidden('#flows')); assert.match(await p.title(), /Collector/);
+      await p.click('.he-event'); assert.match(p.url(), /minutes=60/); assert.doesNotMatch(p.url(), /end=/); assert.equal(await p.locator('.he-details').count(), 1);
+      const detail = p.locator('.he-details a.fw-button'); await detail.click(); await t.settled(); assert.match(p.url(), /end=\d+/); assert.match(await t.text('#period'), /Paused/); const fixed = p.url();
+      await go(p, 'overview'); await p.waitForSelector('#overview .ov-item'); assert.ok(await p.isHidden('#health')); assert.equal(p.url(), fixed.replace('page=collector', 'page=overview'));
+      const n = t.api.calls.length; await t.pass(2); assert.equal(t.api.calls.length, n, 'a fixed range asks nothing more');
+      await p.goBack(); await t.settled(); assert.equal(p.url(), fixed); await p.goBack(); await t.settled(); assert.match(await t.lead(), /Recovered/); assert.doesNotMatch(p.url(), /end=/);
+    }],
+    ['live shell: each minute brings one new answer, only for the page shown', async open => {
+      const t = await live(open, { name: 'healthy' }), p = t.page, ops = () => t.api.calls.splice(0).map(c => c.op).sort().join();
+      ops(); await t.pass(1); await until(() => t.api.calls.length >= 2, 'refresh'); await t.settled(); assert.equal(ops(), 'status,windows/query'); assert.match(await t.text('#period'), /13:01–14:01/);
+      await go(p, 'overview'); await p.waitForSelector('#overview .ov-item'); ops(); await t.pass(1); await until(() => t.count('rankings') >= 3, 'overview refresh'); assert.equal(t.count('windows') <= 2, true);
+    }],
+    ['live shell: private filters pass through unchanged and stay out of the address', async open => {
+      const t = await live(open), p = t.page;
+      await go(p, 'investigate'); await p.waitForSelector('#flows table'); await p.evaluate(range => FlowLive.investigate({ range, filter: { address: ['192.0.2.14'] } }), flows.range); await p.waitForSelector('#flows table');
+      await go(p, 'collector'); await t.settled(); assert.doesNotMatch(p.url() + JSON.stringify(await p.evaluate(() => history.state)) + await p.innerHTML('#main'), /192\.0\.2/);
+      assert.deepEqual(await p.evaluate(() => FlowLive.handoff.get().filter), { address: ['192.0.2.14'] });
+      await go(p, 'investigate'); await p.waitForSelector('#flows table'); assert.deepEqual(t.api.calls.filter(c => c.op === 'flows/query').at(-1).body.filter, { address: ['192.0.2.14'] });
+    }],
+    ['live shell: losing access on any page clears all of them', async open => {
+      const private_ = { filter: { address: ['192.0.2.14'] } }, ready = { overview: '#overview .ov-item', investigate: '#flows table', collector: '#health .he-event' };
+      for (const [status, error, said] of [[401, 'sign_in_required', /Sign(ed out| in)/], [403, 'not_permitted', /not|access/i]]) for (const where of ['overview', 'investigate', 'collector']) {
+        const t = await live(open), p = t.page, tell = where + ' ' + status;
+        await p.evaluate(x => FlowLive.handoff.set(x), private_); if (where !== 'collector') { await go(p, where); await p.waitForSelector(ready[where]); }
+        t.api.edit = refuse(status, error); await range(p, 120);
+        await until(async () => JSON.stringify(await p.evaluate(() => FlowLive.handoff.get().filter)) === '{}', tell + ' clears the selection');
+        await until(async () => said.test(await t.text('main')), tell + ' says so');
+        for (const other of ['overview', 'investigate', 'collector']) { assert.doesNotMatch(await p.innerHTML('#main'), /192\.0\.2|2001:db8|13:20 to 13:35/, tell + ' seen from ' + other); await go(p, other); }
+        t.api.edit = null; await go(p, where === 'collector' ? 'overview' : 'collector'); await p.waitForSelector(ready[where === 'collector' ? 'overview' : 'collector']); // signed in again
+        assert.deepEqual(await p.evaluate(() => FlowLive.handoff.get().filter), {}, tell);
+      }
+    }],
+    ['live shell: an answer that arrives after a page change or sign-out changes nothing', async open => {
+      for (const way of ['page change', 'sign-out elsewhere', 'sign-out here']) for (const late of ['status', 'windows/query']) {
+        const held = [], t = await live(open), p = t.page, tell = way + ', ' + late; let hold = true;
+        t.api.edit = async (op, body, ask) => { if (hold && op === late) { const a = await ask(); await new Promise(r => held.push(r)); return a; } return ask(); };
+        await range(p, 1440); await until(() => held.length, tell + ' held'); hold = false;
+        if (way === 'sign-out here') await p.evaluate(() => FlowLive.handoff.clear());
+        else {
+          await go(p, 'overview'); await p.waitForSelector('#overview .ov-item');
+          if (way === 'sign-out elsewhere') { t.api.edit = refuse(401, 'sign_in_required'); await p.click('#overview .ov-item button, #overview button.ov-item'); await until(async () => /Sign in/.test(await p.innerText('.ov-lead')), tell); }
+        }
+        const main = await p.innerHTML('#main'); held.forEach(r => r()); await pause(120); assert.equal(await p.innerHTML('#main'), main, tell);
+        assert.doesNotMatch(await p.innerHTML('#health'), /<td|13:20/, tell);
+      }
+      // The other way round: an overview answer that arrives once this page is shown.
+      const held = [], t = await live(open), p = t.page; await go(p, 'overview'); await p.waitForSelector('#overview .ov-item');
+      t.api.edit = async (op, body, ask) => { if (op === 'rankings/query') { await new Promise(r => held.push(r)); return { status: 401, data: { error: 'sign_in_required' } }; } return ask(); };
+      await p.evaluate(x => FlowLive.handoff.set(x), { filter: { protocol: [6] } }); await range(p, 1440); await until(() => held.length, 'rankings held');
+      await go(p, 'collector'); await t.settled(); held.forEach(r => r()); await pause(120); assert.match(await t.lead(), /Recovered|Brief|brief|problem/); assert.deepEqual(await p.evaluate(() => FlowLive.handoff.get().filter), { protocol: [6] });
+    }],
+    ['live shell: layout holds on a phone', async open => {
+      for (const width of [320, 390]) { const t = await live(open, { viewport: { width, height: 800 } }); await t.page.click('.he-event'); assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' px'); if (update && width === 390) await shoot(t.page, 'live-phone'); }
+      const t = await live(open, { viewport: { width: 1440, height: 900 } }); await t.page.click('.he-event'); if (update) await shoot(t.page, 'live-desktop');
     }],
     ['layout holds from 320 px and at 200% text, in every theme', async open => {
       const views = [['desktop-light', 1280, 'light', 'recovered'], ['desktop-dark', 1280, 'dark', 'failing'], ['phone-light', 390, 'light', 'warmup'], ['phone-dark', 390, 'dark', 'stale'], [null, 320, 'light', 'contradictory'], [null, 768, 'light', 'split'], [null, 1440, 'dark', 'rejectedafter']];

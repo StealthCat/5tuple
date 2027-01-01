@@ -8,14 +8,15 @@ const FlowLive = (() => {
   });
   const status = signal => overview.readStatus(signal, true);
   const flows = FlowExplorer.create(get('flows'), { api: { ...api, status }, handoff, pause: () => get('toggle').click() });
+  const health = FlowHealth.create(get('health'), { api: { ...api, status }, now: overview.now, handoff, links: { signin: '../account/index.html' } });
   function draw(view, end) {
     handoff.restore();
     get('overview').hidden = view.page !== 'overview';
     get('flows').hidden = view.page !== 'investigate';
-    get('later').hidden = view.page !== 'collector';
-    get('later').textContent = 'This page is not connected yet. The time range and filters are kept.';
+    get('health').hidden = view.page !== 'collector';
     if (view.page === 'overview') overview.draw(view); else overview.leave();
     if (view.page === 'investigate') flows.draw(view, end); else flows.leave();
+    if (view.page === 'collector') health.draw(view); else health.leave();
   }
 
   // Use the shell's own navigation path for focus, time controls and Back.

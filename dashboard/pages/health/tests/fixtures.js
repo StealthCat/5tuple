@@ -82,5 +82,7 @@ function status(name, now = NOW) {
     capabilities: { summary_windows: 'available', rankings: 'disabled', flows: 'disabled', entities: 'disabled', identity: 'disabled', export: 'disabled' },
     limits: { summary_range_seconds: 2592000, detail_range_seconds: 86400, windows_page: 5000, rankings: 100, flows_page: 200 }, retention: { summary_seconds: 2592000, detail_seconds: null } };
 }
-module.exports = { cases, build, status, FROM, TO, NOW, ID };
+// The parts of docs/pilot.md that the page links to. The unit test compares them with the guide.
+const GUIDE = ['6-stop-conditions', '8-figures', 'helper'];
+module.exports = { GUIDE, cases, build, status, FROM, TO, NOW, ID };
 if (require.main === module) console.log(JSON.stringify(Object.fromEntries(Object.keys(cases).map(n => [n, build(n)]))));

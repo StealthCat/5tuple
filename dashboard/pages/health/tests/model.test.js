@@ -3,7 +3,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const H = require('../model.js');
 const O = require('../../overview/model.js');
-const { cases, build, FROM, TO } = require('./fixtures.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const { cases, build, FROM, TO, GUIDE } = require('./fixtures.js');
 
 const MIN = 60000, hm = t => new Date(t).toISOString().slice(11, 16);
 const show = (data, end = TO) => H.events(data, end).list.filter(e => e.type === 'problem').reverse().map(e => hm(e.from) + '-' + hm(e.to) + ' ' + (e.recovered ? hm(e.recovered) : e.after));
@@ -137,4 +139,10 @@ test('a failure leads alone, and stale data does not repeat itself', () => {
 test('a month of idle minutes is quick to judge', () => {
   const data = build('idle', { from: TO - 1440 * MIN, to: TO }), t = performance.now();
   assert.deepEqual(codes(data), ['idle']); assert.ok(performance.now() - t < 1000);
+});
+
+test('the pilot guide has every part that the page links to', () => {
+  const guide = fs.readFileSync(path.join(__dirname, '../../../../docs/pilot.md'), 'utf8');
+  const parts = [...guide.matchAll(/^#+ (.+)$/gm)].map(m => m[1].toLowerCase().replace(/[^\w\- ]/g, '').replace(/ /g, '-'));
+  assert.ok(GUIDE.length); for (const part of GUIDE) assert.ok(parts.includes(part), part);
 });

@@ -6,7 +6,7 @@ Tells silence, missing data, other senders, unsupported fields and decode proble
 |---|---|
 | ![Collector page, recovered problem](screenshots/desktop-light.png) | ![Collector page on a phone](screenshots/phone-light.png) |
 
-Also: [desktop, dark](screenshots/desktop-dark.png), [phone, dark](screenshots/phone-dark.png), [forced colors](screenshots/forced-colors.png).
+Also: [in the live shell](screenshots/live-desktop.png), [live shell on a phone](screenshots/live-phone.png), [desktop, dark](screenshots/desktop-dark.png), [phone, dark](screenshots/phone-dark.png), [forced colors](screenshots/forced-colors.png).
 
 ## Use it from the shell
 
@@ -17,11 +17,11 @@ health.leave();       // when another page is shown; coming back checks access a
 ```
 
 - `now()` gives whole UTC minutes of the service clock, such as `FlowLive.now`. The browser clock is never used.
-- Load `read-api/client.js`, `read-api/decode.js`, `pages/overview/model.js`, `model.js` and `health.js`, in that order, and `health.css`. The overview's model supplies the request and trailing-time rules. Nothing in it is changed or copied.
-- `handoff` is the live shell's shared private state (#29), and optional. A sign-out seen here calls `handoff.clear()`, and one seen elsewhere clears this page through `handoff.onClear()`.
+- Load `read-api/client.js`, `read-api/decode.js`, `read-api/handoff.js`, `pages/overview/model.js`, `model.js` and `health.js`, in that order, and `health.css`. The overview's model supplies the request and trailing-time rules. Nothing in it is changed or copied.
+- `handoff` is the live shell's [shared private state](../../read-api/handoff.js), and optional. The chosen source is kept there. Losing access here calls `handoff.clear()`, and losing it elsewhere clears this page through `handoff.onClear()`.
 - `thresholds` overrides the defaults below. `links.guide` replaces the address of the pilot guide.
 
-The live shell does not show this page yet. `preview.html` stands in for the shell, in the tests and with the mock. From `mocks/api`, run the command below and open <http://127.0.0.1:8088/pages/health/preview.html>.
+[`shell/live.html`](../../shell/live.html) is the live page. From `mocks/api`, run the command below, open <http://127.0.0.1:8088/shell/live.html> and choose Collector. `preview.html` is a small stand-in for the shell, used by the tests.
 
 ```sh
 go run . -static ../../dashboard
@@ -63,6 +63,8 @@ From `dashboard/`. The browser checks need Playwright and use no network.
 node --test pages/health/tests/model.test.js
 node pages/health/tests/browser.js             # --update refreshes the screenshots
 ```
+
+The browser checks also open the live shell with all three pages and the real handoff: range and filters kept, access lost on any page, and late answers.
 
 [`fixtures.js`](tests/fixtures.js) builds 23 synthetic cases, and prints them as JSON when run.
 
