@@ -37,7 +37,7 @@ func TestContainer(t *testing.T) {
 	}
 	for name, run := range map[string]func(*lab){
 		"off": (*lab).off, "delivery": (*lab).delivery, "backpressure": (*lab).backpressure, "receiver crash": (*lab).crash,
-		"collector restart": (*lab).restart, "permissions": (*lab).permissions,
+		"collector restart": (*lab).restart, "stop": (*lab).stopStalled, "permissions": (*lab).permissions,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -320,6 +320,27 @@ func (l *lab) backpressure() {
 		l.Fatal(took, n)
 	}
 	l.Logf("stopped while hung: exit in %.1f s, %d rows discarded", took.Seconds(), n["lost_shutdown"])
+}
+
+// stopStalled stops the collector as soon as the receiver has stopped reading.
+// That must not take the 2 seconds after which a stalled write would fail.
+func (l *lab) stopStalled() {
+	receiver, c := l.receiver(), l.collector(labOn...)
+	l.docker("pause", receiver)
+	l.send(c, 0, 60)
+	took := l.stop(c)
+	n, s := l.totals(c)
+	l.balanced(n)
+	if took > 1500*time.Millisecond || s.Records != 60*perDatagram || n["produced"] != 60*perDatagram+1 || n["lost_shutdown"] == 0 || n["queued"] != 0 {
+		l.Fatal(took, s.Records, n)
+	}
+	l.docker("unpause", receiver)
+	eventually(l.T, "the rows counted as sent", func() bool { r := l.got(receiver); return len(r.rows)+r.capable >= n["sent"] })
+	time.Sleep(500 * time.Millisecond)
+	if r := l.got(receiver); len(r.rows)+r.capable != n["sent"] || r.repeated() != 0 {
+		l.Fatal(len(r.rows), r.capable, r.repeated(), n)
+	}
+	l.Logf("stopped just after a stall: exit in %.1f s, %d sent and received, %d discarded", took.Seconds(), n["sent"], n["lost_shutdown"])
 }
 
 func (l *lab) crash() {
