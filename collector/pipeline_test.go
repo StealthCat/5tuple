@@ -230,6 +230,9 @@ func within(t *testing.T, limit time.Duration, what string, ok func() bool) {
 
 func (p *pipeline) socket() string { return filepath.Join(p.dir, filepath.Base(labSocket)) }
 
+// changed tells a new file from an old one, even if it reuses the inode number.
+func changed(f os.FileInfo) syscall.Timespec { return f.Sys().(*syscall.Stat_t).Ctim }
+
 // writer starts one and waits for its socket. It is not probed with a
 // connection, which would count. A socket left by a killed writer is replaced.
 func (p *pipeline) writer() string {
@@ -243,7 +246,7 @@ func (p *pipeline) writer() string {
 			p.Fatalf("the writer stopped: %s", p.logs(id))
 		}
 		info, err := os.Stat(p.socket())
-		return err == nil && info.Mode().Perm() == 0o660 && (old == nil || !os.SameFile(old, info))
+		return err == nil && info.Mode().Perm() == 0o660 && (old == nil || changed(info) != changed(old))
 	})
 	return id
 }
