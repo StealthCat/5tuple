@@ -11,7 +11,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
 module.exports = async (browser, shots) => {
   for (const width of [1280, 390]) {
     const page = await (await browser.newContext({ viewport: { width, height: 860 }, locale: 'en-US' })).newPage(), calls = [], problems = [];
-    let gone = false, held = null, scenario = 'named', stuck = null, edit = null;
+    let gone = false, held = null, scenario = 'named', stuck = null, edit = null, refused = null;
     page.setDefaultTimeout(5000); page.on('pageerror', e => problems.push(e.message)); page.on('console', m => { if (PRIVATE.test(m.text())) problems.push('private text in console'); });
     await page.route('**/*', async route => {
       const url = new URL(route.request().url()), body = route.request().postDataJSON();
@@ -19,7 +19,7 @@ module.exports = async (browser, shots) => {
       if (!url.pathname.startsWith('/api/')) { const f = path.join(root, url.pathname); return fs.existsSync(f) ? route.fulfill({ contentType: TYPES[path.extname(f)], body: fs.readFileSync(f) }) : route.fulfill({ status: 404 }); }
       const op = url.pathname.replace(/^\/api\/(v1\/)?/, ''); calls.push({ op, body });
       if (stuck) await new Promise(r => stuck.push(r));
-      if (gone) return route.fulfill({ status: 401, json: { error: 'sign_in_required' } });
+      if (gone || op === refused) return route.fulfill({ status: 401, json: { error: 'sign_in_required' } });
       if (op.startsWith('session')) return route.fulfill({ json: { name: 'synthetic', role: 'admin', permissions: ['read_detail', 'read_summary'], idle_ends_utc: new Date(X.NOW + 30 * 60000).toISOString(), ends_utc: '2026-12-02T02:00:00Z' } });
       if (op === 'windows/query') return route.fulfill({ status: 503, json: { error: 'unavailable' } }); // the overview has its own suite
       const a = op === 'flows/query' ? { status: 200, data: { ...flows, range: body.range } } : X.service(scenario)(op, body);
@@ -80,6 +80,15 @@ module.exports = async (browser, shots) => {
     await tab('Devices link', () => document.activeElement.dataset.page === 'devices'); await ready(); await page.waitForFunction(() => document.activeElement.id === 'title'); assert.equal(await page.locator('dialog[open]').count(), 0);
     if (await page.locator('.dv-title').count()) { await tab('all addresses', () => /All addresses/.test(document.activeElement.textContent)); await ready(); }
     await tab('an address', () => document.activeElement.dataset.address === '192.0.2.14'); await ready(); assert.equal(await page.innerText('.dv-title'), 'studio-mac.invalid');
+
+    // Only this page's own read says that the session is over, while the status and the session still answer. The shell hears it too: it stops
+    // looking at the session, also after minutes, until a page is answered again. The range is fixed here, so nothing else asks in between.
+    const looks = () => calls.filter(c => c.op === 'session').length, wait = async seconds => { for (let i = 0; i < seconds; i += 5) { await page.clock.runFor(5000); await page.waitForTimeout(20); } };
+    let seen = looks(); await wait(35); assert.ok(looks() > seen, 'looks while signed in'); assert.match(page.url(), /end=\d+/);
+    refused = 'rankings/query'; await page.getByRole('button', { name: 'All addresses' }).click(); await page.locator('.dv-lead').filter({ hasText: 'Sign in to see devices' }).waitFor(); assert.doesNotMatch(await page.innerHTML('#main'), PRIVATE);
+    seen = looks(); await wait(95); assert.equal(looks(), seen, 'no look after the refusal');
+    refused = null; await go('overview'); await go('devices'); await page.locator('#devices .dv-name').first().waitFor(); await ready(); await until(() => looks() > seen, 'a look after a new answer'); seen = looks(); await wait(35); assert.ok(looks() > seen, 'looks again');
+    await page.click('[data-address="192.0.2.14"]'); await ready();
 
     // Another tab signs out while an address is being read. Nothing is left at once, and the late answers bring nothing back.
     stuck = []; await page.click('#toggle'); await until(() => stuck.length, 'a read on its way');
