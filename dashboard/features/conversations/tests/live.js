@@ -9,6 +9,7 @@ module.exports = async function live(browser) {
   const p = await browser.newPage({ reducedMotion: 'reduce', timezoneId: 'UTC' });
   const problems = [], requests = [];
   let code = 200;
+  let statusUnavailable = false;
   p.setDefaultTimeout(6000);
   p.on('pageerror', e => problems.push(e.message));
   await p.clock.setFixedTime(new Date('2026-12-01T14:00:20Z'));
@@ -20,7 +21,7 @@ module.exports = async function live(browser) {
       return route.abort();
     }
     if (!name.startsWith('/api/')) return route.fulfill({ path: file });
-    if (name === '/api/v1/status') return route.fulfill({ json: status });
+    if (name === '/api/v1/status') return route.fulfill(statusUnavailable ? { status: 503, json: {} } : { json: status });
     if (name !== '/api/v1/flows/query') return route.fulfill({ status: 503, json: {} });
     const body = request.postDataJSON();
     requests.push(body);
@@ -78,11 +79,21 @@ module.exports = async function live(browser) {
   }
   await p.goto(origin + '/shell/live.html#page=conversations&minutes=1440&zone=UTC&end=' + end);
   await input.fill(F.focus);
-  for (const [error, message] of [[503, /50,000-event/], [504, /timed out/], [429, /Too many requests/]]) {
+  const unavailable = 'Flow data unavailable. Please try again later.';
+  statusUnavailable = true;
+  const before = requests.length;
+  await input.press('Enter');
+  await p.getByText(/Unable to check flow access/).waitFor();
+  assert.ok(await input.isHidden());
+  assert.equal(requests.length, before);
+  assert.equal(await p.locator('.cv-map button').count(), 0);
+  statusUnavailable = false;
+  for (const [error, message] of [[503, unavailable], [504, /timed out/], [429, /Too many requests/]]) {
     code = error;
     const count = requests.length;
-    await input.press('Enter');
-    await p.getByText(message).waitFor();
+    if (error === 503) await p.getByRole('button', { name: 'Retry access check' }).press('Enter');
+    else await input.press('Enter');
+    await p.getByText(message, { exact: true }).waitFor();
     assert.equal(requests.length, count + 1);
     assert.deepEqual(requests.at(-1), { ...requests[0], range: { from_utc: '2026-11-30T14:00:00Z', to_utc: F.range.to_utc } });
   }

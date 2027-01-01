@@ -149,7 +149,9 @@ const FlowLive = (() => {
   async function look() {
     if (closed) return confirm();
     if (signedIn && past()) return close();
-    if (!signedIn || looking) return;
+    if (!signedIn) return;
+    if (!document.hidden && !get('conversations').hidden) conversations.revalidate();
+    if (looking) return;
     const mine = looking = new AbortController(), r = await session.read(mine.signal);
     if (looking === mine) looking = null;
     if (mine.signal.aborted || !signedIn) return;

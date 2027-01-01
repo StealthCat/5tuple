@@ -175,6 +175,56 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         assert.equal(t.acts(), 1); // the clicks before the sign-out
       }
     },
+    'live shell: paused Conversations rechecks access without reloading flows or extending the session': async open => {
+      const fixture = require('../../../features/conversations/tests/fixtures.js');
+      const url = SHELL + '#page=conversations&minutes=60&zone=UTC&end=' + T0 / 60000;
+      for (const capability of ['disabled', 'not_permitted']) {
+        const t = await open({ live: true, signedIn: true, url }), p = t.page;
+        const status = '/api/v1/status', flows = '/api/v1/flows/query';
+        let permission = 'available', release;
+        t.service.edit = (method, path, body) => {
+          if (path === status) {
+            const data = reads(path, body, t.service.now);
+            return [200, { ...data, capabilities: { ...data.capabilities, flows: permission } }];
+          }
+          if (path !== flows) return;
+          const { rows, coverage } = fixture.mixed();
+          const reply = [200, { range: body.range, flows: rows, coverage, next_cursor: 'second' }];
+          return body.cursor ? new Promise(done => { release = () => done(reply); }) : reply;
+        };
+        const input = p.locator('#conversations input');
+        await input.fill(fixture.focus);
+        await input.press('Enter');
+        await p.locator('#conversations article summary').first().click();
+        await p.getByText(/fixture-a/).first().waitFor();
+        const checks = t.count('GET', status), acts = t.acts(), paused = p.url();
+        await t.pass(35);
+        await until(() => t.count('GET', status) > checks, 'periodic capability read');
+        assert.equal(await p.locator('.cv-map button').count(), 6);
+        assert.equal(t.count('POST', flows), 1);
+        assert.equal(t.acts(), acts);
+        if (capability === 'disabled') {
+          permission = capability;
+          await t.pass(35);
+          await t.shown(p, /Individual flows are disabled/);
+        } else {
+          await p.getByText('Load next page').click();
+          await until(() => release, 'held second page');
+          permission = capability;
+          await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+          await t.shown(p, /access to individual flows was withdrawn/i);
+          release();
+          await pause(100);
+        }
+        assert.equal(p.url(), paused);
+        assert.ok(t.service.signedIn);
+        assert.equal(t.count('POST', flows), release ? 2 : 1);
+        assert.equal(await input.inputValue(), '');
+        assert.ok(await input.isHidden());
+        assert.equal(await p.locator('#conversations article, .cv-map button').count(), 0);
+        assert.doesNotMatch(await p.locator('#conversations').innerHTML(), PRIVATE);
+      }
+    },
     'live shell: only a person keeps the session going, at most once a minute': async open => {
       const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE);
       await t.pass(185); assert.ok(t.count('GET', '/api/v1/status') > 2); assert.equal(t.acts(), 0, 'idle polling');

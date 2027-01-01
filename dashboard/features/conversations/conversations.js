@@ -266,6 +266,7 @@ const FlowConversations = (() => {
 
   function create(host, { api, handoff, investigate, signin }) {
     const jobs = FlowApi.latest(),
+      checks = FlowApi.latest(),
       wrap = node('div', '', 'cv'),
       form = node('form', '', 'cv-bar'),
       label = node('label', 'Focus endpoint'),
@@ -286,6 +287,7 @@ const FlowConversations = (() => {
       status.textContent = '';
     }
     function leave() {
+      checks.stop();
       jobs.stop();
       empty();
       selection = null;
@@ -294,26 +296,53 @@ const FlowConversations = (() => {
     }
     handoff.onClear(leave);
     window.addEventListener('pagehide', leave);
-    function fail(kind) {
+    function fail(kind, access = false) {
+      checks.stop();
+      jobs.stop();
       empty();
       const messages = {
         signed_out: 'Signed out.',
-        timeout: 'The flow request timed out. Retry this range or choose a shorter one.',
+        timeout: 'The request timed out. Please retry.',
         throttled: 'Too many requests. Wait before retrying.',
-        unavailable: 'Flow data unavailable. Check storage or try a shorter range. The 50,000-event limit applies before filters.',
+        unavailable: 'Flow data unavailable. Please try again later.',
         denied: 'Access to individual flows was withdrawn.',
         disabled: 'Individual flows are disabled.',
         expired: 'Snapshot expired. Start a new search.'
       };
       if (['signed_out', 'denied', 'disabled'].includes(kind)) handoff.clear();
       status.textContent = messages[kind] || 'Flow data unavailable. Retry this search.';
+      if (access && selection) {
+        form.hidden = true;
+        status.textContent = kind === 'timeout' ? 'Access check timed out.' : 'Unable to check flow access.';
+        status.append(' ', button('Retry access check', () => load()));
+      }
       if (kind === 'signed_out' && signin) {
         const link = node('a', 'Sign in');
         link.href = signin;
         status.append(' ', link);
       }
     }
+    function allowed(access) {
+      if (!access.ok) {
+        fail(access.kind, true);
+        return false;
+      }
+      const capability = access.data.capabilities?.flows;
+      if (capability === 'available') return true;
+      fail(capability === 'not_permitted' ? 'denied' : 'disabled');
+      return false;
+    }
+    // The shell calls this on its session cadence, even for a paused range.
+    // An allowed check leaves the current snapshot and any in-flight page alone.
+    function revalidate() {
+      if (!selection || form.hidden || checks.busy) return;
+      checks.run(async (signal, still) => {
+        const access = await api.status(signal);
+        if (still()) allowed(access);
+      });
+    }
     function load(previous) {
+      checks.stop();
       jobs.stop();
       empty();
       const focus = previous?.focus ?? M.address(input.value.trim());
@@ -322,9 +351,7 @@ const FlowConversations = (() => {
         try {
           const access = await api.status(signal);
           if (!still()) return;
-          if (!access.ok) return fail(access.kind);
-          const capability = access.data.capabilities?.flows;
-          if (capability !== 'available') return fail(capability === 'not_permitted' ? 'denied' : capability);
+          if (!allowed(access)) return;
           form.hidden = false;
           if (!focus) {
             status.textContent = 'Choose one IPv4 or IPv6 address.';
@@ -425,7 +452,7 @@ const FlowConversations = (() => {
       load();
     }
     leave();
-    return { draw, leave };
+    return { draw, leave, revalidate };
   }
   return { create };
 })();
