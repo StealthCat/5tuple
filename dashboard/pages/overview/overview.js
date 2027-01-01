@@ -2,13 +2,19 @@
    See README.md for the interface the shell uses. */
 const FlowOverview = (() => {
   'use strict';
-  const M = OverviewModel, UI = FlowUI, F = FlowUI.format, KEY = 'flowFilter', CLEAR = ['signed_out', 'denied'];
+  const M = OverviewModel, UI = FlowUI, F = FlowUI.format, CLEAR = ['signed_out', 'denied'];
 
   function el(tag, cls, ...children) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
     n.append(...children.filter(c => c !== null && c !== undefined));
     return n;
+  }
+  function svg(tag, attrs, ...children) {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.append(...children);
+    return node;
   }
   function button(text, act, cls = '') {
     const b = el('button', 'fw-button ' + cls, text);
@@ -41,6 +47,7 @@ const FlowOverview = (() => {
     unreadable_input: (f, c) => ['Some datagrams could not be read', evidence(f, c, 'were invalid')],
     inconsistent_counts: (f, c) => ['Collector counts contradict each other', 'A window from ' + c.stamp(f.from) + ' reports more problems than datagrams. Decoding can’t be judged.'],
     time_missing: f => ['Part of this range is missing', F.duration(f.seconds) + ' without data. Traffic in that time is unknown.'],
+    coverage_unknown: () => ['Time coverage is unknown', 'The available intervals do not establish how much of this range was covered.'],
     idle: () => ['No traffic was exported', 'The collector ran and received no datagrams in the covered time.'],
     volume_changed: (f, c) => f.why === 'was_idle' ? ['Traffic resumed', c.compare + ' had no records.']
       : [f.ratio > 1 ? 'Traffic is ' + times(f.ratio) + ' the ' + c.compare.toLowerCase() : 'Traffic is down to ' + F.percent(f.ratio, 1) + ' of the ' + c.compare.toLowerCase(), 'This can be normal. Changed sampling can cause it too.'],
@@ -51,14 +58,15 @@ const FlowOverview = (() => {
   const times = r => r.toLocaleString('en-US', { maximumFractionDigits: 1 }) + ' times';
   const NO_CHANGE = {
     off: '', overlap: 'The range is too long for this comparison.', expired: 'The earlier period is no longer fully kept.', failed: 'The earlier period could not be loaded.',
-    coverage: 'Too much time is missing to compare.', both_idle: 'Both periods were idle.', was_idle: 'The earlier period was idle.',
+    coverage: 'Too little of the range is covered to compare.', coverage_unknown: 'Time coverage is unknown for at least one period. Comparison unavailable.',
+    both_idle: 'Both periods were idle.', was_idle: 'The earlier period was idle.',
     too_little: 'The earlier period has too few records to compare.', sampling: 'Only one of the periods carries sampling information, so they can’t be compared.'
   };
   const ICON = { good: 'check', warn: 'alert', bad: 'error', info: 'info' };
 
   /* options: api (FlowApi.create()), thresholds, ticks (elapsed ms), links {signin, setup} */
-  function create(host, { api, thresholds, ticks = () => performance.now(), links = {} }) {
-    const limits = { ...M.DEFAULTS, ...thresholds }, clock = FlowApi.clock(ticks), jobs = FlowApi.latest(), memory = M.memory();
+  function create(host, { api, thresholds, ticks = () => performance.now(), links = {}, handoff = FlowHandoff.create() }) {
+    const limits = { ...M.DEFAULTS, ...thresholds }, clock = FlowApi.clock(ticks), jobs = FlowApi.latest();
     let view = null, filter = {}, lost = false, source = null, compare = 'previous', dead = false;
     let shown = null, loaded = null, failures = 0, notBefore = 0, retry = 0, due = false, begin = null;
     let status = null, statusAt = -Infinity, chart = null, chartKey = '', zoom = null;
@@ -66,22 +74,24 @@ const FlowOverview = (() => {
     // --- Fixed structure, in reading order. The order is the same on a phone. ---
     const lead = el('section', 'fw-notice ov-lead'), leadBody = el('div', 'fw-notice__body'), leadAct = el('div', 'fw-row');
     lead.setAttribute('aria-label', 'Most important now'); leadBody.setAttribute('role', 'status');
-    lead.append(leadBody, leadAct);
+    const ribbons = svg('svg', { class: 'ov-ribbons', 'aria-hidden': true, viewBox: '0 0 600 360', preserveAspectRatio: 'none' });
+    flowRibbons(ribbons);
+    lead.append(leadBody, leadAct, ribbons);
     const card = (name, id, mark) => { const h = el('h2', '', name), s = el('section', 'fw-card ' + id, mark ? el('div', 'fw-row fw-row--between', h, mark) : h); h.id = 'ov-' + id; s.setAttribute('aria-labelledby', h.id); return s; };
     const badge = el('span', 'fw-badge');
-    const traffic = card('Traffic', 'traffic', el('span', 'fw-badge', 'Observed')), collector = card('Collector', 'collector', badge), top = card('Top traffic', 'top');
+    const traffic = card('Observed traffic', 'traffic'), collector = card('Collector', 'collector', badge), top = card('Top traffic', 'top');
     const total = el('div', 'fw-total'), delta = el('p'), plot = el('div', 'ov-plot'), notes = el('p', 'fw-muted'), go = el('div', 'fw-row');
     const pick = el('select', 'fw-input'), from = el('select', 'fw-input'), fromField = el('div', 'fw-field', el('label', '', 'Source'), from);
     pick.id = 'ov-compare'; from.id = 'ov-source';
     const pickField = el('div', 'fw-field', el('label', '', 'Compare with'), pick);
     pickField.firstChild.htmlFor = pick.id; fromField.firstChild.htmlFor = from.id;
     for (const [value, text] of Object.entries(M.COMPARE)) pick.add(new Option(text, value));
-    traffic.append(el('div', 'ov-choices', pickField, fromField), el('div', '', total, delta), notes, plot, go);
-    const facts = el('dl', 'fw-metrics'), more = el('div');
-    collector.append(facts, more);
+    traffic.append(el('div', 'ov-choices', pickField, fromField), el('div', 'ov-summary', total, delta), notes, plot, go);
+    const facts = el('dl', 'fw-metrics'), more = el('div'), coverage = el('div', 'ov-coverage'), arrivals = el('div', 'ov-arrivals');
+    collector.append(coverage, facts, arrivals, more);
     const chips = el('div', 'fw-row'), topNote = el('p', 'fw-muted'), lists = el('div', 'ov-lists');
     top.append(chips, topNote, lists);
-    const page = el('div', 'fw-stack', lead, el('div', 'ov-panels', traffic, collector), top,
+    const page = el('div', 'fw-stack ov-page', lead, el('div', 'ov-panels', traffic, collector), top,
       el('p', 'fw-muted', 'All values are as observed by the exporter. Nothing is estimated or scaled up for sampling.'));
     host.replaceChildren(page);
 
@@ -104,9 +114,10 @@ const FlowOverview = (() => {
       });
     }
 
-    async function readStatus(signal) {
-      if (status && ticks() - statusAt < 5000) return { ok: true, data: status };
+    async function readStatus(signal, fresh = false) {
+      if (!fresh && status && ticks() - statusAt < 5000) return { ok: true, data: status };
       const r = await api.status(signal);
+      if (signal?.aborted) return { ok: false, kind: 'superseded' };
       if (r.ok && Number.isNaN(Date.parse(r.data.now_utc))) return { ok: false, kind: 'broken', retryAfter: null };
       if (r.ok) { status = r.data; statusAt = ticks(); clock.set(status.now_utc); }
       return r;
@@ -161,7 +172,11 @@ const FlowOverview = (() => {
       const state = status.capabilities.summary_windows;
       if (state !== 'available') return failed({ kind: state === 'not_permitted' ? 'denied' : 'unavailable', retryAfter: null });
       const sources = status.sources.map(x => x.source_id);
-      if (!sources.includes(source)) { source = sources[0] ?? null; mine.key = key(asked); }
+      if (!sources.includes(source)) {
+        source = sources[0] ?? null;
+        if (source) handoff.set({ ...handoff.get(), source }, { replace: true });
+        mine.key = key(asked);
+      }
       const origin = status.sources.find(x => x.source_id === source);
       Object.assign(mine, { sources, freshness: origin?.freshness ?? status.freshness, live: asked.end === null });
       const end = asked.end ?? now(), to = end * M.MIN, start = to - asked.minutes * M.MIN;
@@ -206,7 +221,12 @@ const FlowOverview = (() => {
     function failed({ kind, retryAfter }) {
       const clear = CLEAR.includes(kind);
       if (kind === 'signed_out') jobs.stop(); // cancels the other requests, and nothing they return counts
-      if (clear) { status = null; filter = {}; memory.clear(); zoom = null; }
+      if (clear) {
+        // A denied window can still have a sibling request reporting sign-out.
+        draining = kind === 'denied';
+        handoff.clear();
+        draining = false;
+      }
       if (retryAfter) notBefore = ticks() + retryAfter * 1000;
       statusAt = -Infinity;
       shown = clear || !shown?.now ? { key: view && key(view), filter, problem: kind } : { ...shown, problem: kind, complete: false }; // older data stays, marked
@@ -227,18 +247,21 @@ const FlowOverview = (() => {
     document.addEventListener('visibilitychange', onVisible);
 
     // --- Filters. Only a random number goes into history. ---
+    let draining = false;
+    const unsubscribe = handoff.onClear(() => {
+      status = null; filter = {}; source = null; zoom = null; lost = false;
+      from.replaceChildren();
+      if (!draining) leave();
+    });
     function restore() {
-      const id = history.state?.[KEY], old = filter;
-      if (id === undefined) { stamp(); return false; }  // a new entry carries the filter on
-      const found = memory.find(id);
-      if (!found) { lost = id !== 'none'; filter = {}; stamp(); } else filter = found;
+      const old = filter;
+      ({ filter, source, lost } = handoff.restore());
       return !M.same(old, filter);
     }
-    function stamp() { history.replaceState({ ...history.state, [KEY]: memory.keep(filter) }, ''); }
     function setFilter(next) {
       if (M.same(next, filter)) return;
       filter = next; lost = false;
-      history.pushState({ ...history.state, [KEY]: memory.keep(filter) }, '');
+      handoff.set({ ...handoff.get(), filter });
       load();
       (chips.querySelector('button') || top.querySelector('h2')).focus();
     }
@@ -317,14 +340,15 @@ const FlowOverview = (() => {
       const to = M.settled(data, q), words = [];
       const options = {
         title: 'Decoded records', rows: FlowChart.fromQuery(data.rows, 'records'), from: q.from, to,
-        missing: data.coverage.gaps.map(g => ({ start: Date.parse(g.start_utc), end: Date.parse(g.end_utc) })).filter(g => g.start < to),
+        missing: data.coverage.gaps.filter(g => g.source_id === q.body.source_id)
+          .map(g => ({ start: Math.max(q.from, Date.parse(g.start_utc)), end: Math.min(to, Date.parse(g.end_utc)) })).filter(g => g.start < g.end),
         prior: s.before.data ? { name: c.compare, rows: FlowChart.fromQuery(s.before.data.rows, 'records'), shift: s.before.shift } : null,
         onrange: r => { zoom = r; drawGo(); }
       };
       if (chart && chartKey === s.key) chart.update(options);
       else { chart?.destroy(); zoom = null; chart = FlowChart.create(plot, options); chartKey = s.key; }
       if (q.shortened) words.push('Starts ' + c.stamp(q.from) + ', because older data is no longer kept.');
-      if (data.coverage.gaps_truncated) words.push('More time is missing than is marked.');
+      if (data.coverage.gaps_truncated) words.push('The gap list is truncated. Only reported gaps are marked.');
       notes.textContent = words.join(' ');
       drawGo();
     }
@@ -339,7 +363,46 @@ const FlowOverview = (() => {
       if (focused) go.querySelector('a')?.focus();
     }
     pick.addEventListener('change', () => { compare = pick.value; load(); });
-    from.addEventListener('change', () => { source = from.value; load(); });
+    from.addEventListener('change', () => { source = from.value; handoff.set({ ...handoff.get(), source }); load(); });
+
+    // Coverage uses the queried period, even when a still-filling bucket shortens the plot.
+    function drawCoverage(s, c) {
+      const data = s?.now?.data;
+      coverage.hidden = !data;
+      arrivals.hidden = true;
+      if (!data) { coverage.replaceChildren(); arrivals.replaceChildren(); return; }
+      const time = M.timeCoverage(s.now);
+      if (!time) {
+        put(coverage, el('p', '', 'Time covered · Unknown'));
+        arrivals.replaceChildren();
+        return;
+      }
+      const { q } = s.now, { covered, duration, pending } = time;
+      const arc = { cx: 50, cy: 50, r: 41, pathLength: 100 };
+      put(coverage,
+        svg('svg', { viewBox: '0 0 100 100', 'aria-hidden': true },
+          svg('circle', arc),
+          svg('circle', { ...arc, 'stroke-dasharray': (100 * covered / duration) + ' 100', transform: 'rotate(-90 50 50)' }),
+          svg('circle', { class: 'ov-ticks', cx: 50, cy: 50, r: 29, pathLength: 60, 'stroke-dasharray': '0.4 4.6' }),
+          svg('path', { d: 'M50 32V50L62 57', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })),
+        el('div', '', el('strong', '', F.percent(covered, duration)), el('p', '', 'Time covered'),
+          el('p', 'fw-muted', F.duration(covered) + ' of ' + F.duration(duration)),
+          pending > 0 ? el('p', 'fw-muted', F.duration(pending) + ' not yet received') : null));
+
+      // A partial average cannot locate a gap inside the bucket. Leave it to the full chart.
+      const rows = FlowChart.fromQuery(data.rows, 'datagrams');
+      const complete = !q.bucket && !data.coverage.gaps_truncated && rows.length <= 2000 &&
+        rows.every(r => r.start >= q.from && r.end <= q.to && Math.abs(r.end - r.start - r.seconds * 1000) < 1);
+      const trace = complete && windowTrace(rows, q.from, q.to, r => Number(r.count) / r.seconds);
+      if (!trace) { arrivals.replaceChildren(); return; }
+      arrivals.hidden = false;
+      const peak = rows.find(r => Number(r.count) / r.seconds === trace.peak);
+      put(arrivals, el('h3', '', 'Datagrams per second'),
+        svg('svg', { class: 'fw-spark', viewBox: '0 0 100 30', preserveAspectRatio: 'none', 'aria-hidden': true },
+          svg('path', { d: trace.path })),
+        el('p', 'fw-muted', 'Window peak · ' + F.rate(trace.peak).replace('records/s', 'datagrams/s')),
+        el('p', 'fw-muted', F.count(peak.count) + ' datagrams in ' + F.duration(peak.seconds) + ' from ' + c.stamp(peak.start)));
+    }
 
     // --- Collector. Freshness is about stored data, whatever range is shown. ---
     function drawCollector(c) {
@@ -347,11 +410,12 @@ const FlowOverview = (() => {
       const [cls, icon, text] = !f || s.problem ? ['', 'info', s?.loading || !s ? 'Loading' : 'Unknown'] : { fresh: ['fw-good', 'check', 'Up to date'], stale: ['fw-bad', 'error', 'Stopped'], empty: ['fw-warn', 'alert', 'No data yet'] }[f.state];
       badge.className = 'fw-badge ' + cls;
       put(badge, UI.icon(icon), text);
+      drawCoverage(s, c);
       const counts = data?.totals.counts, accepted = counts && BigInt(counts.datagrams) - BigInt(counts.rejected), bad = counts && BigInt(counts.invalid) + BigInt(counts.missing_template);
       const judged = data && FlowDecode.judge(data.rows, limits), row = (name, value) => el('div', '', el('dt', '', name), el('dd', '', value));
       put(facts,
         row('Newest data', !f ? F.count(null) : f.lag_seconds === null ? 'None' : ago(f.lag_seconds)),
-        row('Time covered', data ? F.percent(Math.min(data.totals.covered_seconds, (s.now.q.to - s.now.q.from) / 1000), (s.now.q.to - s.now.q.from) / 1000) : F.count(null)),
+        !data ? row('Time covered', F.count(null)) : null,
         row('Datagrams', F.count(counts ? BigInt(counts.datagrams) : null)),
         row('Refused by sender check', F.count(counts ? BigInt(counts.rejected) : null)),
         row('Not decoded', !counts ? F.count(null) : bad > accepted || judged?.inconsistent ? 'Counts contradict' : F.count(bad) + (accepted > 0n ? ' (' + F.percent(bad, accepted) + ')' : '')),
@@ -380,7 +444,7 @@ const FlowOverview = (() => {
       ].filter(Boolean).join(' '));
       if (chips.dataset.for !== wanted) {
         chips.dataset.for = wanted; chips.hidden = !active.length;
-        chips.replaceChildren(...active.map(([k, v]) => button(M.label(k, v[0]) + ' ✕', () => setFilter(M.widen(filter, k)), 'ov-chip')));
+        chips.replaceChildren(...active.map(([k, v]) => button(v.map(value => M.label(k, value)).join(', ') + ' ✕', () => setFilter(M.widen(filter, k)), 'ov-chip')));
         for (const b of chips.children) b.setAttribute('aria-label', 'Remove filter ' + b.textContent.slice(0, -2));
       }
       if (r.problem) {
@@ -401,10 +465,8 @@ const FlowOverview = (() => {
       const d = x.data, all = BigInt(d.totals.records), ol = el('ol');
       for (const item of d.items) {
         const n = BigInt(item.totals.records), name = M.label(x.key, item.key), chosen = filter[x.key]?.includes(item.key);
-        const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), fill = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-        bar.setAttribute('viewBox', '0 0 100 6'); bar.setAttribute('preserveAspectRatio', 'none'); bar.setAttribute('aria-hidden', 'true');
-        fill.setAttribute('width', all > 0n ? 100 * Number(n) / Number(all) : 0); fill.setAttribute('height', 6);
-        bar.append(fill);
+        const bar = svg('svg', { viewBox: '0 0 100 6', preserveAspectRatio: 'none', 'aria-hidden': true },
+          svg('rect', { width: all > 0n ? 100 * Number(n) / Number(all) : 0, height: 6 }));
         const parts = [el('span', 'ov-name', name), el('span', 'ov-value', F.count(n) + ' · ' + F.percent(n, all)), bar];
         let node;
         if (chosen) node = el('div', 'ov-item', ...parts);
@@ -426,10 +488,10 @@ const FlowOverview = (() => {
 
     render();
     return {
-      start, now, draw, leave,
+      start, now, draw, leave, readStatus,
       filter: () => filter, // for the investigation page. Never put it in a URL or in storage.
       destroy() {
-        dead = true; jobs.stop(); clearTimeout(retry); chart?.destroy(); memory.clear();
+        dead = true; jobs.stop(); clearTimeout(retry); chart?.destroy(); unsubscribe();
         document.removeEventListener('visibilitychange', onVisible);
        
         host.replaceChildren();

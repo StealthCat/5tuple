@@ -56,6 +56,8 @@
   --fw-row: 60px;
   --fw-width: 1232px;
   --fw-fast: .14s;
+  --fw-enter: .22s;
+  --fw-ease: cubic-bezier(.2,.75,.25,1);
 }
 
 :root[data-theme="light"] { color-scheme: light; }
@@ -82,5 +84,5 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  :root { --fw-fast: 0s; }
+  :root { --fw-fast: 0s; --fw-enter: 0s; }
 }

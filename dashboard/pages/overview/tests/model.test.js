@@ -11,7 +11,16 @@ const counts = x => ({ datagrams: '0', rejected: '0', invalid: '0', missing_temp
 // One-minute rows from T: [accepted datagrams, missing templates, minutes of gap before].
 const rows = list => list.map(([d, m, skip = 0], i) => ({ start_utc: M.utc(T + (i + skip) * M.MIN), end_utc: M.utc(T + (i + skip + 1) * M.MIN), windows: 1, covered_seconds: 60, counts: counts({ datagrams: d + 1, rejected: 1, missing_template: m }) }));
 const all = (n, x) => Array(n).fill(x);
-const side = (records, sampling = 0, seconds = 3600, more = {}) => ({ q: { from: 0, to: M.HOUR }, data: { rows: [], coverage: { state: 'complete', reasons: [] }, totals: { covered_seconds: seconds, counts: counts({ records, sampling, datagrams: records }) }, ...more } });
+const gap = (start, end, reason = 'missing', source_id = S) => ({
+  source_id, start_utc: M.utc(T + start * 1000), end_utc: M.utc(T + end * 1000), reason
+});
+const side = (records, sampling = 0, seconds = 3600, more = {}) => {
+  const totals = { covered_seconds: seconds, counts: counts({ records, sampling, datagrams: records }) };
+  const gaps = seconds < 3600 ? [gap(seconds, 3600)] : [];
+  const coverage = { state: gaps.length ? 'partial' : 'complete', reasons: gaps.length ? ['missing'] : [], gaps, gaps_truncated: false };
+  const row = { source_id: S, start_utc: M.utc(T), end_utc: M.utc(T + seconds * 1000), windows: 1, ...totals };
+  return { q: query(60, T + M.HOUR), data: { rows: seconds ? [row] : [], coverage, totals, ...more } };
+};
 
 test('queries: one page, whole first row, kept data only', () => {
   for (const [minutes, bucket] of [[1, 0], [60, 0], [1440, 0], [1441, 300], [10080, 300], [10081, 3600], [43200, 3600]]) {
@@ -59,6 +68,52 @@ test('volume: a ratio only against a comparable baseline', () => {
   assert.equal(M.change(big, half).ratio, 2);
 });
 
+test('coverage clips to one source, counts overlaps once and separates missing from pending', () => {
+  const now = side(600);
+  now.data.coverage = { state: 'partial', reasons: ['missing', 'not_yet'], gaps_truncated: false, gaps: [
+    gap(3540, 3660, 'not_yet'), gap(600, 720), gap(540, 660), gap(-60, 60),
+    gap(550, 570), gap(0, 3600, 'missing', 'other'), gap(3700, 3800)
+  ] };
+  assert.deepEqual(M.timeCoverage(now), { duration: 3600, covered: 3300, missing: 240, pending: 60 });
+  const finding = M.findings({ now, freshness: { state: 'fresh' } })[0];
+  assert.deepEqual(finding, { level: 'warn', code: 'time_missing', seconds: 240 });
+  now.data.coverage.gaps = [gap(3540, 3600, 'not_yet')];
+  now.data.coverage.reasons = ['not_yet'];
+  assert.equal(M.timeCoverage(now).covered, 3540);
+  assert.ok(!M.findings({ now, freshness: { state: 'fresh' } }).some(x => x.code === 'time_missing'));
+});
+
+test('both comparison periods require 90% distinct time, rates still use measured seconds', () => {
+  const now = side(600, 0, 3240), before = side(300);
+  now.data.totals.covered_seconds = 4000;
+  assert.equal(M.timeCoverage(now).covered, 3240);
+  assert.equal(M.change(now, before).ratio, (600 / 4000) / (300 / 3600));
+  now.data.coverage.gaps.push(gap(3239, 3240, 'not_yet'));
+  for (const pair of [[now, before], [before, now]]) assert.deepEqual(M.change(...pair), { ratio: null, why: 'coverage' });
+});
+
+test('unknown coverage suppresses comparisons and precision for incomplete averages and truncated gaps', () => {
+  const partial = side(600, 0, 180), before = side(400);
+  partial.q = M.windowsQuery(T, T + 4 * M.MIN, S, status, false);
+  partial.data.rows[0].end_utc = M.utc(T + 5 * M.MIN);
+  partial.data.coverage.gaps = [gap(180, 240, 'not_yet')];
+  partial.data.coverage.reasons = ['not_yet'];
+  assert.deepEqual(M.timeCoverage(partial), { duration: 240, covered: 180, missing: 0, pending: 60 });
+  partial.data.rows[0].covered_seconds = 120; // another minute cannot be located
+  const truncated = side(300, 0, 3540);
+  truncated.data.coverage.gaps_truncated = true;
+  const empty = side(0, 0, 0);
+  empty.data.coverage.state = 'none';
+  const unlocated = side(600, 0, 3540);
+  unlocated.data.coverage.gaps = [];
+  for (const x of [partial, truncated, empty, unlocated]) {
+    assert.equal(M.timeCoverage(x), null);
+    assert.deepEqual(M.change(x, before), { ratio: null, why: 'coverage_unknown' });
+    assert.deepEqual(M.change(before, x), { ratio: null, why: 'coverage_unknown' });
+    assert.equal(M.findings({ now: x, freshness: { state: 'fresh' } })[0].code, x === empty ? 'range_unknown' : 'coverage_unknown');
+  }
+});
+
 test('findings: the most urgent leads, unknown is never healthy', () => {
   const fresh = { state: 'fresh' }, codes = x => M.findings({ freshness: fresh, live: true, before: side(400), ...x }).map(f => f.level + ':' + f.code);
   assert.deepEqual(codes({ now: side(420) }), ['good:nothing_unusual']);
@@ -73,7 +128,7 @@ test('findings: the most urgent leads, unknown is never healthy', () => {
   assert.deepEqual(codes({ now: none }), ['warn:range_unknown']);
   assert.deepEqual(codes({ freshness: stale, now: none }), ['bad:data_stopped']);
   assert.deepEqual(codes({ freshness: stale, now: none, live: false }), ['bad:data_stopped', 'warn:range_unknown']);
-  assert.deepEqual(codes({ now: side(600, 0, 3400, { rows: rows(all(10, [20, 2])), coverage: { state: 'partial', reasons: ['missing'] } }) }), ['warn:missing_templates', 'warn:time_missing', 'info:volume_changed']);
+  assert.deepEqual(codes({ now: side(600, 0, 3400, { rows: rows(all(10, [20, 2])) }) }), ['warn:missing_templates', 'warn:time_missing', 'info:volume_changed']);
 });
 
 test('findings: decode evidence states its time, and silence is not recovery', () => {
