@@ -13,7 +13,8 @@ module.exports = async function live(browser) {
   const statusPath = '/api/v1/status', flowPath = '/api/v1/flows/query';
   p.setDefaultTimeout(6000);
   p.on('pageerror', e => problems.push(e.message));
-  await p.clock.setFixedTime(new Date('2026-12-01T14:00:20Z'));
+  await p.clock.install({ time: new Date('2026-12-01T14:00:20Z') });
+  let now = status.now_utc;
   await p.route('**/*', route => {
     const request = route.request(), url = new URL(request.url()), name = url.pathname;
     const file = path.join(root, name);
@@ -23,7 +24,7 @@ module.exports = async function live(browser) {
     }
     if (!name.startsWith('/api/')) return route.fulfill({ path: file });
     if (name === flowPath) requests.push(request.postDataJSON());
-    if (name === statusPath) return route.fulfill(statusUnavailable ? { status: 503, json: {} } : { json: status });
+    if (name === statusPath) return route.fulfill(statusUnavailable ? { status: 503, json: {} } : { json: { ...status, now_utc: now } });
     if (name !== flowPath) return route.fulfill({ status: 503, json: {} });
     const body = request.postDataJSON();
     if (body.limit !== 200) return route.fulfill({ json: { ...flows, range: body.range } });
@@ -65,7 +66,7 @@ module.exports = async function live(browser) {
     }
   }
 
-  async function results(before) {
+  async function results(before, draft = F.focus, expectedRange = range) {
     await p.getByText(/Partial visibility/).waitFor();
     const graph = await p.locator('.cv-map button').evaluateAll(nodes => nodes.map(b => b.title.split(' · ').slice(0, 2)));
     assert.equal(graph.length, 6);
@@ -73,8 +74,8 @@ module.exports = async function live(browser) {
       nodes.map(b => [b.children[1].firstChild.textContent, b.lastElementChild.textContent])));
     assert.equal(requests.length, before + 1);
     assert.deepEqual(requests[before].filter, { address: [F.focus] });
-    assert.deepEqual(requests[before].range, range);
-    assert.equal(await input.inputValue(), F.focus);
+    assert.deepEqual(requests[before].range, expectedRange);
+    assert.equal(await input.inputValue(), draft);
   }
 
   // Hold exactly one intercepted response. Never rely on a particular network latency.
@@ -175,13 +176,19 @@ module.exports = async function live(browser) {
     assert.ok(await field.isHidden());
     assert.equal(await field.inputValue(), '');
 
-    for (const loss of ['route', 'session']) {
+    for (const loss of ['route', 'selection', 'session']) {
       await fresh(width);
       await input.fill(F.focus);
       await pending(flowPath, () => input.press('Enter'), async () => {
         if (loss === 'route') {
           await p.goto(origin + '/shell/live.html#page=overview&minutes=60&zone=UTC&end=' + end);
           await p.getByRole('heading', { level: 1, name: 'Network overview' }).waitFor();
+        } else if (loss === 'selection') {
+          await p.evaluate(() => {
+            FlowLive.handoff.set({ filter: { protocol: [17] } });
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          });
+          await p.getByText(/Choose one IPv4/).waitFor();
         } else {
           await pending(statusPath, enter, async () => {}, { status: 401, json: {} });
           await p.getByText('Signed out.', { exact: false }).first().waitFor();
@@ -192,6 +199,54 @@ module.exports = async function live(browser) {
       assert.equal(await p.locator('.cv-map button, .cv-list button').count(), 0);
     }
     console.log('PASS Conversations early input and withdrawal', width);
+  }
+
+  async function rolling(width) {
+    const toggle = p.locator('#toggle');
+    const advance = async () => {
+      now = '2026-12-01T14:01:01Z';
+      await p.clock.runFor(21000);
+    };
+    for (const submitted of [false, true]) {
+      now = '2026-12-01T14:00:40Z';
+      await fresh(width);
+      const start = requests.length;
+      if (submitted) {
+        await input.fill(F.focus);
+        await input.press('Enter');
+        await results(start);
+      }
+      await input.fill(F.peer);
+      // Resume, Pause and Resume again at the same minute, with an unsent edit.
+      for (const label of ['Resume', 'Pause', 'Resume']) {
+        assert.equal(await toggle.innerText(), label);
+        const before = requests.length;
+        await toggle.press('Enter');
+        if (submitted) await results(before, F.peer);
+        else {
+          await p.getByText(/Choose one IPv4/).waitFor();
+          assert.equal(requests.length, start);
+          assert.equal(await input.inputValue(), F.peer);
+        }
+      }
+      await input.focus();
+      const before = requests.length;
+      await pending(statusPath, advance, async () => {
+        assert.equal(await field.inputValue(), F.peer);
+        assert.match(await p.innerText('#conversations'), /Checking access/);
+        assert.equal(requests.length, before);
+      }, { json: { ...status, now_utc: '2026-12-01T14:01:01Z' } });
+      if (submitted) await results(before, F.peer, {
+        from_utc: '2026-12-01T13:01:00Z', to_utc: '2026-12-01T14:01:00Z'
+      });
+      else {
+        await p.getByText(/Choose one IPv4/).waitFor();
+        assert.equal(requests.length, start);
+      }
+      assert.ok(await field.evaluate(n => document.activeElement === n));
+      assert.equal(await field.inputValue(), F.peer);
+    }
+    console.log('PASS Conversations drafts, Pause/Resume and live minute', width);
   }
 
   for (const width of [320, 390, 960, 961, 1440]) {
@@ -265,6 +320,7 @@ module.exports = async function live(browser) {
   assert.deepEqual(requests.at(-1).filter, requests[0].filter);
   assert.ok(!p.url().includes(F.focus));
   for (const width of [390, 961]) await early(width);
+  for (const width of [390, 961]) await rolling(width);
   assert.deepEqual(problems, []);
   await p.close();
 };

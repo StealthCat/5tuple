@@ -281,7 +281,7 @@ const FlowConversations = (() => {
     status.setAttribute('role', 'status');
     wrap.append(form, status, output);
     host.replaceChildren(wrap);
-    let selection, view, end;
+    let selection, view, end, submitted;
     function empty() {
       output.replaceChildren();
       status.textContent = '';
@@ -295,6 +295,7 @@ const FlowConversations = (() => {
       jobs.stop();
       empty();
       selection = null;
+      submitted = null;
       input.value = '';
       form.hidden = true;
     }
@@ -352,7 +353,7 @@ const FlowConversations = (() => {
       stopCheck();
       jobs.stop();
       empty();
-      const focus = previous?.focus ?? M.address(input.value.trim());
+      const focus = previous?.focus ?? submitted;
       status.textContent = 'Checking access…';
       jobs.run(async (signal, still) => {
         try {
@@ -439,20 +440,25 @@ const FlowConversations = (() => {
     }
     form.onsubmit = (e) => {
       e.preventDefault();
-      if (selection) load();
+      if (!selection || form.hidden) return;
+      submitted = M.address(input.value.trim());
+      load();
     };
     function draw(next, shownEnd) {
       const restored = handoff.restore();
-      const sameView = selection && !restored.lost && view.page === next.page &&
-        view.minutes === next.minutes && view.end === next.end && view.zone === next.zone &&
+      const sameSelection = selection && !restored.lost && view.page === next.page &&
         JSON.stringify(selection) === JSON.stringify(restored);
       // The drawer can finish navigating after the user has already typed or submitted.
       // Recheck access without turning a draft into a query or restarting a pending read.
-      if (sameView && end === shownEnd) {
-        revalidate();
+      if (sameSelection) {
+        const unchanged = end === shownEnd && view.minutes === next.minutes && view.end === next.end;
+        view = next;
+        end = shownEnd;
+        if (unchanged) revalidate();
+        // A range or mode change refreshes only the active search. Leave the draft and focus alone.
+        else load();
         return;
       }
-      const typed = input.value;
       leave();
       view = next;
       end = shownEnd;
@@ -461,7 +467,8 @@ const FlowConversations = (() => {
         status.textContent = 'Selection expired. Start a new search in Flows.';
         return;
       }
-      input.value = sameView ? typed : M.address(selection.device) || M.address(selection.filter.address?.[0]) || '';
+      submitted = M.address(selection.device) || M.address(selection.filter.address?.[0]);
+      input.value = submitted || '';
       load();
     }
     leave();
