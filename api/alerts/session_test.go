@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,9 +64,9 @@ type lab struct {
 	log                 syncLog
 	mu                  sync.Mutex
 	now                 time.Time
-	during              func() // runs while a preview reads the history
-	reads               int    // of the history
-	checked             func() // runs once, after the first read permission
+	during              func()       // runs while a preview reads the history
+	reads               atomic.Int32 // of the history
+	checked             func()       // runs once, after the first read permission
 	admin, viewer       *http.Cookie
 	adminPass, viewPass string
 	viewerID            string
@@ -103,7 +104,7 @@ func setup(t testing.TB, origin string, windows scene.History, rules ...inbox.Ru
 	must(t, err)
 	l.s, err = inbox.New(inbox.Config{Access: access{Access{a}, l}, Log: slog.New(slog.NewTextHandler(&l.log, nil)), Rules: rules, Retention: 30 * 24 * time.Hour, Timeout: 5 * time.Second, Now: l.clock,
 		History: func(_ context.Context, source string, from, to time.Time) ([]alerts.Window, error) {
-			l.reads++
+			l.reads.Add(1)
 			if l.during != nil {
 				l.during()
 			}
@@ -279,8 +280,8 @@ func TestPreviewReadsNothingAfterASlowBody(t *testing.T) {
 		l, _ := opened(t)
 		r := l.request(l.admin, "POST", "/api/alerts/preview", obj{"rule_id": id(0xa1), "threshold": .1, "hold_seconds": 0})
 		r.Body = &slowBody{r.Body, func() { lose(l) }}
-		if w := l.do(r); w.Code != want || l.reads != 0 {
-			t.Fatal(w.Code, w.Body, l.reads)
+		if w := l.do(r); w.Code != want || l.reads.Load() != 0 {
+			t.Fatal(w.Code, w.Body, l.reads.Load())
 		}
 	}
 }
