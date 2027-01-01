@@ -1,0 +1,38 @@
+.nw-tools { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.nw-tools .fw-field { flex: 0 1 200px; }
+.nw-columns { display: grid; gap: var(--fw-gap); grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr); align-items: start; }
+.nw-matrix { width: 100%; }
+.nw-matrix thead th { white-space: normal; text-align: right; vertical-align: bottom; overflow-wrap: normal; }
+.nw-matrix th:first-child { position: sticky; left: 0; background: var(--fw-panel); text-align: left; min-width: 110px; }
+.nw-matrix td { padding: 4px; }
+.nw-cell { width: 100%; min-height: var(--fw-target); padding: 4px 8px; color: var(--fw-text); background: transparent; border: 1px solid transparent; border-radius: var(--fw-radius-control); font: inherit; text-align: right; cursor: pointer; }
+.nw-cell:hover { border-color: var(--fw-control); }
+.nw-cell:disabled { cursor: default; }
+.nw-cell[data-level="0"] { background: color-mix(in srgb, var(--fw-observed) 5%, transparent); }
+.nw-cell[data-level="1"] { background: color-mix(in srgb, var(--fw-observed) 12%, transparent); }
+.nw-cell[data-level="2"] { background: color-mix(in srgb, var(--fw-observed) 18%, transparent); }
+.nw-cell[data-level="3"] { background: color-mix(in srgb, var(--fw-observed) 24%, transparent); }
+.nw-cell[data-level="4"] { background: color-mix(in srgb, var(--fw-observed) 30%, transparent); }
+.nw-link { min-height: 32px; padding: 0; color: var(--fw-action); background: none; border: 0; font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.nw-rank { margin-bottom: 0; padding: 0; list-style: none; }
+.nw-rank li { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; padding: 10px 0; border-top: 1px solid var(--fw-rule); }
+.nw-rank small { grid-column: 1 / -1; }
+.nw-limits ul { padding-left: 20px; }
+.nw-limits li + li { margin-top: 8px; }
+.nw-pairs { width: 100%; }
+@media (max-width: 900px) { .nw-columns { grid-template-columns: minmax(0, 1fr); } }
+/* On a phone the list of directions replaces the matrix. It holds the same cells. */
+@media (max-width: 620px) {
+  .nw-grid, .nw-pairs thead { display: none; }
+  .nw-pairs tr { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px 8px; padding: 10px 0; border-top: 1px solid var(--fw-rule); }
+  .nw-pairs tbody th { grid-column: 1 / -1; }
+  .nw-pairs tbody :is(th, td.fw-num) { height: auto; padding: 0; border: 0; text-align: left; }
+  .nw-pairs td::before { content: attr(data-label); display: block; color: var(--fw-text-2); font-size: var(--fw-size-axis); text-transform: capitalize; }
+}
+@media (forced-colors: active) { .nw-cell { border-color: ButtonText; } }
+.nw-when { margin: 0; }
+.nw-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
+.nw-gaps { margin-top: 6px; }
+.nw-gaps ul { margin: 6px 0; padding-left: 20px; }
+.nw-editor { width: min(640px, calc(100vw - 32px)); }
+.nw-editor textarea { width: 100%; font-family: ui-monospace, monospace; }
