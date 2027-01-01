@@ -567,9 +567,11 @@ def detail(c, number):
         for change in ({"FLOWWATCH_DETAIL_STORAGE": "off"}, {"FLOWWATCH_FLOW_OUTPUT": "off"}, {"FLOWWATCH_RAW_HOURS": "48"}):
             s.env = good | change
             c.true(f"enable is refused with {change}", s.dc("run", "--rm", "-T", "enable", ok=False).returncode != 0)
-        s.env = good
-        r = s.dc("run", "--rm", "-T", "--no-deps", "writer", ok=False)
-        c.same("and storage is still off", "detailed storage is disabled" in r.stdout + r.stderr, True)
+            r = s.dc("run", "--rm", "-T", "--no-deps", "enable", ok=False)
+            c.true("also without preflight, by the command itself", r.returncode != 0 and re.search("is not on|raw retention must be", r.stdout + r.stderr), r.stderr[-300:])
+            s.env = good
+            r = s.dc("run", "--rm", "-T", "--no-deps", "writer", ok=False)
+            c.same("and storage is still off", "detailed storage is disabled" in r.stdout + r.stderr, True)
         c.same("none of this touched another service", {k: v for k, v in s.running().items() if k != "writer"}, {k: v for k, v in before.items() if k != "writer"})
         c.true("details are withdrawn", s.flows() in (403, 410, 503, []), s.flows())
         s.send(200)
@@ -647,6 +649,20 @@ def writer(c, number):
         records, total = s.flows()[0]
         c.true("records are missing at most, never twice", 2500 < records <= s.sent and total <= sum(range(1, s.sent + 1)), f"{records} of {s.sent}")
         s.expect_stored("summaries miss nothing", s.sent)
+        # Stop while a write to the writer is blocked: the collector must still end by itself and give its last counts.
+        sh("docker", "pause", s.name("writer"))
+        try:
+            s.send(3000)
+            s.dc("stop", "-t", "10", "collector")
+        finally:
+            sh("docker", "unpause", s.name("writer"))
+        last = [x for x in s.logs("collector").splitlines() if x.startswith("flow output: sink=")][-1]
+        count = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", last)}
+        c.same("stopped with a stalled writer: exit code", s.inspect("collector")["State"]["ExitCode"], 0)
+        # Each time that send starts, its template adds a record of its own.
+        c.true("the last counts hold every record", 0 <= count["produced"] - s.sent <= 10 and
+               count["produced"] == count["sent"] + sum(v for k, v in count.items() if k.startswith("lost_")), last)
+        s.expect_stored("and the summaries too", s.sent)
         private(c, s)
     finally:
         s.close()

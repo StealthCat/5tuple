@@ -87,6 +87,8 @@ Read [the storage rules](../storage/clickhouse/README.md) first. Three separate 
    docker compose run --rm enable
    ```
 
+   It refuses if `preflight` does, and also by itself unless both switches are `on`.
+
    The writer listens at its next start after the next maintenance run, and the collector connects by itself. That can take over a minute, because Docker waits longer after each refused start. `docker compose ps writer` shows `healthy` once it listens. New records appear on the page after 10 to 20 seconds, when maintenance has checked them.
 
 ## Turn details off
@@ -209,6 +211,5 @@ The second runs six scenarios side by side, in about three minutes, each in its 
 
 - Not tried: a real gateway, a second machine on the LAN, more than one exporter, load, a full disk, a host reboot, IPv6, rootless Docker, SELinux, AppArmor, browsers other than Chromium, and retention over real hours or days.
 - A collector restart loses what arrives meanwhile. A crash also loses the window that was being counted.
-- If the writer hangs at the moment the collector stops, the collector can be ended before it writes its last detail counters. Summaries are not affected.
 - If the writer or the database is away, details of that time may be lost while summaries stay complete.
 - Anyone who controls Docker on the host can read everything.

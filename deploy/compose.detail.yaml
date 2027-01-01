@@ -128,12 +128,12 @@ services:
       start_interval: 500ms
     depends_on: {provision: {condition: service_completed_successfully}, maintain: {condition: service_started}}
 
-  enable: # docker compose ... run --rm enable; refused unless preflight accepts the settings
+  enable: # docker compose ... run --rm enable; refused by preflight, and by itself if a switch is not on
     <<: [*store, *safe]
     profiles: [tools]
     restart: "no"
-    entrypoint: [/flowwatch-store, enable, -raw-hours, "${FLOWWATCH_RAW_HOURS:?}", -hourly-days, "${FLOWWATCH_HOURLY_DAYS:?}", -daily-days, "${FLOWWATCH_DAILY_DAYS:?}"]
-    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    entrypoint: [/flowwatch-relay, opted-in, /flowwatch-store, enable, -raw-hours, "${FLOWWATCH_RAW_HOURS:?}", -hourly-days, "${FLOWWATCH_HOURLY_DAYS:?}", -daily-days, "${FLOWWATCH_DAILY_DAYS:?}"]
+    environment: {<<: [*database, *switches], FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
     secrets: [store_ca, store_policy]
     depends_on:
       preflight: {condition: service_completed_successfully}

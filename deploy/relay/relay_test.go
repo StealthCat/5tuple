@@ -404,6 +404,21 @@ func TestChecks(t *testing.T) {
 	}
 }
 
+func TestOptedIn(t *testing.T) {
+	for _, v := range [][2]string{{"", ""}, {"on", ""}, {"", "on"}, {"on", "off"}, {"off", "on"}, {"on", "On"}, {"on", "on "}} {
+		t.Setenv("FLOWWATCH_FLOW_OUTPUT", v[0])
+		t.Setenv("FLOWWATCH_DETAIL_STORAGE", v[1])
+		if code, err := command([]string{"opted-in", "/none"}); code != 1 || err == nil || !strings.Contains(err.Error(), "is not on") {
+			t.Errorf("%q: %d %v", v, code, err)
+		}
+	}
+	t.Setenv("FLOWWATCH_FLOW_OUTPUT", "on")
+	t.Setenv("FLOWWATCH_DETAIL_STORAGE", "on")
+	if _, err := command([]string{"opted-in", "/none"}); err == nil || strings.Contains(err.Error(), "is not on") {
+		t.Error("with both on, the program was not started:", err)
+	}
+}
+
 func TestCheckUDP(t *testing.T) {
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	must(t, err)
