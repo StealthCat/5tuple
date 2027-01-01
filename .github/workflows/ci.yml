@@ -197,6 +197,7 @@ jobs:
               TestOutageThroughExpiry/conflict_known_before_the_outage
               TestOutageThroughExpiry/conflict_arrives_during_the_outage
               TestIdleConnection TestNoReplyIsNotRepeated TestMaintenanceAcrossIdleLimit
+              TestLogsOn TestStore/nothing_private_is_logged
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
