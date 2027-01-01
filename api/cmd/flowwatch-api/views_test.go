@@ -144,11 +144,34 @@ func TestSavedViewRoutes(t *testing.T) {
 				t.Fatal("expected empty denial after reading body")
 			}
 		}
-		// Keep the account's definitions when the owner verifies the old password.
+		before := call(other, list, 200)
+		definition := call(other, own, 200)
+		unchanged := func() {
+			t.Helper()
+			if call(other, list, 200) != before || call(other, own, 200) != definition {
+				t.Fatal("owner's saved view changed")
+			}
+		}
+		// Verified password change renews this session and preserves the view.
 		next := rand.Text()
+		request(t, h, client, "/api/session/password", fields{"current": rand.Text(), "new": next}, other, 403)
+		unchanged()
 		changed := request(t, h, client, "/api/session/password", fields{"current": pass, "new": next}, other, 200)
 		other = changed.Result().Cookies()[0]
-		call(other, own, 200)
+		unchanged()
+
+		// An admin can also PATCH their own password without supplying the
+		// current one. This ends the session but is not another admin's reset.
+		next = rand.Text()
+		patch, err := json.Marshal(fields{"password": next})
+		check(t, err)
+		send(other, browser, "PATCH", "/api/accounts/"+peer.ID, bytes.NewReader(patch), 200)
+		call(other, own, 401)
+		signInAgain := func() {
+			other = request(t, h, "10.9.0.9", "/api/session", fields{"name": "second", "password": next}, nil, 200).Result().Cookies()[0]
+			unchanged()
+		}
+		signInAgain()
 		send(admin, browser, "PATCH", "/api/accounts/"+peer.ID, strings.NewReader(`{"password":"short"}`), 400)
 		call(other, own, 200)
 
@@ -156,15 +179,13 @@ func TestSavedViewRoutes(t *testing.T) {
 		accounts := args[slices.Index(args, "-accounts")+1]
 		original, err := os.ReadFile(accounts)
 		check(t, err)
-		before := call(other, list, 200)
-		for _, command := range []fields{own, save} {
+		remove := fields{"action": "delete", "id": rolling.ID}
+		for _, command := range []fields{own, save, remove} {
 			delayed(command, 503, func() { check(t, os.WriteFile(accounts, []byte("{"), 0600)) })
 			check(t, os.WriteFile(accounts, original, 0600))
+			unchanged()
 			delayed(command, 401, func() { send(other, browser, "DELETE", "/api/session", nil, 204) })
-			other = request(t, h, "10.9.0.9", "/api/session", fields{"name": "second", "password": next}, nil, 200).Result().Cookies()[0]
-			if call(other, list, 200) != before {
-				t.Fatal("denied request changed saved views")
-			}
+			signInAgain()
 		}
 
 		// Another administrator resets this credential during a save.
