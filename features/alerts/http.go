@@ -207,16 +207,32 @@ func (s *Service) serveList(w http.ResponseWriter, r *http.Request) {
 		deny(w, err)
 		return
 	}
-	_, err := s.cfg.Access.Manage(r.Context())
+	out, err := s.snapshot(r.Context())
+	if err != nil {
+		deny(w, err)
+		return
+	}
+	send(w, http.StatusOK, out)
+}
+
+// snapshot asks for both permissions under the lock, because the session can end while the request waits
+// for it. Only a clear "forbidden" makes a viewer. Any other failure goes back to the caller.
+func (s *Service) snapshot(ctx context.Context) (listBody, error) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, denied := s.cfg.Access.Manage(ctx)
+	if denied != nil && !errors.Is(denied, ErrForbidden) {
+		return listBody{}, denied
+	}
+	if err := s.cfg.Access.Read(ctx); err != nil {
+		return listBody{}, err
+	}
 	now := s.cfg.Now()
 	for _, x := range s.rules {
 		x.wake(now)
 	}
 	s.expire(now)
-	out := s.list(now, err == nil)
-	s.mu.Unlock()
-	send(w, http.StatusOK, out)
+	return s.list(now, denied == nil), nil
 }
 
 // write applies one change. It asks for the permission again under the lock, right before the change,
@@ -342,6 +358,12 @@ func (s *Service) servePreview(w http.ResponseWriter, r *http.Request) {
 	var p alerts.Policy
 	var source string
 	s.mu.Lock()
+	// The body can arrive slowly and the lock can be busy, so ask again before anything is looked up or read.
+	if _, e := s.cfg.Access.Manage(r.Context()); e != nil {
+		s.mu.Unlock()
+		deny(w, e)
+		return
+	}
 	to := s.through
 	if x := s.rule(b.Rule); err == nil && x != nil {
 		p, source = policy(x.Kind, b.Threshold, hold), x.Source

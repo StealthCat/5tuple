@@ -43,11 +43,21 @@ type lab struct {
 	windows       scene.History
 	history       History
 	admin, viewer string
-	gone          bool // every session has ended
-	down          bool // accounts cannot be read
+	gone          bool   // every session has ended
+	down          bool   // accounts cannot be read
+	locked        func() // runs once, at the first permission check made while the inbox is locked
 }
 
 func (l *lab) role(ctx context.Context) (string, error) {
+	if l.locked != nil {
+		if l.s.mu.TryLock() {
+			l.s.mu.Unlock()
+		} else {
+			f := l.locked
+			l.locked = nil
+			f()
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	who, _ := ctx.Value(role{}).(string)
@@ -213,6 +223,95 @@ func TestRevokedDuringARequest(t *testing.T) {
 		return []alerts.Window{window(at(12, 1), 50)}, nil
 	}
 	l.code(l.send(l.admin, "POST", "/api/alerts/preview", obj{"rule_id": decode.ID, "threshold": .1, "hold_seconds": 0}, 401), "sign_in_required")
+}
+
+func (l *lab) fail() {
+	l.mu.Lock()
+	l.down = true
+	l.mu.Unlock()
+}
+
+// The session or the accounts are lost while the request waits for the lock.
+func TestListAsksAgainAfterTheWait(t *testing.T) {
+	for _, who := range []string{id(0xad), id(0x5e)} {
+		for want, lose := range map[int]func(*lab){401: (*lab).end, 503: (*lab).fail} {
+			l, _ := opened(t)
+			l.locked = func() { lose(l) }
+			w := l.send(who, "GET", "/api/alerts", nil, want)
+			l.code(w, map[int]string{401: "sign_in_required", 503: "unavailable"}[want])
+		}
+	}
+}
+
+// split gives different answers to the two questions, which the stand-in sign-in service never does.
+type split struct{ read, manage error }
+
+func (s split) Read(context.Context) error             { return s.read }
+func (s split) Manage(context.Context) (string, error) { return "", s.manage }
+
+func TestOnlyForbiddenMakesAViewer(t *testing.T) {
+	l, _ := opened(t)
+	for _, c := range []struct {
+		split
+		code int
+		can  bool
+	}{
+		{split{nil, nil}, 200, true}, {split{nil, ErrForbidden}, 200, false},
+		{split{nil, ErrSignedOut}, 401, false}, {split{nil, errors.New("down")}, 503, false},
+		{split{ErrForbidden, nil}, 403, false}, {split{ErrForbidden, ErrForbidden}, 403, false},
+	} {
+		l.s.cfg.Access = c.split
+		w := l.send("", "GET", "/api/alerts", nil, c.code)
+		var b listBody
+		must(t, json.Unmarshal(w.Body.Bytes(), &b))
+		if b.Can != (can{c.can, c.can}) || (len(b.Incidents) == 1) != (c.code == 200) {
+			t.Fatal(c, w.Body)
+		}
+	}
+}
+
+// between loses the session right after the question about managing was answered.
+type between struct {
+	manage error
+	lost   bool
+}
+
+func (b *between) Read(context.Context) error {
+	if b.lost {
+		return ErrSignedOut
+	}
+	return nil
+}
+func (b *between) Manage(context.Context) (string, error) { b.lost = true; return "", b.manage }
+
+func TestReadIsTheLastQuestion(t *testing.T) {
+	for _, manage := range []error{nil, ErrForbidden} {
+		l, _ := opened(t)
+		l.s.cfg.Access = &between{manage: manage}
+		l.code(l.send("", "GET", "/api/alerts", nil, 401), "sign_in_required")
+	}
+}
+
+func TestPreviewReadsNothingOnceRevoked(t *testing.T) {
+	demote := func(l *lab) { l.mu.Lock(); l.admin = ""; l.mu.Unlock() }
+	for want, lose := range map[int]func(*lab){401: (*lab).end, 403: demote, 503: (*lab).fail} {
+		for _, when := range []string{"body", "lock"} {
+			for _, rule := range []string{decode.ID, id(0xfff)} { // an unknown rule gets the same answer
+				l, _ := opened(t)
+				reads := 0
+				l.history = func(context.Context, string, time.Time, time.Time) ([]alerts.Window, error) { reads++; return nil, nil }
+				r := l.request(l.admin, "POST", "/api/alerts/preview", obj{"rule_id": rule, "threshold": .1, "hold_seconds": 0})
+				if when == "body" {
+					r.Body = &slowBody{r.Body, func() { lose(l) }}
+				} else {
+					l.locked = func() { lose(l) }
+				}
+				if w := l.do(r); w.Code != want || reads != 0 {
+					t.Fatalf("%s: %d %s, want %d, %d history reads", when, w.Code, w.Body, want, reads)
+				}
+			}
+		}
+	}
 }
 
 func TestConcurrentChanges(t *testing.T) {

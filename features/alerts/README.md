@@ -38,11 +38,11 @@ Bodies are JSON, at most 4 KB. Errors are `{"error":"code"}` and never repeat in
 | 401, 403 | `sign_in_required`, `forbidden` | The same answer whether or not the alert exists |
 | 409 | `changed` | The revision is outdated, or the alert or maintenance has ended. Nothing changed |
 | 409 | `maintenance` | The evaluator takes no acknowledgment during maintenance |
-| 503, 504 | `unavailable`, `timeout` | Past data could not be read |
+| 503, 504 | `unavailable`, `timeout` | The accounts or past data could not be read |
 
 ## Behavior to know about
 
-- **Permission** is checked before the body is read, and again right before a change applies or a preview is returned.
+- **Permission** is checked before the body is read, and again right before a change applies, the list is built, past windows are read or a preview is returned. Only a clear `forbidden` gives the viewer's list. A lost session is 401 and unreadable accounts are 503.
 - **Revisions** make sure an action applies only to what the person saw. They start at the clock, so a page from before a restart does not match by accident.
 - **Acknowledging** uses the evaluator's own time. Wall time would make it drop the next window and delay the recovery.
 - **Snoozing** never touches the evaluator. It ends on the server clock, after at most 24 hours, or when the alert closes.

@@ -64,6 +64,8 @@ type lab struct {
 	mu                  sync.Mutex
 	now                 time.Time
 	during              func() // runs while a preview reads the history
+	reads               int    // of the history
+	checked             func() // runs once, after the first read permission
 	admin, viewer       *http.Cookie
 	adminPass, viewPass string
 	viewerID            string
@@ -76,6 +78,21 @@ func (l *lab) clock() time.Time {
 	return l.now
 }
 
+// access lets a test change the accounts between two checks of one request.
+type access struct {
+	Access
+	l *lab
+}
+
+func (a access) Read(ctx context.Context) error {
+	err := a.Access.Read(ctx)
+	if f := a.l.checked; f != nil {
+		a.l.checked = nil
+		f()
+	}
+	return err
+}
+
 func setup(t testing.TB, origin string, windows scene.History, rules ...inbox.Rule) *lab {
 	t.Helper()
 	l := &lab{t: t, origin: origin, path: filepath.Join(t.TempDir(), "accounts.json"), adminPass: rand.Text(), viewPass: rand.Text(), now: at(12, 1)}
@@ -84,8 +101,9 @@ func setup(t testing.TB, origin string, windows scene.History, rules ...inbox.Ru
 	must(t, err)
 	a, err := auth.New(auth.Config{Accounts: accounts, Origin: origin, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	must(t, err)
-	l.s, err = inbox.New(inbox.Config{Access: Access{a}, Log: slog.New(slog.NewTextHandler(&l.log, nil)), Rules: rules, Retention: 30 * 24 * time.Hour, Timeout: 5 * time.Second, Now: l.clock,
+	l.s, err = inbox.New(inbox.Config{Access: access{Access{a}, l}, Log: slog.New(slog.NewTextHandler(&l.log, nil)), Rules: rules, Retention: 30 * 24 * time.Hour, Timeout: 5 * time.Second, Now: l.clock,
 		History: func(_ context.Context, source string, from, to time.Time) ([]alerts.Window, error) {
+			l.reads++
 			if l.during != nil {
 				l.during()
 			}
@@ -234,6 +252,37 @@ func (b *slowBody) Read(p []byte) (int, error) {
 		b.first = nil
 	}
 	return b.Reader.Read(p)
+}
+
+func TestSessionOrAccountsLostDuringAList(t *testing.T) {
+	for _, name := range []string{"admin", "viewer"} {
+		l, _ := opened(t)
+		c := map[string]*http.Cookie{"admin": l.admin, "viewer": l.viewer}[name]
+		l.checked = func() { l.send(c, "DELETE", "/api/session", nil, 204) }
+		if got := string(l.send(c, "GET", "/api/alerts", nil, 401)); got != `{"error":"sign_in_required"}` {
+			t.Fatal(got)
+		}
+		l, _ = opened(t)
+		c = map[string]*http.Cookie{"admin": l.admin, "viewer": l.viewer}[name]
+		l.checked = func() { must(t, os.WriteFile(l.path, []byte("{"), 0o600)) }
+		if got := string(l.send(c, "GET", "/api/alerts", nil, 503)); got != `{"error":"unavailable"}` {
+			t.Fatal(got)
+		}
+	}
+}
+
+func TestPreviewReadsNothingAfterASlowBody(t *testing.T) {
+	for want, lose := range map[int]func(*lab){
+		401: func(l *lab) { l.send(l.admin, "DELETE", "/api/session", nil, 204) },
+		503: func(l *lab) { must(t, os.WriteFile(l.path, []byte("{"), 0o600)) },
+	} {
+		l, _ := opened(t)
+		r := l.request(l.admin, "POST", "/api/alerts/preview", obj{"rule_id": id(0xa1), "threshold": .1, "hold_seconds": 0})
+		r.Body = &slowBody{r.Body, func() { lose(l) }}
+		if w := l.do(r); w.Code != want || l.reads != 0 {
+			t.Fatal(w.Code, w.Body, l.reads)
+		}
+	}
 }
 
 func TestRoleAndSessionLostDuringAnAction(t *testing.T) {
