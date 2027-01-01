@@ -150,8 +150,8 @@ function investigationTable(root, columns, load) {
       if (token === request) {
         wrap.inert = false;
         wrap.removeAttribute('aria-busy');
-        // Empty after a failed page, the region would be a keyboard stop without height or visible outline.
-        wrap.style.minHeight = !page && opener && opener !== 'sort' ? '48px' : '';
+        // Empty after a failed load, the region would be a keyboard stop without height or visible outline.
+        wrap.style.minHeight = page ? '' : '48px';
         if (opener && (document.activeElement === document.body || document.activeElement.id === opener)) {
           const target = (opener === 'sort' ? find('[aria-sort] button') : find('.name')) || wrap;
           target.focus({ preventScroll: true });
@@ -194,6 +194,11 @@ function investigationTable(root, columns, load) {
     const compact = this.getAttribute('aria-pressed') !== 'true';
     this.setAttribute('aria-pressed', String(compact));
     wrap.dataset.density = compact ? 'compact' : 'normal';
+  };
+  wrap.onfocus = () => { // after a failed load, bring the message below the empty region along
+    if (page) return;
+    reveal(status);
+    reveal(wrap);
   };
   wrap.onkeydown = event => {
     if (!event.target.matches('.name') || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;

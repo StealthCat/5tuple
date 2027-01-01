@@ -167,6 +167,84 @@ const url = pathToFileURL(path.join(root, 'index.html')).href;
         }
       }
     }
+    // The same for a failed first load, filter and sort, also in forced colors: the region, its outline and the message show.
+    for (const [width, height] of [[316, 221], [390, 844], [1440, 960]]) {
+      await page.setViewportSize({ width, height });
+      for (const forcedColors of ['none', 'active']) {
+        await page.emulateMedia({ forcedColors });
+        for (const [what, moved, edge] of [['first load', true], ['filter', true], ['sort', false, 'end'], ['sort', false, 'start'], ['sort', true, 'end']]) {
+          await page.reload();
+          await first.waitFor();
+          await page.evaluate(() => scrollTo(0, 0)); // a reload keeps the old position
+          await page.evaluate(what => {
+            const read = localPages(rows, columns, 100);
+            window.failing = what === 'first load';
+            window.loaded = investigationTable(document.querySelector('.investigation'), columns, async query => {
+              if (!window.failing) return read(query);
+              await new Promise(resolve => { window.answer = resolve; });
+              throw new Error('synthetic');
+            });
+          }, what);
+          if (what !== 'first load') {
+            await page.evaluate(() => window.loaded);
+            await page.evaluate(() => { window.failing = true; });
+          }
+          if (what === 'filter') {
+            await page.focus('#filter');
+            await page.keyboard.type('Office');
+          } else if (what === 'sort') {
+            await page.evaluate(edge => { // the column button at the bottom or at the top of the view
+              const button = document.querySelector('[aria-sort] button');
+              button.scrollIntoView({ block: edge });
+              button.focus({ preventScroll: true });
+            }, edge);
+            await page.keyboard.press('Enter');
+            if (moved) await page.focus('#filter');
+          }
+          const from = await pageY(), owner = await page.evaluate(() => document.activeElement.id);
+          await page.evaluate(() => window.answer());
+          await turned('Could not load rows. Change the filter to retry.');
+          const now = {};
+          if (moved) { // nothing takes the focus or moves the page, then Tab leads from the filter to the region
+            now.focus = await page.evaluate(() => document.activeElement.id) === owner;
+            now.still = await pageY() === from;
+            await page.focus('#filter');
+            for (let i = 0; i < (width > 620 ? 4 : 5); i++) await page.keyboard.press('Tab');
+          }
+          const { first: device, ...rest } = await focused();
+          Object.assign(now, rest, await page.evaluate(() => {
+            const el = document.querySelector('[role=status]'), r = el.getBoundingClientRect();
+            return {
+              region: document.activeElement.matches('.fw-table-wrap'), heads: !document.querySelector('thead button'),
+              message: r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.left + 5, r.top + 5))
+            };
+          }));
+          const wrong = Object.keys(now).filter(k => !now[k]);
+          if (wrong.length) unseen.push([width, height, forcedColors, what, edge, moved ? 'focus elsewhere' : 'focus returned', wrong].filter(Boolean).join(' '));
+          // Recovery through the filter clears the failure, for an empty result too.
+          await page.evaluate(() => { window.failing = false; });
+          await page.fill('#filter', 'absent-row');
+          await turned('No matching rows');
+          assert.equal(await page.locator('thead button').count(), 7);
+          assert.equal(await page.locator('.fw-table-wrap').evaluate(el => el.style.minHeight), '');
+          await page.fill('#filter', 'Office PC');
+          await turned('1–100 of 6,250');
+          assert.equal((await names()).length, 100);
+          // A late failure leaves the newer rows alone.
+          await page.evaluate(() => {
+            window.failing = true;
+            document.querySelector('#filter').oninput();
+            window.failing = false;
+            window.newer = document.querySelector('#filter').oninput();
+          });
+          await page.evaluate(async () => { await window.newer; window.answer(); await new Promise(resolve => setTimeout(resolve)); });
+          assert.equal(await status(), '1–100 of 6,250');
+          assert.equal((await names()).length, 100);
+          assert.equal(await page.locator('.fw-table-wrap').evaluate(el => el.style.minHeight), '');
+        }
+      }
+    }
+    await page.emulateMedia({ forcedColors: 'none' });
     assert.deepEqual(unseen, []);
     await page.setViewportSize({ width: 768, height: 900 });
     await page.reload();
