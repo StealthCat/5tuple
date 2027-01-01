@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Overview preview · FlowWatch</title>
+<link rel="icon" href="../../ui/mark.svg">
+<link rel="stylesheet" href="../../ui/tokens.css">
+<link rel="stylesheet" href="../../ui/components.css">
+<link rel="stylesheet" href="../../charts/chart.css">
+<link rel="stylesheet" href="overview.css">
+<script src="../../ui/ui.js"></script>
+<script defer src="../../shell/view.js"></script>
+<script defer src="../../charts/model.js"></script>
+<script defer src="../../charts/chart.js"></script>
+<script defer src="../../read-api/client.js"></script>
+<script defer src="../../read-api/decode.js"></script>
+<script defer src="model.js"></script>
+<script defer src="overview.js"></script>
+<script defer src="preview.js"></script>
+</head>
+<body>
+<main class="fw-main fw-stack" id="main" tabindex="-1">
+  <div class="fw-row fw-row--between">
+    <div><h1 id="title" tabindex="-1">Network overview</h1><p id="period" class="fw-muted">Waiting for the service clock</p></div>
+    <div class="fw-row">
+      <button id="toggle" class="fw-button" type="button">Pause</button>
+      <div class="fw-field"><label class="fw-sr" for="preset">Range</label>
+        <select class="fw-input" id="preset"><option value="15">15 minutes</option><option value="60">1 hour</option><option value="1440">24 hours</option><option value="10080">7 days</option><option value="43200">30 days</option></select>
+      </div>
+    </div>
+  </div>
+  <div id="page"></div>
+  <p id="elsewhere" class="fw-card" hidden></p>
+  <p class="fw-muted">Preview with synthetic data. The dashboard shell will provide navigation and time controls.</p>
+</main>
+</body>
+</html>
