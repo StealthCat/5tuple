@@ -157,6 +157,7 @@ const FlowLive = (() => {
     if (!signedIn) return;
     if (!document.hidden && !get('conversations').hidden) conversations.revalidate();
     if (!document.hidden && !get('protocols').hidden) protocols.revalidate();
+    if (!document.hidden && !get('devices').hidden) devices.revalidate();
     if (looking) return;
     const mine = looking = new AbortController(), r = await session.read(mine.signal);
     if (looking === mine) looking = null;

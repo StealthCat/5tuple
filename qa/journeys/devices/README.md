@@ -20,7 +20,7 @@ Each check runs at 1280 and 390 px. Statuses, messages and private content are s
 | Navigation | The address and range reach the flow explorer, and Back and Forward return to the same address |
 | 504, 503 | The database container is paused, then stopped, then started again |
 | 401, 403 | A role is taken away, which ends the session. A viewer signs in, and also asks the service directly |
-| Late answer | A real answer with addresses is held while the person signs out in another tab, or loses the role. It arrives on the old page afterwards |
+| Late answer | A real answer with addresses is held while the person signs out in another tab, or loses the role. It arrives on the old page afterwards. The sign-out must restart the page. After a lost role, a 401 and the visible sign-in prompt count as well, because Devices may hear of it first. The session answer is held back until then, so that Devices has to clear itself |
 | Withdrawal | A policy row switches detail off while an address is open and the events are still stored. Then the service runs without detail. Back to the entry of the open address is checked after both |
 
 ## Known gaps
@@ -30,8 +30,7 @@ The last line counts them apart from passed and failed checks. The exit code is 
 | Gap | Issue |
 |---|---|
 | After the stored policy withdraws detail, the service still says that detail is available | #173 |
-| A paused page with a valid session keeps the open address and its peers | #180, needs #173 |
-| Back to an open address shows "0 records" and "Not seen" although nothing is known | #180 |
+| For that reason, a paused page with a valid session keeps the open address and its peers. The page clears them as soon as the status says so | #173 |
 
 Once #173 is fixed, the page will no longer ask for records after the withdrawal. The two steps after it expect those answers, so they need a change then.
 
