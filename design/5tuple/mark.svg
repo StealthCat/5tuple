@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" fill="none">
+  <path fill="var(--fw-mark-1, #96f8cd)" d="M1 9h9l6-6h11l-4 4h-5l-6 6H1z"/>
+  <path fill="var(--fw-mark-2, #79f5c4)" d="M1 15h12l6-6h14l-4 4h-8l-6 6H1z"/>
+  <path fill="var(--fw-mark-3, #50e7bb)" d="M1 21h15l6-6h17l-4 4H24l-6 6H1z"/>
+  <path fill="var(--fw-mark-4, #35cead)" d="M7 27h12l6-6h8l-4 4h-2l-6 6H3z"/>
+  <path fill="var(--fw-mark-5, #22b9a0)" d="M13 33h9l6-6h6L24 37H9z"/>
+</svg>
