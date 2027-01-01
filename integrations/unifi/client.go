@@ -28,7 +28,7 @@ const (
 	Auth        Reason = "auth"         // 401: the key is wrong or revoked
 	Denied      Reason = "denied"       // 403: the key may not read this
 	RateLimited Reason = "rate_limited" // 429
-	Schema      Reason = "schema"       // an answer without the documented shape
+	Schema      Reason = "schema"       // an answer without the expected shape
 	TooLarge    Reason = "too_large"
 	Unreachable Reason = "unreachable" // network, TLS, redirect, 5xx or time limit
 )
@@ -54,12 +54,13 @@ type Config struct {
 func (Config) Format(s fmt.State, _ rune) { io.WriteString(s, "unifi.Config") }
 
 const (
-	pageSize    = 200 // the documented maximum
+	// These are our own bounds. Ubiquiti's limits for a local controller are not confirmed.
+	pageSize    = 200 // what we ask for; the controller may give smaller pages
 	maxBody     = 4 << 20
 	maxClients  = 5000
 	maxNetworks = 50
 	maxDevices  = 1000
-	maxRequests = 90 // for one refresh, below the 100 a minute Ubiquiti names for its API
+	maxRequests = 90 // for one refresh
 )
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
@@ -125,7 +126,7 @@ func (c *controller) get(ctx context.Context, budget *int, now time.Time, path s
 	case http.StatusTooManyRequests:
 		return &failure{RateLimited, retryAfter(res.Header.Get("Retry-After"), now)}
 	case http.StatusNotFound, http.StatusBadRequest:
-		return &failure{reason: Schema} // the path or a parameter is not as documented
+		return &failure{reason: Schema} // the path or a parameter is not as expected
 	default:
 		return &failure{reason: Unreachable}
 	}
@@ -179,32 +180,34 @@ func retryAfter(s string, now time.Time) time.Duration {
 	return 0
 }
 
-// list reads every page. whole is false if the list changed while it was read, or an entry was
-// not as documented. What was read still counts, but a missing entry then proves nothing.
+// list reads every page. The controller may lower the page size, but must then keep to it: each
+// page is full or the last one. Otherwise entries could be missed unseen, so the read fails.
+// whole is false if the list changed while it was read, or an entry was not as expected. What
+// was read still counts, but a missing entry then proves nothing.
 func list[T any](ctx context.Context, c *controller, budget *int, now time.Time, path string, limit int, parse func(json.RawMessage) (T, string, bool)) (out []T, whole bool, err error) {
 	whole = true
-	at, total, seen, bad := 0, -1, map[string]int{}, 0
+	at, total, size, seen, bad := 0, -1, 0, map[string]int{}, 0
 	for total < 0 || at < total {
 		var p struct {
-			Offset, Count, TotalCount *int
-			Data                      *[]json.RawMessage
+			Offset, Limit, Count, TotalCount *int
+			Data                             *[]json.RawMessage
 		}
-		if err := c.get(ctx, budget, now, fmt.Sprintf("%s?offset=%d&limit=%d", path, at, pageSize), map[string]any{"offset": &p.Offset, "count": &p.Count, "totalCount": &p.TotalCount, "data": &p.Data}); err != nil {
+		if err := c.get(ctx, budget, now, fmt.Sprintf("%s?offset=%d&limit=%d", path, at, pageSize), map[string]any{"offset": &p.Offset, "limit": &p.Limit, "count": &p.Count, "totalCount": &p.TotalCount, "data": &p.Data}); err != nil {
 			return nil, false, err
 		}
-		if p.Offset == nil || p.Count == nil || p.TotalCount == nil || p.Data == nil || *p.Offset != at || *p.Count != len(*p.Data) || *p.TotalCount < 0 || len(*p.Data) > pageSize ||
-			len(*p.Data) > 0 && at+len(*p.Data) > *p.TotalCount {
+		if p.Offset == nil || p.Limit == nil || p.Count == nil || p.TotalCount == nil || p.Data == nil || *p.Offset != at || *p.Count != len(*p.Data) || *p.TotalCount < 0 ||
+			*p.Limit < 1 || *p.Limit > pageSize || size != 0 && *p.Limit != size {
 			return nil, false, &failure{reason: Schema}
 		}
 		if *p.TotalCount > limit {
 			return nil, false, &failure{reason: TooLarge}
 		}
+		size = *p.Limit
+		if len(*p.Data) != min(size, max(0, *p.TotalCount-at)) {
+			return nil, false, &failure{reason: Schema}
+		}
 		whole = whole && (total < 0 || total == *p.TotalCount)
 		total = *p.TotalCount
-		if len(*p.Data) == 0 {
-			whole = whole && at >= total
-			break
-		}
 		for _, raw := range *p.Data {
 			v, id, ok := parse(raw)
 			if !ok {
@@ -295,7 +298,7 @@ func parseNetwork(raw json.RawMessage) (network, string, bool) {
 }
 
 // subnets reads the address ranges of one network. A network may have none, such as one that
-// another router serves. whole is false if a range was given in a form that is not documented.
+// another router serves. whole is false if a range was given in an unexpected form.
 func (c *controller) subnets(ctx context.Context, budget *int, now time.Time, id string) (out []netip.Prefix, whole bool, err error) {
 	type family struct {
 		HostIPAddress           *string

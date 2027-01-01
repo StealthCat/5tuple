@@ -5,7 +5,7 @@ A Go package that reads client names, uplink devices and networks from a UniFi N
 It is off by default, and nothing in 5Tuple uses it yet. Until the site owner approves this source, use synthetic data only. See the [privacy policy](../../docs/architecture/privacy.md).
 
 > [!IMPORTANT]
-> Nothing here was tried against a real controller. The endpoints and fields below come from a copy of the Network API 11.1.61 schema in the third-party package `unifi-official-api` 3.11.1. They are **not yet checked against Ubiquiti's official reference**.
+> Nothing here was tried against a real controller. The endpoints and fields below come from a copy of the Network API 11.1.61 schema in the third-party package `unifi-official-api` 3.11.1. They are **only partly confirmed** by Ubiquiti's public reference. See [what is open](#not-covered-yet).
 
 ## What it reads
 
@@ -23,14 +23,14 @@ In that schema a client has no switch port, SSID, VLAN or network. The hardware 
 | --- | --- | --- |
 | Name | `reported` by the controller | Valid only from the first to the last sighting. The schema does not say whether it is a hostname or a nickname, so its kind is `unclear`. |
 | Uplink device | `reported` | A hint, because an unmanaged switch may sit between. A client that roamed has several, and the time between them stays open. |
-| Network | `inferred` from the address range | Only for times close to when the configuration was read. The longest matching range wins. |
+| Network | `inferred` from the address range | Counts from the moment the configuration was read until the next read is due, never for an earlier time. The longest matching range wins. |
 | Switch port | None | Always `unknown`, even if a port field appears |
 
 | State | Meaning |
 | --- | --- |
 | `resolved` | One holder and one name |
 | `conflict` | Two holders or two names at that time. For a network: equal ranges, or the flow's VLAN number disagrees. |
-| `none` | Complete lists from around that time did not have the address |
+| `none` | The last list was complete and did not have the address. Said for the minute after that list, never for earlier. |
 | `unavailable` | Nobody looked then, the list had gaps, or the read failed |
 | `disabled` | A switch is off, or the address is outside the approved networks. Nothing was asked. |
 
@@ -78,18 +78,22 @@ There is one attempt and no retry loop. The next attempt comes only when someone
 | 401, 403 | Everything is forgotten at once | 5 minutes |
 | 429 | Earlier evidence stays until it expires | As `Retry-After` says, from 1 minute to 1 hour |
 | 5xx, other codes, TLS, redirect, no answer | The same | 10 seconds, doubling up to 10 minutes |
-| Changed path or envelope, too much data | The same. Nothing is guessed. | The same |
+| Changed path or envelope, pages that do not add up, too much data | Everything is forgotten at once, because earlier answers may have been misread too | The same |
 | Changed or unknown entry, or a field given twice | The entry is skipped. The list counts as incomplete, so a missing client proves nothing. | None |
 
-Only the documented spelling of a field counts. Errors are fixed text without names, addresses, keys or server responses.
+The controller may give smaller pages than the 200 entries asked for. Every page must then state the same size, and be full or the last one.
+
+Only the exact spelling of a field counts. Errors are fixed text without names, addresses, keys or server responses.
 
 ## Limits
+
+These are this package's own bounds, not Ubiquiti's.
 
 | What | Limit |
 | --- | --- |
 | Clients | Read at most once a minute, only when someone asks |
 | Networks and devices | Read at most every 10 minutes |
-| One refresh | 90 requests, 10 seconds, 4 MB for each answer |
+| One refresh | 90 requests, 10 seconds, 4 MB for each answer. With pages of 25, that is enough for about 2,000 clients. Above that the read is refused. |
 | Entries | 5,000 clients, 50 networks, 1,000 devices |
 | Evidence, also of missing clients | 14 minutes, in memory only |
 
@@ -103,13 +107,18 @@ go vet ./...
 go test -race -count=1 ./...
 ```
 
-The tests use invented data and a controller in memory. They open no network connection. Identities are checked against the [read API contract](../../contracts/api/README.md).
+The tests use invented data and a controller in memory. They open no network connection. Random invented histories are compared with what the mock really said, and identities are checked against the [read API contract](../../contracts/api/README.md).
 
 Hosted CI does not run this module yet, because its module list is in `.github/workflows/ci.yml`.
 
 ## Not covered yet
 
-- The official reference for endpoints, fields and the meaning of `name`
+The lead checked the public reference for #36. It confirms the client list with its page fields, and the basic fields of a client and a network. These points stay open:
+
+- The base path on a local controller. The public examples go through Ubiquiti's cloud connector.
+- The network and device lists in version 11.1.61. Only other versions were found.
+- The client fields `type` in a list and `uplinkDeviceId`, the address ranges of a network, and that a client has no port
+- Whether `name` is a hostname or a nickname
+- The largest page, the rate limit, and whether `Retry-After` is sent
 - The role that makes a key read-only
-- The rate limit of a local controller, and whether it sends `Retry-After`
 - A real controller, its certificate and its speed

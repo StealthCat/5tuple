@@ -249,7 +249,7 @@ func TestNamesAndHints(t *testing.T) {
 }
 
 func TestNoPortIsEverClaimed(t *testing.T) {
-	// Port fields are not documented for a client, so they change nothing if they appear.
+	// Port fields are not in our copy of the schema, so they change nothing if they appear.
 	plain, extra := start36(t), start36(t)
 	extra.clients = []any{with(wired(1, "nas", "192.0.2.10", 901), "portIdx", 7, "port", m{"idx": 7}), extra.clients[1]}
 	extra.devices = []any{m{"id": id(901), "name": "switch-a.invalid", "interfaces": m{"ports": []any{m{"idx": 7, "state": "UP"}}}}, extra.devices[1]}
@@ -438,14 +438,14 @@ func TestFailures(t *testing.T) {
 		"too long":      {429, "999999", "", RateLimited, time.Hour, true},
 		"server":        {500, "", "", Unreachable, firstWait, true},
 		"redirect":      {302, "", "", Unreachable, firstWait, true},
-		"old path":      {404, "", "", Schema, firstWait, true},
-		"not JSON":      {200, "", "<html>", Schema, firstWait, true},
-		"old envelope":  {200, "", `{"meta":{"rc":"ok"},"data":[]}`, Schema, firstWait, true},
-		"wrong type":    {200, "", `{"offset":"0","count":0,"totalCount":0,"data":[]}`, Schema, firstWait, true},
-		"wrong offset":  {200, "", `{"offset":200,"count":0,"totalCount":0,"data":[]}`, Schema, firstWait, true},
-		"wrong count":   {200, "", `{"offset":0,"count":9,"totalCount":9,"data":[]}`, Schema, firstWait, true},
-		"huge list":     {200, "", `{"offset":0,"count":0,"totalCount":5001,"data":[]}`, TooLarge, firstWait, true},
-		"huge body":     {200, "", strings.Repeat(" ", maxBody+1), TooLarge, firstWait, true},
+		"old path":      {404, "", "", Schema, firstWait, false},
+		"not JSON":      {200, "", "<html>", Schema, firstWait, false},
+		"old envelope":  {200, "", `{"meta":{"rc":"ok"},"data":[]}`, Schema, firstWait, false},
+		"wrong type":    {200, "", `{"offset":"0","limit":200,"count":0,"totalCount":0,"data":[]}`, Schema, firstWait, false},
+		"wrong offset":  {200, "", `{"offset":200,"limit":200,"count":0,"totalCount":0,"data":[]}`, Schema, firstWait, false},
+		"wrong count":   {200, "", `{"offset":0,"limit":200,"count":9,"totalCount":9,"data":[]}`, Schema, firstWait, false},
+		"huge list":     {200, "", `{"offset":0,"limit":200,"count":0,"totalCount":5001,"data":[]}`, TooLarge, firstWait, false},
+		"huge body":     {200, "", strings.Repeat(" ", maxBody+1), TooLarge, firstWait, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := start36(t)
@@ -856,19 +856,30 @@ func TestContractLimits(t *testing.T) {
 	}
 }
 
-// Today's networks say nothing about an older flow.
+// Today's networks say nothing about a flow from before they were read.
 func TestNetworkLabelsKeepToTheirTime(t *testing.T) {
 	k := start36(t)
 	v := k.inventory()
-	for ago, want := range map[time.Duration]State{0: Resolved, 30 * time.Second: Resolved, 2 * time.Minute: Unavailable, 24 * time.Hour: Unavailable} {
-		if l := k.at(v, "192.0.2.200", ago).Network; l.State != want || want != Resolved && l.Names != nil {
-			t.Errorf("%s ago: %+v", ago, l)
+	ip := netip.MustParseAddr("192.0.2.200")
+	check := func(what string, from, to time.Time, s State, names ...string) {
+		t.Helper()
+		if l := v.Lookup(context.Background(), ip, 30, from, to).Network; l.State != s || !slices.Equal(l.Names, names) {
+			t.Errorf("%s: %+v", what, l)
 		}
 	}
-	a := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.200"), 30, start.Add(-time.Hour), start)
-	if a.Network.State != Unavailable {
-		t.Errorf("only the end is covered: %+v", a.Network)
+	ms := time.Millisecond
+	check("at the read", start, start, Resolved, "Cameras")
+	for _, ago := range []time.Duration{ms, 30 * time.Second, 2 * time.Minute, 24 * time.Hour} {
+		check(ago.String()+" before", start.Add(-ago), start.Add(-ago), Unavailable)
+		check("across the read, from "+ago.String(), start.Add(-ago), start, Unavailable)
 	}
+	k.pass(slow)
+	read := k.clock()
+	k.set(func() { k.networks[1].(m)["name"] = "Doors" })
+	check("renamed", read, read, Resolved, "Doors")
+	check("just before the new name", read.Add(-ms), read.Add(-ms), Unavailable)
+	check("across the change", read.Add(-ms), read, Unavailable)
+	check("under the old name", start, start, Unavailable)
 }
 
 // What was learned about a missing address goes as soon as what was learned about a present one.

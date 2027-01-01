@@ -91,6 +91,95 @@ func TestClockSetBack(t *testing.T) {
 	}
 }
 
+// The controller may give smaller pages than asked for. Then every page must keep to that size.
+func TestPageSize(t *testing.T) {
+	// serve answers the client list with pages of size, and changes the page at offset 25.
+	serve := func(k *mock, size int, change func(m)) {
+		k.hook = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasSuffix(r.URL.Path, "/clients") {
+				return false
+			}
+			var at int
+			fmt.Sscan(r.URL.Query().Get("offset"), &at)
+			part := k.clients[min(at, len(k.clients)):min(at+size, len(k.clients))]
+			p := m{"offset": at, "limit": size, "count": len(part), "totalCount": len(k.clients), "data": part}
+			if at == size {
+				change(p)
+			}
+			json.NewEncoder(w).Encode(p)
+			return true
+		}
+	}
+	var more []any // a page of 30 that is right in itself
+	for i := range 30 {
+		more = append(more, wired(2000+i, "c", "", 901))
+	}
+	short := func(p m) { d := p["data"].([]any); p["data"], p["count"] = d[:20], 20 }
+	for name, x := range map[string]struct {
+		change func(m)
+		reason Reason
+	}{
+		"smaller pages":         {func(m) {}, OK},
+		"no limit":              {func(p m) { delete(p, "limit") }, Schema},
+		"limit is null":         {func(p m) { p["limit"] = nil }, Schema},
+		"limit of zero":         {func(p m) { p["limit"] = 0 }, Schema},
+		"limit changes":         {func(p m) { p["limit"], p["count"], p["data"] = 30, 30, more }, Schema},
+		"short page":            {short, Schema},
+		"empty page":            {func(p m) { p["data"], p["count"] = []any{}, 0 }, Schema},
+		"longer than it says":   {func(p m) { p["data"] = append(p["data"].([]any), wired(99, "x", "", 901)); p["count"] = 26 }, Schema},
+		"count is not the data": {func(p m) { p["count"] = 24 }, Schema},
+		"no offset":             {func(p m) { delete(p, "offset") }, Schema},
+		"no total":              {func(p m) { delete(p, "totalCount") }, Schema},
+	} {
+		k := start36(t)
+		for i := range 68 {
+			k.clients = append(k.clients, wired(1000+i, "c", "", 901))
+		}
+		v := k.inventory()
+		want(t, k.at(v, "192.0.2.10", 0), Resolved, "nas")
+		first := k.clock()
+		k.pass(time.Minute)
+		k.set(func() { serve(k, 25, x.change) })
+		a, old := k.at(v, "192.0.2.10", 0), v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, first, first)
+		h := v.Health()
+		if x.reason == OK {
+			if want(t, a, Resolved, "nas"); !h.Whole || h.Clients != 70 {
+				t.Errorf("%s: %+v", name, h)
+			}
+			continue
+		}
+		// Refused, and nothing from before is shown either.
+		for _, a := range []Answer{a, old} {
+			if a.State != Unavailable || len(a.Names)+len(a.Attachments) != 0 || a.Network.State != Unavailable || a.Network.Names != nil {
+				t.Errorf("%s: %+v", name, a)
+			}
+		}
+		if h.Reason != x.reason || h.Whole {
+			t.Errorf("%s: %+v", name, h)
+		}
+	}
+	k := start36(t) // a limit above what was asked for
+	serve(k, 201, func(m) {})
+	if v := k.inventory(); k.at(v, "192.0.2.10", 0).State != Unavailable || v.Health().Reason != Schema {
+		t.Error("took a page size nobody asked for")
+	}
+}
+
+// That nobody had an address is only said from a complete list on, never for the time before it.
+func TestAbsenceIsNotClaimedForEarlier(t *testing.T) {
+	k := start36(t)
+	v := k.inventory()
+	want(t, k.at(v, "192.0.2.10", 30*time.Second), Unavailable) // seen now, unknown before
+	want(t, k.at(v, "192.0.2.77", 30*time.Second), Unavailable)
+	want(t, k.at(v, "192.0.2.77", time.Millisecond), Unavailable)
+	want(t, v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.77"), 0, start.Add(-time.Millisecond), start), Unavailable)
+	want(t, k.at(v, "192.0.2.77", 0), None)
+	k.pass(time.Minute)
+	k.set(func() { k.clients = k.clients[1:] })
+	want(t, k.at(v, "192.0.2.10", 0), None)
+	want(t, k.at(v, "192.0.2.10", 30*time.Second), Unavailable) // it was there a minute ago
+}
+
 // Evidence can run out while a slow request is on its way.
 func TestExpiryDuringARequest(t *testing.T) {
 	k := start36(t)
@@ -107,7 +196,7 @@ func TestExpiryDuringARequest(t *testing.T) {
 	}
 }
 
-// What is not clearly as documented proves nothing, whatever a lenient reader could make of it.
+// What is not clearly as expected proves nothing, whatever a lenient reader could make of it.
 func TestUnclearAnswersProveNothing(t *testing.T) {
 	entry := `{"type":"WIRED","id":"` + id(1) + `","name":"nas","ipAddress":"192.0.2.10"`
 	page := func(count, total int, data string) string {
@@ -120,13 +209,14 @@ func TestUnclearAnswersProveNothing(t *testing.T) {
 		"empty body":            {"", Schema},
 		"null":                  {"null", Schema},
 		"an array":              {"[]", Schema},
-		"a list, not an object": {`["offset",0,"count",0,"totalCount",0,"data",[]]`, Schema},
-		"null data":             {`{"offset":0,"count":0,"totalCount":0,"data":null}`, Schema},
+		"a list, not an object": {`["offset",0,"limit",200,"count",0,"totalCount",0,"data",[]]`, Schema},
+		"null data":             {`{"offset":0,"limit":200,"count":0,"totalCount":0,"data":null}`, Schema},
 		"cut short":             {page(1, 1, entry), Schema},
 		"two documents":         {page(0, 0, "") + page(0, 0, ""), Schema},
 		"total below the count": {page(1, 0, entry+"}"), Schema},
+		"page size of zero":     {`{"offset":0,"limit":0,"count":0,"totalCount":0,"data":[]}`, Schema},
 		"total is negative":     {page(0, -1, ""), Schema},
-		"total is a fraction":   {`{"offset":0,"count":0,"totalCount":0.5,"data":[]}`, Schema},
+		"total is a fraction":   {`{"offset":0,"limit":200,"count":0,"totalCount":0.5,"data":[]}`, Schema},
 		"address given twice":   {page(1, 1, entry+`,"ipAddress":"192.0.2.11"}`), Schema},
 		"other spelling":        {page(1, 1, strings.Replace(entry, "ipAddress", "ipaddress", 1)+`}`), OK},
 		"both spellings":        {page(1, 1, entry+`,"IPADDRESS":"192.0.2.11"}`), OK},
@@ -138,7 +228,7 @@ func TestUnclearAnswersProveNothing(t *testing.T) {
 		v := k.inventory()
 		b := k.at(v, "192.0.2.11", 0)
 		if a := k.at(v, "192.0.2.10", 0); name == "both spellings" {
-			want(t, a, Resolved, "nas") // only the documented spelling counts
+			want(t, a, Resolved, "nas") // only the expected spelling counts
 		} else if a.State == Resolved || a.State == Conflict || x.reason != OK && a.State != Unavailable {
 			t.Errorf("%s: %+v", name, a)
 		}

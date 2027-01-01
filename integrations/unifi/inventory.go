@@ -27,7 +27,7 @@ const (
 	Inferred Basis = "inferred" // 5Tuple concluded it from an address range or a VLAN number
 )
 
-// Kind says what a name is. The client list has one field, "name", and its documentation does
+// Kind says what a name is. The client list has one field, "name", and the schema we have does
 // not say whether that is the hostname or a nickname given by an operator. So it is Unclear.
 type Kind string
 
@@ -303,17 +303,18 @@ func (v *Inventory) Lookup(ctx context.Context, a netip.Addr, vlan int, from, to
 	return out
 }
 
-// looked reports whether the last list was complete and the whole time lies within a minute of it.
-// Only then does a missing client mean that the controller had none. Earlier holders are forgotten.
+// looked reports whether the last list was complete and the whole time lies in the minute after it.
+// Only then does a missing client mean that the controller had none. Who had the address before
+// that list may have been forgotten, so nothing is said about earlier times.
 func (v *Inventory) looked(from, to time.Time) bool {
-	return v.whole && !from.Before(v.at.Add(-refresh)) && !to.After(v.at.Add(refresh))
+	return v.whole && !from.Before(v.at) && !to.After(v.at.Add(refresh))
 }
 
 // label concludes the network from the address, and checks it against the VLAN number. The
-// configuration says nothing about a time before it was read.
+// configuration counts from the moment it was read until the next read is due, never earlier.
 func (v *Inventory) label(a netip.Addr, vlan int, from, to time.Time) Label {
 	l := Label{State: None, Basis: Inferred, AsOf: v.netAt}
-	if v.netAt.IsZero() || from.Before(v.netAt.Add(-refresh)) || to.After(v.netAt.Add(slow+refresh)) {
+	if v.netAt.IsZero() || from.Before(v.netAt) || to.After(v.netAt.Add(slow+refresh)) {
 		return Label{State: Unavailable, Basis: Inferred}
 	}
 	var fit, numbered []network
@@ -409,6 +410,8 @@ func (v *Inventory) failed(err, left error) {
 	case Auth, Denied: // access was withdrawn
 		v.forget()
 		wait = authWait
+	case Schema, TooLarge: // what was read before may have been misread too
+		v.forget()
 	case RateLimited:
 		wait = min(max(f.wait, wait, refresh), maxPause)
 	}
