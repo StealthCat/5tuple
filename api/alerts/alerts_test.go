@@ -3,13 +3,17 @@ package alerts
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +36,9 @@ type feedLab struct {
 	base  time.Time
 	now   time.Time
 	unit  *Unit
+
+	pass   string
+	cookie *http.Cookie
 }
 
 func newFeed(t *testing.T) *feedLab {
@@ -43,7 +50,11 @@ func newFeed(t *testing.T) *feedLab {
 	l.opts = Options{History: filepath.Join(dir, "history.db"), Source: id(1), Retention: 24 * time.Hour, Timeout: 5 * time.Second,
 		Rules: filepath.Join(dir, "rules.json"), State: filepath.Join(dir, "alerts.json"), Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	var err error
-	l.opts.Auth, err = auth.New(auth.Config{Accounts: auth.OpenAccounts(filepath.Join(dir, "accounts.json")), Origin: "https://alerts.invalid", Log: l.opts.Log})
+	accounts := auth.OpenAccounts(filepath.Join(dir, "accounts.json"))
+	l.pass = rand.Text()
+	_, err = accounts.Bootstrap("operator", l.pass)
+	must(t, err)
+	l.opts.Auth, err = auth.New(auth.Config{Accounts: accounts, Origin: "https://alerts.invalid", Log: l.opts.Log})
 	must(t, err)
 	l.store, err = summary.Create(l.opts.History, summary.Policy{Retention: 24 * time.Hour, MaxWindows: 1000})
 	must(t, err)
@@ -60,6 +71,38 @@ func (l *feedLab) start() {
 	u, err := open(l.opts, func() time.Time { return l.now })
 	must(l.t, err)
 	l.unit = u
+}
+
+// seen is what a signed-in account gets from the assembled routes.
+func (l *feedLab) seen() string {
+	l.t.Helper()
+	mux := http.NewServeMux()
+	l.opts.Auth.Register(mux)
+	l.unit.Register(mux)
+	h := l.opts.Auth.Protect(mux)
+	send := func(method, path, body string, c *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "https://alerts.invalid"+path, strings.NewReader(body))
+		r.Header.Set("Origin", "https://alerts.invalid")
+		r.Header.Set("Content-Type", "application/json")
+		if c != nil {
+			r.AddCookie(c)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if l.cookie == nil {
+		w := send("POST", "/api/session", `{"name":"operator","password":"`+l.pass+`"}`, nil)
+		if w.Code != 200 {
+			l.t.Fatal(w.Code, w.Body)
+		}
+		l.cookie = w.Result().Cookies()[0]
+	}
+	w := send("GET", "/api/alerts", "", l.cookie)
+	if w.Code != 200 {
+		l.t.Fatal(w.Code, w.Body)
+	}
+	return w.Body.String()
 }
 
 func (l *feedLab) restart() { l.t.Helper(); l.unit.Close(); l.start() }
@@ -506,5 +549,125 @@ func TestStateLostDuringASave(t *testing.T) {
 	}
 	if _, err := os.Lstat(f.staging()); err == nil {
 		t.Fatal("left a copy behind")
+	}
+}
+
+// Deleting history early takes the measurements along: from the file, from the answers and for good.
+// The alert itself stays open, because nothing showed a recovery.
+func TestWithdrawnHistory(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		lead time.Duration
+		left int
+	}{"all of it": {12 * time.Hour, 0}, "a part": {11*time.Hour + 3*time.Minute + 30*time.Second, 2}} {
+		t.Run(name, func(t *testing.T) {
+			l := newFeed(t)
+			l.base = l.base.Add(-9 * time.Hour) // 13 hours ago, where an early cleanup can reach
+			l.now = l.base
+			l.restart()
+			l.at(1)
+			l.add(1, 1, 0)
+			l.at(2)
+			l.add(2, 2, 50)
+			l.add(3, 3, 60)
+			if c.left > 0 {
+				l.add(4, 5, 60)
+			}
+			l.at(6)
+			marks := []string{`"Invalid":50`, `"invalid":"50"`, `"invalid":50`}
+			holds := func(s string) bool {
+				return slices.ContainsFunc(marks, func(m string) bool { return strings.Contains(s, m) })
+			}
+			file := func() string { b, err := os.ReadFile(l.opts.State); must(t, err); return string(b) }
+			if !holds(file()) || !holds(l.seen()) {
+				t.Fatal("no evidence to withdraw:", l.seen())
+			}
+			if c.left > 0 { // the lead counts from the real clock
+				c.lead = l.base.Add(3*time.Minute + 30*time.Second).Sub(time.Now().Add(-24 * time.Hour))
+			}
+			_, err := l.store.Clean(ctx, c.lead)
+			must(t, err)
+			st, err := l.store.Status(ctx, id(1))
+			must(t, err)
+			if int(st.Windows) != c.left {
+				t.Fatal(st.Windows)
+			}
+
+			// A history that cannot be read says nothing about what is gone.
+			broken := l.unit.store
+			closed, err := summary.Open(l.opts.History)
+			must(t, err)
+			closed.Close()
+			l.unit.store = closed
+			l.at(7)
+			if !holds(file()) || !strings.Contains(l.seen(), inbox.HistoryFailed) {
+				t.Fatal("unavailable was taken for empty")
+			}
+			l.unit.store = broken
+
+			for _, restart := range []bool{false, true, true} {
+				if restart {
+					l.restart()
+				}
+				l.at(7)
+				v := l.saved()
+				if holds(file()) || holds(l.seen()) {
+					t.Fatal("withdrawn evidence is still there")
+				}
+				if i := v.Rules[0].Incidents; len(i) != 1 || i[0].Phase != alerts.Active || !strings.Contains(l.seen(), `"phase":"active"`) {
+					t.Fatalf("%+v", i)
+				}
+			}
+			if kept := strings.Contains(file(), `"Invalid":60`); kept != (c.left > 0) {
+				t.Fatal("kept stored evidence:", kept)
+			}
+		})
+	}
+}
+
+// While nothing can be saved, the answers still lose what the history lost.
+func TestWithdrawnWhileSuspended(t *testing.T) {
+	l := newFeed(t)
+	l.base = l.base.Add(-9 * time.Hour)
+	l.now = l.base
+	l.restart()
+	l.at(1)
+	l.add(1, 2, 50)
+	l.at(3)
+	if !strings.Contains(l.seen(), `"timeline":[{"at_utc"`) || strings.Contains(l.seen(), `"evidence":null`) {
+		t.Fatal(l.seen())
+	}
+	must(t, os.Remove(l.opts.State))
+	_, err := l.store.Clean(context.Background(), 12*time.Hour)
+	must(t, err)
+	l.at(4)
+	l.at(5)
+	if got := l.seen(); !strings.Contains(got, `"reason":"state_missing"`) || !strings.Contains(got, `"evidence":null`) || !strings.Contains(got, `"phase":"active"`) {
+		t.Fatal(got)
+	}
+}
+
+// Input can arrive and be deleted while the service is down. That is not silence.
+func TestEmptiedDuringDowntime(t *testing.T) {
+	l := newFeed(t)
+	l.base = l.base.Add(-9 * time.Hour)
+	l.now = l.base
+	l.restart()
+	l.at(1)
+	l.add(1, 1, 0)
+	l.at(2)
+	_, err := l.store.Clean(context.Background(), 12*time.Hour)
+	must(t, err)
+	l.now = l.base.Add(60 * time.Minute)
+	l.restart()
+	l.at(60)
+	if v := l.saved(); len(v.Rules[1].Incidents) != 0 {
+		t.Fatal("opened an alert about deleted input")
+	}
+	for m := 61; m <= 64; m++ {
+		l.at(m)
+	}
+	if v := l.saved(); len(v.Rules[1].Incidents) != 1 {
+		t.Fatal("real silence went unnoticed")
 	}
 }

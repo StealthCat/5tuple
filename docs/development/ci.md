@@ -47,7 +47,7 @@ for module in api contracts/api mocks/api services/summary integrations/identity
 done
 ```
 
-- `api` tests role checks, simulated idle expiry, revocation, concurrent sign-out, the account command and the alert inbox. `TestLivePage` opens that page in Chromium. CI installs Node 24.24.0 and Playwright 1.63.0 for this entry only, and sets `ALERTS_BROWSER=1`. The loop above skips that one test. Run it with `cd api && ALERTS_BROWSER=1 go test -count=1 -run LivePage -v ./alerts`, with Playwright on `NODE_PATH`.
+- `api` tests role checks, simulated idle expiry, revocation, concurrent sign-out, the account command and the alert inbox. Its entry lists 19 mandatory passes. `TestLivePage` opens that page in Chromium. CI installs Node 24.24.0 and Playwright 1.63.0 for this entry only, and sets `ALERTS_BROWSER=1`. The loop above skips that one test. Run it with `cd api && ALERTS_BROWSER=1 go test -count=1 -run LivePage -v ./alerts`, with Playwright on `NODE_PATH`.
 - `contracts/api` loads `openapi.json`, `examples.json` and the referenced `contracts/flow-v1/schema.json`. The suite checks example coverage, requests and rejected responses.
 - `mocks/api` uses the local contract module. Tests cover scenario responses, access checks before parsing, paging, retention during paging and cursor restrictions.
 - `services/summary` runs the history library and command tests against disposable SQLite databases. Keep `contracts/summary-v1/cases.json` in the checkout. No live collector, system service or persistent history is needed.

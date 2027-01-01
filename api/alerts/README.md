@@ -47,13 +47,13 @@ The API keeps running. The page and `GET /api/alerts` give the reason, and nothi
 ## Behavior
 
 - **Evaluation** runs every 15 seconds on whole minutes, one minute behind the clock. A window that arrives later than that may come too late to prevent a stall alert.
-- **After downtime** it catches up from the saved position, up to 24 hours at a time. What the history no longer has is unknown, so it is neither silence nor recovery. Open alerts stay open.
+- **After downtime** it catches up from the saved position, up to 24 hours at a time. What the history no longer has is unknown, so it is neither silence nor recovery. After more than 5 minutes of downtime, this also holds for an empty history. Open alerts stay open.
 - **The state file** is at most 16 MB and holds measurements, limits, opaque IDs and times. It holds no names, addresses or secrets. Evidence leaves it with the window it came from. Each save replaces the whole file. A power loss leaves the old or the new one.
 - **Reads** use their own history handle, one at a time. Four previews may wait and more get 429, so alerts and the overview cannot use up each other's places.
 - **Two more names are reserved** next to the state: `PATH.lock`, which stays, and `PATH.staging`, which exists during a save. A leftover from a crash is removed at the next start. No other file is touched.
 - **Changing the file by hand** is safe only while the API is stopped. A change in the instant between the last check and the save cannot be seen. Only the same user or root could make it.
 - Access rights are checked on Unix only.
-- **Withdrawing data** from the history also takes the matching evidence out of the state at the next evaluation. To delete everything, stop the API and delete the state file.
+- **Withdrawing data** from the history, in part or completely, also takes the matching measurements out of alerts and out of the evaluators, within about a minute. Alerts stay open and keep their times, because missing data is no recovery. A history that cannot be read withdraws nothing. To delete everything, stop the API and delete the state file.
 
 ## Checks
 

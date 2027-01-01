@@ -23,7 +23,9 @@ const (
 	poll    = 15 * time.Second
 	stretch = 24 * time.Hour // most history that is evaluated, and saved, in one step
 	late    = time.Hour      // how far before the newest window another one may start
-	waiting = 4              // previews that may wait for the history
+	// patience is how long a pause may be before an empty history no longer proves silence.
+	patience = 5 * time.Minute
+	waiting  = 4 // previews that may wait for the history
 )
 
 type Options struct {
@@ -156,10 +158,11 @@ func (u *Unit) Run(ctx context.Context) {
 
 // step evaluates the next stretch and reports whether there is more to do right away.
 func (u *Unit) step(ctx context.Context) bool {
+	now := u.now().UTC()
 	if u.inbox.Halted() != "" {
+		u.withdraw(ctx)
 		return false
 	}
-	now := u.now().UTC()
 	mark := now.Add(-delay).Truncate(time.Minute)
 	through, seen := u.inbox.Position()
 	if !mark.After(through) {
@@ -176,7 +179,10 @@ func (u *Unit) step(ctx context.Context) bool {
 		horizon := now.Add(-u.retention)
 		if !through.IsZero() {
 			// What is older than the history was not silence. Nobody can know what it was.
-			in.Oldest, in.Unknown = st.Oldest, later(horizon, st.Oldest)
+			in.Unknown = later(horizon, st.Oldest)
+			if st.Windows == 0 && mark.Sub(through) > patience {
+				in.Unknown = mark // input that came during downtime may have been deleted again
+			}
 			if in.Unknown.After(mark) {
 				in.Unknown = mark
 			}
@@ -194,6 +200,9 @@ func (u *Unit) step(ctx context.Context) bool {
 				in.Windows = append(in.Windows, Project(w))
 			}
 		}
+		if in.Gone = gone(st, now); st.Windows == 0 && len(got.Windows) > 0 {
+			in.Gone = time.Time{} // the first ones arrived just now
+		}
 		return err
 	})
 	if ctx.Err() != nil {
@@ -204,6 +213,27 @@ func (u *Unit) step(ctx context.Context) bool {
 		return false
 	}
 	return u.inbox.Advance(in) == nil && in.Through.Before(mark)
+}
+
+// gone is the time before which nothing is stored. An empty history is a clear answer too: everything is gone.
+func gone(st summary.Status, now time.Time) time.Time {
+	if st.Windows == 0 {
+		return now
+	}
+	return st.Oldest
+}
+
+// withdraw keeps deleted evidence off the page while nothing can be saved.
+func (u *Unit) withdraw(ctx context.Context) {
+	u.use(ctx, false, func() error {
+		ctx, cancel := context.WithTimeout(ctx, u.timeout)
+		defer cancel()
+		st, err := u.store.Status(ctx, u.source)
+		if err == nil {
+			u.inbox.Withdraw(gone(st, u.now()))
+		}
+		return err
+	})
 }
 
 func later(a, b time.Time) time.Time {

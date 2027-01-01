@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"slices"
 	"time"
 
@@ -317,7 +318,7 @@ func (s *Service) before() ([]byte, error) {
 // Input is the next stretch of one source's history.
 type Input struct {
 	Windows []alerts.Window // not yet observed, oldest first
-	Oldest  time.Time       // start of the oldest stored window, or zero if there is none
+	Gone    time.Time       // windows that started before this are no longer stored. Zero says nothing about it
 	Unknown time.Time       // what happened before this can no longer be known
 	Through time.Time       // all input up to here has arrived
 }
@@ -360,6 +361,7 @@ func (s *Service) Advance(in Input) error {
 		for _, r := range s.rules {
 			r.skip(s, at)
 		}
+		s.through = later(s.through, at.UTC())
 	}
 	for ws := in.Windows; at.Before(in.Through); {
 		if at = at.Add(time.Minute); at.After(in.Through) {
@@ -371,7 +373,7 @@ func (s *Service) Advance(in Input) error {
 		}
 		s.tick(at)
 	}
-	s.withdraw(in.Oldest)
+	s.withdraw(in.Gone)
 	s.expire(now)
 	if err := s.commit(back, now); err != nil {
 		return err
@@ -390,20 +392,58 @@ func (r *ruleState) skip(s *Service, to time.Time) {
 	r.eval.SetQuiet(later(to, r.eval.At), false)
 }
 
-// withdraw removes evidence from windows that the history no longer has.
-func (s *Service) withdraw(oldest time.Time) {
-	if oldest.IsZero() {
+// Withdraw removes evidence from windows that started before gone, because the history no longer has them.
+// It changes only what is shown. Advance does the same and saves it.
+func (s *Service) Withdraw(gone time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.withdraw(gone)
+}
+
+// withdraw keeps every incident and its phase. Missing measurements are no recovery.
+func (s *Service) withdraw(gone time.Time) {
+	if gone.IsZero() {
 		return
 	}
-	for _, r := range s.rules {
-		for _, i := range r.incidents {
-			for n := range i.steps {
-				if x := &i.steps[n]; !x.evidence.Window.End.IsZero() && !x.oldest.After(oldest) {
-					x.evidence, x.oldest = alerts.Evidence{}, time.Time{}
-				}
+	limit := gone.Add(-time.Microsecond) // window lengths are rounded
+	clear := func(steps []step) {
+		for n := range steps {
+			if x := &steps[n]; !x.evidence.Window.End.IsZero() && x.oldest.Before(limit) {
+				x.evidence, x.oldest = alerts.Evidence{}, time.Time{}
 			}
 		}
 	}
+	for _, r := range s.rules {
+		for _, i := range r.incidents {
+			clear(i.steps)
+		}
+		clear(r.pending)
+		r.forget(limit)
+	}
+}
+
+// forget drops the evaluator's own measurements if any of them come from a window that started before limit.
+// A limit that is being exceeded must then last again from the start, and a baseline is learned again.
+func (r *ruleState) forget(limit time.Time) {
+	e := r.eval
+	if !e.Evidence.Window.End.IsZero() && r.reach(e.Evidence).Before(limit) {
+		e.Evidence = alerts.Evidence{}
+	}
+	span := time.Duration(float64(len(e.Rates)) * e.Evidence.Window.Seconds * float64(time.Second))
+	if len(e.Rates) > 0 && (e.Evidence.Window.End.IsZero() || r.lastInput.Add(-span).Before(limit)) {
+		e.Rates = nil
+	}
+}
+
+// reach is when the oldest window in this evidence started. The sustained period and the baseline go back
+// further than its own window. Where the sustained period began is known, unless that was withdrawn itself.
+func (r *ruleState) reach(e alerts.Evidence) time.Time {
+	length := time.Duration(math.Round(e.Window.Seconds * float64(time.Second)))
+	at := e.Window.End.Add(-max(length, e.Sustained) - time.Duration(e.Samples)*length)
+	if e.Sustained > 0 && len(r.pending) > 0 && !r.pending[0].oldest.IsZero() && r.pending[0].oldest.Before(at) {
+		at = r.pending[0].oldest
+	}
+	return at
 }
 
 // Halted says why the state may not be changed again before a restart, or is empty.

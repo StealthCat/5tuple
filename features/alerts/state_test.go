@@ -191,7 +191,7 @@ func TestEvidenceOfWithdrawnHistory(t *testing.T) {
 		t.Fatal("no evidence")
 	}
 	d.set(at(12, 5))
-	must(t, d.s.Advance(Input{Through: at(12, 5), Oldest: at(12, 4)}))
+	must(t, d.s.Advance(Input{Through: at(12, 5), Gone: at(12, 4)}))
 	i := d.list().Incidents[0]
 	if i.Phase != alerts.Active || i.Timeline[0].Evidence != nil || bytes.Contains(d.state, []byte(`"Value":0.25`)) && strings.Count(string(d.state), `"Value":0.25`) > 1 {
 		t.Fatalf("%+v\n%s", i, d.state)
@@ -478,5 +478,55 @@ func TestHaltedUntilRestart(t *testing.T) {
 		if got := d.list(); got.Evaluation.State != "running" || !got.Can.Triage || got.Incidents[0].Phase != want {
 			t.Fatalf("%+v", got)
 		}
+	}
+}
+
+// Withdrawal reaches every place that holds measurements, and changes no phase.
+func TestWithdrawalReachesEverything(t *testing.T) {
+	slow := decode
+	slow.Hold = 10 * time.Minute
+	d := onDisk(t, at(12, 0), slow)
+	for m := 1; m <= 5; m++ {
+		d.set(at(12, m))
+		d.feed(1, []alerts.Window{window(at(12, m), 50)}, time.Time{})
+	}
+	r := d.s.rules[0]
+	if r.eval.Phase != alerts.Pending || r.pending[0].evidence.Value == 0 || r.eval.Evidence.Sustained != 5*time.Minute {
+		t.Fatalf("%+v", r.eval)
+	}
+	must(t, d.s.Advance(Input{Through: at(12, 5), Gone: at(11, 59)})) // all of it is still stored
+	if r.eval.Evidence.Window.End.IsZero() || r.pending[0].evidence.Value == 0 {
+		t.Fatal("removed stored evidence")
+	}
+	// The first two minutes go. They carry part of the sustained time, so that starts again.
+	must(t, d.s.Advance(Input{Through: at(12, 5), Gone: at(12, 2)}))
+	d.restart()
+	r = d.s.rules[0]
+	if r.eval.Phase != alerts.Pending || r.eval.Evidence != (alerts.Evidence{}) || r.pending[0].evidence != (alerts.Evidence{}) || bytes.Contains(d.state, []byte(`"Invalid":10`)) {
+		t.Fatalf("%s", d.state)
+	}
+	for m := 6; m <= 14; m++ {
+		d.set(at(12, m))
+		d.feed(1, []alerts.Window{window(at(12, m), 50)}, time.Time{})
+	}
+	if len(d.list().Incidents) != 0 {
+		t.Fatal("deleted data still counted")
+	}
+	d.set(at(12, 15))
+	d.feed(1, []alerts.Window{window(at(12, 15), 50)}, time.Time{})
+	if i := d.list().Incidents; len(i) != 1 || i[0].Phase != alerts.Active {
+		t.Fatalf("%+v", i)
+	}
+	// A learned baseline goes too, when any of it is gone.
+	e := r.eval
+	e.Rates = []float64{1, 2, 3}
+	e.Evidence = alerts.Evidence{Window: alerts.Window{End: at(12, 15), Seconds: 60}}
+	d.s.Withdraw(at(12, 10))
+	if len(e.Rates) != 3 {
+		t.Fatal("forgot a stored baseline")
+	}
+	d.s.Withdraw(at(12, 13))
+	if e.Rates != nil {
+		t.Fatal("kept a withdrawn baseline")
 	}
 }

@@ -155,6 +155,8 @@ jobs:
               TestSessionOrAccountsLostDuringAList TestPreviewReadsNothingAfterASlowBody
               TestRoleAndSessionLostDuringAnAction TestTwoAdministratorsAtOnce
               TestLivePage TestPreviewFromSummaryHistory
+              TestFeedAcrossRestarts TestStateFile TestUnusableStateSuspends
+              TestAlertRoutes TestAlertsAndOverviewDoNotBlockEachOther
           - module: contracts/api
             required: TestExamples TestResponsesRejected TestRequests
           - module: mocks/api

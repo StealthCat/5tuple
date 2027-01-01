@@ -255,8 +255,7 @@ func (r *ruleState) record(s *Service, t *alerts.Transition) {
 	e := t.Evidence
 	x := step{at: t.At, to: t.To, reason: t.Reason, evidence: e, oldest: t.At}
 	if !e.Window.End.IsZero() {
-		// The sustained period and the baseline carry data from earlier windows.
-		x.oldest = e.Window.End.Add(-e.Sustained - time.Duration(float64(e.Samples)*e.Window.Seconds*float64(time.Second)))
+		x.oldest = r.reach(e)
 	}
 	now := r.open()
 	switch {
@@ -302,13 +301,7 @@ func (s *Service) expire(now time.Time) {
 				}
 			}
 		}
-		// The evaluator holds the newest window and its baseline. A gap this long ends both anyway.
-		if !r.lastInput.After(limit) {
-			r.eval.Rates = nil
-			if !r.eval.Evidence.Window.End.IsZero() {
-				r.eval.Evidence = alerts.Evidence{}
-			}
-		}
+		r.forget(limit.Add(1)) // what is exactly this old goes too
 	}
 }
 
