@@ -1,6 +1,8 @@
 'use strict';
 const { test } = require('node:test'), assert = require('node:assert/strict');
-require('../../../read-api/tests/client.test.js'); // the shared client has no browser suite of its own
+// The shared files have no browser suite of their own.
+require('../../../read-api/tests/client.test.js');
+require('../../../read-api/tests/decode.test.js');
 const M = require('../model.js');
 const T = Date.parse('2026-12-01T14:00:00Z'), S = '0'.repeat(31) + '1';
 const status = { now_utc: '2026-12-01T14:00:20Z', capabilities: { rankings: 'available' }, retention: { summary_seconds: 2592000, detail_seconds: 86400 }, limits: { windows_page: 5000, detail_range_seconds: 86400 } };
@@ -48,19 +50,6 @@ test('rankings: hidden without the right, limited to a day and to kept records',
   assert.equal(ask('available', 60).shortened, false); assert.equal(ask('available', 1440).shortened, true);
 });
 
-test('decoding: needs a share, a sample, time and more than one burst', () => {
-  const judge = list => M.decoding(rows(list));
-  assert.equal(judge(all(10, [20, 1])).sustained, true); // exactly 5%
-  assert.equal(judge([...all(9, [20, 1]), [21, 1]]).sustained, false); // just below
-  assert.equal(judge(all(9, [20, 2])), null); // too short
-  assert.equal(judge(all(20, [2, 1])), null); // too few datagrams
-  assert.equal(judge([...all(9, [10, 0]), [10, 10]]).sustained, false); // one burst
-  assert.equal(judge([...all(5, [20, 2]), ...all(5, [20, 2, 1])]), null); // broken by a gap
-  assert.equal(judge([...all(600, [20, 0]), ...all(10, [20, 2])]).sustained, true); // recent, not diluted by the day
-  assert.equal(judge([...all(10, [20, 2]), ...all(10, [20, 0])]).sustained, false); // over
-  assert.equal(M.decoding(rows(all(10, [20, 2])), { ...M.DEFAULTS, decodeShare: 0.2 }).sustained, false); // configurable
-});
-
 test('volume: a ratio only against a comparable baseline', () => {
   assert.equal(M.change(side(600), side(400)).ratio, 1.5);
   assert.equal(M.change(side(300, 0, 3300), side(300, 0, 3300)).ratio, 1);
@@ -85,6 +74,14 @@ test('findings: the most urgent leads, unknown is never healthy', () => {
   assert.deepEqual(codes({ freshness: stale, now: none }), ['bad:data_stopped']);
   assert.deepEqual(codes({ freshness: stale, now: none, live: false }), ['bad:data_stopped', 'warn:range_unknown']);
   assert.deepEqual(codes({ now: side(600, 0, 3400, { rows: rows(all(10, [20, 2])), coverage: { state: 'partial', reasons: ['missing'] } }) }), ['warn:missing_templates', 'warn:time_missing', 'info:volume_changed']);
+});
+
+test('findings: decode evidence states its time, and silence is not recovery', () => {
+  const find = list => M.findings({ freshness: { state: 'fresh' }, live: true, before: side(420), now: side(420, 0, 3600, { rows: rows(list) }) })[0];
+  const now = find(all(10, [20, 2])), later = find([...all(10, [20, 2]), ...all(20, [0, 0])]);
+  assert.deepEqual([now.code, now.quiet], ['missing_templates', false]);
+  assert.deepEqual([later.code, later.quiet, later.to, later.seconds], ['missing_templates', true, T + 10 * M.MIN, 600]);
+  assert.equal(find(all(10, [10, 11])).code, 'inconsistent_counts');
 });
 
 test('settled: only the minute still on its way is left off', () => {

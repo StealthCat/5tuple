@@ -1,10 +1,10 @@
 // The overview's rules. No DOM and no network. Times are ms, counters BigInt.
 const OverviewModel = (() => {
   'use strict';
+  const Decode = typeof FlowDecode === 'undefined' ? require('../../read-api/decode.js') : FlowDecode;
   const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
-  /* Defaults, all configurable. They pick what to mention first and prove nothing.
-     The decode formula is the one of services/alerts. */
-  const DEFAULTS = { decodeShare: 0.05, decodeDatagrams: 100, decodeSeconds: 600, decodeWindows: 3, volumeRatio: 1.5, volumeRecords: 100, coverage: 0.9 };
+  // Defaults, all configurable. They pick what to mention first and prove nothing.
+  const DEFAULTS = { ...Decode.DEFAULTS, volumeRatio: 1.5, volumeRecords: 100, coverage: 0.9 };
   const DIMENSIONS = [
     { key: 'dst_port', title: 'Destination ports' },
     { key: 'protocol', title: 'Protocols' },
@@ -69,24 +69,6 @@ const OverviewModel = (() => {
     return { ratio: perSecond(now.data.totals) / perSecond(before.data.totals) };
   }
 
-  // Decode problems over the newest unbroken stretch that is long enough to judge. Null if there is none.
-  function decoding(rows, o = DEFAULTS) {
-    let accepted = 0n, bad = 0n, missing = 0n, seconds = 0, affected = 0, n = 0;
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const r = rows[i], c = r.counts;
-      if (n && Date.parse(rows[i + 1].start_utc) - Date.parse(r.end_utc) >= 1000) return null;
-      const problems = BigInt(c.invalid) + BigInt(c.missing_template);
-      accepted += BigInt(c.datagrams) - BigInt(c.rejected); bad += problems; missing += BigInt(c.missing_template);
-      seconds += r.covered_seconds; n++;
-      if (problems > 0n) affected++;
-      if (accepted >= BigInt(o.decodeDatagrams) && seconds >= o.decodeSeconds && n >= o.decodeWindows) {
-        const share = Number(bad) / Number(accepted);
-        return { share, seconds, sustained: share >= o.decodeShare && affected >= o.decodeWindows, templates: missing * 2n >= bad };
-      }
-    }
-    return null;
-  }
-
   /* What to look at, most urgent first. The first entry leads the page.
      problem: why status or windows failed. now and before: {q, data}. live: the range follows the clock. */
   function findings({ problem, freshness, now, before, live }, o = DEFAULTS) {
@@ -100,8 +82,10 @@ const OverviewModel = (() => {
       if (!(live && freshness.state === 'stale')) add('warn', 'range_unknown');
       return out;
     }
-    const d = decoding(data.rows, o);
-    if (d?.sustained) add('warn', d.templates ? 'missing_templates' : 'unreadable_input', d);
+    const d = Decode.judge(data.rows, o);
+    // Evidence older than the newest window: nothing usable has arrived since, so it may or may not continue.
+    if (d?.inconsistent) add('warn', 'inconsistent_counts', d);
+    else if (d?.sustained) add('warn', d.templates ? 'missing_templates' : 'unreadable_input', { ...d, quiet: Date.parse(data.rows.at(-1).end_utc) > d.to });
     const reasons = data.coverage.reasons;
     if (reasons.includes('missing')) add('warn', 'time_missing', { seconds: Math.max(0, Math.round((q.to - q.from) / 1000 - data.totals.covered_seconds)) });
     if (idle(data.totals.counts)) add('info', 'idle');
@@ -152,6 +136,6 @@ const OverviewModel = (() => {
       clear: () => kept.clear()
     };
   }
-  return { MIN, HOUR, DAY, DEFAULTS, DIMENSIONS, COMPARE, utc, windowsQuery, priorQuery, rankings, change, decoding, findings, perSecond, averaged, busiest, settled, backoff, same, narrow, widen, label, memory };
+  return { MIN, HOUR, DAY, DEFAULTS, DIMENSIONS, COMPARE, utc, windowsQuery, priorQuery, rankings, change, findings, perSecond, averaged, busiest, settled, backoff, same, narrow, widen, label, memory };
 })();
 if (typeof module !== 'undefined') module.exports = OverviewModel;

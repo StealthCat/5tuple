@@ -10,13 +10,13 @@ Also: [desktop, dark](screenshots/desktop-dark.png), [phone, dark](screenshots/p
 
 ## Try it
 
-From `mocks/api`, then open <http://127.0.0.1:8088/pages/overview/preview.html>. Add `-scenario aggregate`, `gaps`, `stale` and so on for other states.
+From `mocks/api`, then open <http://127.0.0.1:8088/shell/live.html>. Add `-scenario aggregate`, `gaps`, `stale` and so on for other states.
 
 ```sh
 go run . -static ../../dashboard
 ```
 
-`preview.html` stands in for the live shell page until that exists. Opened from disk it can't make requests and says so.
+[`shell/live.html`](../../shell/live.html) is the live page. `preview.html` is a small stand-in for the shell, used by the tests. Opened from disk, neither can make requests, and both say so.
 
 ## Use it from the shell
 
@@ -38,18 +38,33 @@ overview.filter();             // for the investigation page
 | Finding | Shown when |
 |---|---|
 | Not reachable, signed out, no data yet, data stopped | the service says so |
-| Decoding problems | at least 5% of accepted datagrams in the newest unbroken stretch of 10 minutes or more, with 100 datagrams and problems in 3 rows |
+| Decoding problems | at least 5% of accepted datagrams in the newest unbroken stretch of 10 minutes or more, with 100 datagrams and problems in 3 rows. The page gives the time of that evidence, and says so if nothing usable has arrived since |
+| Contradicting counts | a window reports more problems than accepted datagrams |
 | Missing time | the service reports a gap |
 | Changed volume | 1.5 times up or down, with both periods 90% covered, 100 records in the earlier one, and sampling information in both or neither |
 
 These are starting points, not proof of a fault. Equal sampling can't be proven from windows, so changed volume is never a warning.
+
+## Shared decode rule
+
+`read-api/decode.js` holds the rule for decoding problems, for this page and the collector page. It uses no DOM and no network.
+
+```js
+FlowDecode.DEFAULTS            // { decodeShare: 0.05, decodeDatagrams: 100, decodeSeconds: 600, decodeWindows: 3 }
+FlowDecode.judge(rows, limits) // window rows, oldest first; to judge an earlier time, pass the rows up to it
+// null                                   too little evidence
+// { inconsistent: true, from, to }       a row reports more problems than accepted datagrams
+// { share, sustained, templates, seconds, from, to, last }
+```
+
+`from` and `to` bound the evidence, and `last` is the end of the newest row with a problem. Missing time and a change of source end a stretch. Time without accepted datagrams adds nothing, so silence never prolongs a problem or proves recovery.
 
 ## Rules it keeps
 
 - **Unknown is never zero.** Missing time is marked and stays out of averages. A minute still on its way is left off.
 - **Everything is observed.** Nothing is estimated or scaled up for sampling.
 - **One newest answer.** A new range cancels the old requests, and late answers are dropped. Old numbers never appear under a new range.
-- **A failed refresh keeps the old data, marked.** Losing the session or access removes it at once.
+- **A failed refresh keeps the old data, marked.** Losing the session or access removes it at once. A sign-out noticed by any request wins over every other answer and cancels the rest.
 - **Filters stay in memory.** They can hold addresses, so they never reach the URL, history or storage. A reload clears them.
 - **It asks only when needed:** once a minute while live and visible. Failed requests are repeated after 15 seconds, then less often, and never earlier than the service allows.
 - **Without the right to detail**, rankings are hidden and never requested.
@@ -66,7 +81,7 @@ Requests use 5-minute rows above one day and hourly rows above a week. Rankings 
 From `dashboard/`. The browser checks need Playwright and use no network.
 
 ```sh
-node --test pages/overview/tests/model.test.js   # also runs the client's tests
+node --test pages/overview/tests/model.test.js   # also runs the tests in read-api/
 node pages/overview/tests/browser.js             # --update refreshes the screenshots
 ```
 

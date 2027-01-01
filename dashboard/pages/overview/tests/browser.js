@@ -1,5 +1,5 @@
 'use strict';
-/* Drives preview.html in Chromium without a network. Answers come from answers.json, recorded from the synthetic mock.
+/* Drives preview.html and the shell's live.html in Chromium without a network. Answers come from answers.json, recorded from the synthetic mock.
    node pages/overview/tests/browser.js            replay
    node pages/overview/tests/browser.js --update   also refresh ../screenshots
    MOCK=http://127.0.0.1:8088 node …               ask the running mock instead and record its answers again */
@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
 const root = path.join(__dirname, '../../..'), file = path.join(__dirname, 'answers.json'), shots = path.join(__dirname, '../screenshots');
 const mock = process.env.MOCK, update = process.argv.includes('--update');
 const book = mock ? { answers: {}, bodies: [] } : JSON.parse(fs.readFileSync(file, 'utf8'));
-const ORIGIN = 'http://flowwatch.test', PAGE = ORIGIN + '/pages/overview/preview.html';
+const ORIGIN = 'http://flowwatch.test', PAGE = ORIGIN + '/pages/overview/preview.html', LIVE = ORIGIN + '/shell/live.html';
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 const MIN = 60000, T0 = Date.parse('2026-12-01T14:00:20Z');
 
@@ -37,9 +37,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
 
   /* A page with a fake API. api.scenario and api.minutes can change at any time.
      api.edit(op, body, answer) may change or replace an answer, or wait first. api.down makes the service unreachable. */
-  async function visit({ scenario = 'healthy', hash = '', skew = 0, edit, ready = true, ...options } = {}) {
+  async function visit({ scenario = 'healthy', hash = '', skew = 0, edit, ready = true, url = PAGE, down = false, ...options } = {}) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options });
-    const page = await context.newPage(), api = { scenario, minutes: 0, edit, down: false, calls: [], problems: [] };
+    const page = await context.newPage(), api = { scenario, minutes: 0, edit, down, calls: [], problems: [] };
     page.on('pageerror', e => api.problems.push(e.message));
     page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) api.problems.push(m.text()); if (/192\.0\.2|2001:db8/.test(m.text())) api.problems.push('address in console'); });
     await page.route('**/*', async route => {
@@ -60,12 +60,12 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       } catch (e) { api.problems.push(e.message); }
     });
     await page.clock.install({ time: T0 + skew });
-    await page.goto(PAGE + hash);
+    await page.goto(url + hash);
     const t = {
       page, api,
       text: (sel = 'main') => page.innerText(sel), lead: () => page.innerText('.ov-lead h2'),
       count: op => api.calls.filter(c => c.op.startsWith(op)).length,
-      settled: () => until(async () => await page.getAttribute('#page > .fw-stack', 'aria-busy') === 'false' && !/^Loading/.test(await t.lead()) && !await page.locator('.fw-loading').count(), 'page to load'),
+      settled: () => until(async () => await page.getAttribute(':is(#page, #overview) > .fw-stack', 'aria-busy') === 'false' && !/^Loading/.test(await t.lead()) && !await page.locator('.fw-loading').count(), 'page to load'),
       // Time passes for the browser and the service alike.
       async pass(minutes) { api.minutes += minutes; await page.clock.runFor(minutes * MIN + 1000); },
       async leadIs(re) { await until(async () => re.test(await t.lead()), re + ', got ' + await t.lead()); },
@@ -228,6 +228,29 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       t.api.scenario = 'healthy'; await t.page.selectOption('#preset', '15'); await t.settled(); // someone else may have signed in
       assert.doesNotMatch(await t.text('.top'), /✕/); assert.ok(t.api.calls.filter(c => c.op.startsWith('rankings')).slice(-3).every(c => !c.body.filter));
     }],
+    ['signing out wins over every other answer', async open => {
+      const out = { status: 401, data: { error: 'sign_in_required' } }, no = { status: 403, data: { error: 'forbidden' } }, bad = { status: 503, data: { error: 'unavailable' } };
+      const gone = async (t, what) => { await t.leadIs(/Sign in/); assert.doesNotMatch(await t.page.innerHTML('#page'), /192\.0\.2|423|Port 443/, what); assert.ok(await t.page.isHidden('.top'), what); };
+      const rank = d => (op, b) => op.startsWith('rankings') && b.dimension === d;
+      const cases = {
+        '403 then 401': [[rank('dst_port'), no], [rank('address'), out]], '401 then 403': [[rank('dst_port'), out], [rank('address'), no]],
+        'windows 503': [[(op, b) => op.startsWith('windows') && newest(b), bad], [rank('address'), out, true]], 'windows 403': [[(op, b) => op.startsWith('windows') && newest(b), no], [rank('address'), out, true]],
+        'comparison': [[(op, b) => op.startsWith('windows') && !newest(b), out]], 'a sibling still waiting': [[rank('dst_port'), null, true], [rank('address'), out]]
+      };
+      for (const [name, rules] of Object.entries(cases)) {
+        const t = await open(), held = []; await t.page.click('.ov-item:has-text("192.0.2.14")'); await t.settled();
+        t.api.edit = async (op, body, ask) => { const rule = rules.find(([when]) => when(op, body)); if (rule?.[2]) await new Promise(r => held.push(r)); return rule?.[1] ?? ask(); };
+        t.api.minutes++; await t.page.clock.runFor(42000); // just past the minute, so nothing held has timed out
+        if (name.startsWith('windows')) { await until(() => held.length, name); await t.leadIs(name.endsWith('503') ? /not available/ : /have access/); held.pop()(); }
+        await gone(t, name);
+        held.forEach(r => r()); await t.page.clock.runFor(20000); await new Promise(r => setTimeout(r, 60)); await gone(t, name + ', later'); // a late success restores nothing
+        t.api.edit = undefined; await t.page.selectOption('#preset', '15'); await t.settled(); assert.doesNotMatch(await t.text('.top'), /✕/, name);
+      }
+      // An answer for a range that is no longer asked for says nothing about this one.
+      const g = gate((op, body) => op.startsWith('windows') && minutesOf(body) === 15), t = await open({ edit: async (...a) => { const r = await g.edit(...a); return a[0].startsWith('windows') && minutesOf(a[1]) === 15 ? out : r; } });
+      await t.page.selectOption('#preset', '15'); await until(() => g.held.length === 2, 'old range'); await t.page.selectOption('#preset', '60'); await t.settled(); g.held.forEach(r => r()); await new Promise(r => setTimeout(r, 60));
+      assert.match(await t.lead(), /Nothing unusual/);
+    }],
     ['rankings refused or failing leave the rest alone', async open => {
       const refused = await open({ edit: async (op, body, ask) => op.startsWith('rankings') ? { status: 403, data: { error: 'forbidden' } } : ask() });
       assert.ok(await refused.page.isHidden('.top')); assert.match(await refused.lead(), /Nothing unusual/);
@@ -238,7 +261,11 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const louder = await open({ edit: alter((op, b) => op.startsWith('windows') && !newest(b), d => { d.totals.counts.records = '200'; }) });
       await louder.leadIs(/Traffic is 2\.1 times the previous period/); assert.match(await louder.text('.ov-lead'), /can be normal/); assert.match(await louder.text('.ov-lead'), /Investigate/);
       const broken = await open({ edit: alter((op, b) => op.startsWith('windows') && newest(b), d => { for (const r of d.rows) Object.assign(r.counts, { datagrams: '20', rejected: '0', missing_template: '2' }); }) });
-      await broken.leadIs(/could not be decoded/); assert.match(await broken.text('.ov-lead'), /10% of datagrams in the latest 10 min/);
+      await broken.leadIs(/could not be decoded/); assert.match(await broken.text('.ov-lead'), /10% of datagrams between 1 Dec, 13:50 UTC and 1 Dec, 14:00 UTC/);
+      const quiet = await open({ edit: alter((op, b) => op.startsWith('windows') && newest(b), d => { d.rows.forEach((r, i) => Object.assign(r.counts, { datagrams: i < 40 ? '20' : '0', rejected: '0', invalid: '0', missing_template: i < 40 ? '2' : '0' })); }) });
+      await quiet.leadIs(/could not be decoded/); assert.match(await quiet.text('.ov-lead'), /13:40 UTC.*unknown whether this continues/s);
+      const odd = await open({ edit: alter((op, b) => op.startsWith('windows') && newest(b), d => { Object.assign(d.rows.at(-1).counts, { datagrams: '10', rejected: '0', missing_template: '11' }); }) });
+      await odd.leadIs(/contradict each other/); assert.match(await odd.text('.collector'), /Counts contradict/); assert.doesNotMatch(await odd.text('#page'), /110%/);
     }],
     ['nothing is called unusual or fine before the comparison is in', async open => {
       const g = gate((op, body) => op.startsWith('windows') && !newest(body)), t = await open({ edit: g.edit, ready: false });
@@ -272,6 +299,45 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['text from the service is only ever text', async open => {
       const t = await open({ edit: alter((op, b) => op.startsWith('rankings') && b.dimension === 'address', d => { d.items[0].key = '<img src=x onerror=alert(1)>'; }) });
       assert.match(await t.text('.top'), /<img src=x/); assert.equal(await t.page.locator('.top img').count(), 0);
+    }],
+    ['live shell: shows both profiles by the service clock', async open => {
+      for (const [scenario, skew, width] of [['healthy', -1, 1280], ['healthy', 1, 390], ['aggregate', 0, 1280], ['viewer', 0, 1280]]) {
+        const t = await open({ url: LIVE, scenario, skew: skew * 60 * MIN, viewport: { width, height: 900 } });
+        assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /Nothing unusual/); assert.equal(await t.page.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
+        await t.pass(1); await until(async () => /13:01–14:01/.test(await t.text('#period')) && /13:01 to 14:01/.test(await t.range()), 'next minute');
+        assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        if (update && width === 1280 && scenario === 'healthy') { const s = await open({ url: LIVE }); await shoot(s.page, 'live-shell'); }
+      }
+    }],
+    ['live shell: waits for the service and starts by itself', async open => {
+      const t = await open({ url: LIVE, down: true, ready: false }); await t.leadIs(/Can’t reach/);
+      assert.ok(await t.page.isHidden('.controls')); assert.match(await t.text('#period'), /Waiting/);
+      t.api.down = false; await t.page.clock.runFor(16000); await t.settled(); assert.ok(await t.page.isVisible('.controls')); assert.match(await t.lead(), /Nothing unusual/);
+    }],
+    ['live shell: drill-down and Back keep filter, range and other history keys', async open => {
+      const t = await open({ url: LIVE }), p = t.page, state = () => p.evaluate(() => history.state);
+      await p.evaluate(() => history.replaceState({ ...history.state, other: 7 }, ''));
+      await p.click('.ov-item:has-text("192.0.2.14")'); await t.settled(); assert.equal((await state()).other, 7);
+      const target = await p.getAttribute('#drill', 'href'); await p.click('#drill'); await until(async () => /not connected yet/.test(await t.text()), 'other page');
+      assert.ok(p.url().endsWith(target)); assert.doesNotMatch(p.url() + JSON.stringify(await state()), /192\.0/);
+      const n = t.api.calls.length; await t.pass(2); assert.equal(t.api.calls.length, n, 'other pages ask nothing');
+      await p.goBack(); await t.settled(); assert.match(await t.text('.top'), /192\.0\.2\.14 ✕/); assert.match(await t.text('#period'), /Paused.*13:00–14:00/); assert.equal((await state()).other, 7);
+      t.api.scenario = 'signed-out'; await p.click('#toggle'); await t.leadIs(/Sign in/); assert.doesNotMatch(await p.innerHTML('#main'), /192\.0\.2/);
+      t.api.scenario = 'healthy'; await p.goBack(); await t.settled(); assert.doesNotMatch(await t.text('.top'), /✕/);
+    }],
+    ['live shell: another page stops retries, and tidying a link keeps history keys', async open => {
+      const t = await open({ url: LIVE }), p = t.page;
+      t.api.down = true; await t.pass(1); await t.leadIs(/Can’t reach/); await p.click('nav [data-page="collector"]:visible'); await until(async () => /not connected yet/.test(await t.text()), 'other page');
+      const n = t.api.calls.length; await p.clock.runFor(120000); assert.equal(t.api.calls.length, n, 'no retry for a page that is not shown');
+      t.api.down = false; await p.evaluate(() => history.replaceState({ ...history.state, other: 7 }, '', '#page=overview')); await p.reload(); await t.settled();
+      assert.match(p.url(), /minutes=60/); assert.equal(await p.evaluate(() => history.state.other), 7);
+    }],
+    ['live shell: only its own policy allows requests, and only to its origin', async open => {
+      const t = await open({ url: LIVE }), policy = f => /Security-Policy" content="([^"]+)"/.exec(fs.readFileSync(path.join(root, 'shell', f), 'utf8'))[1];
+      assert.equal(policy('live.html').replace(" connect-src 'self';", ''), policy('index.html')); assert.doesNotMatch(policy('index.html'), /connect-src/);
+      assert.equal(await t.page.evaluate(() => fetch('http://elsewhere.test/').then(() => 'sent', () => 'blocked')), 'blocked');
+      assert.ok(t.api.problems.some(x => /Security Policy/.test(x)) && !t.api.problems.some(x => /request to/.test(x))); t.api.problems.length = 0;
+      const demo = await open({ url: ORIGIN + '/shell/index.html', ready: false }); assert.match(await demo.text('#source'), /Synthetic demo/); await demo.page.clock.runFor(120000); assert.equal(demo.api.calls.length, 0);
     }],
     ['layout holds from 320 px, in every theme', async open => {
       const views = [['desktop-light', 1280, 'light'], ['desktop-dark', 1280, 'dark'], ['phone-light', 390, 'light'], ['phone-dark', 390, 'dark'], [null, 320, 'light'], [null, 768, 'light'], [null, 1440, 'dark']];

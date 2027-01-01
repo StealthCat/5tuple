@@ -1,7 +1,10 @@
-(() => {
+// The demo, or the live source that live.html loads first.
+const FlowSource = typeof FlowLive === 'undefined' ? FlowDemo : FlowLive;
+const startShell = () => {
   'use strict';
   const $ = id => document.getElementById(id);
-  const { minute, now, pages, defaults, parse, link, formatter, wallTime, instant } = FlowView;
+  const now = FlowSource.now ?? FlowView.now;
+  const { minute, pages, defaults, parse, link, formatter, wallTime, instant } = FlowView;
   const drawer = $('drawer'), picker = $('picker'), preset = $('preset'), zone = $('zone');
   const start = $('start'), end = $('end');
   let view, shownEnd, editingZone;
@@ -24,11 +27,12 @@
       location.replace(location.href.split(/[?#]/)[0] + hash);
       return false;
     }
-    if (location.hash !== hash) history.replaceState(null, '', hash);
+    if (location.hash !== hash) history.replaceState(history.state, '', hash);
     return true;
   }
 
   function freshness() {
+    if (!$('fresh')) return; // the live pages show the freshness of the stored data
     const stale = Date.now() - shownEnd * minute > 3 * minute;
     const label = stale ? 'Stale view' : 'Fresh view';
     if ($('fresh').textContent === label) return;
@@ -55,7 +59,7 @@
       if (a.closest('nav') && view.page === a.dataset.page) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     }
-    FlowDemo.draw(view, shownEnd);
+    FlowSource.draw(view, shownEnd);
     freshness();
   }
 
@@ -64,7 +68,7 @@
     if (link(next) !== link(view)) {
       // A drill freezes the old viewport too, so Back recovers the exact spike.
       const previous = drill ? { ...view, end: shownEnd } : view;
-      history.replaceState({ focus: drill ? 'drill' : origin === $('details') ? 'details' : 'title' }, '', link(previous));
+      history.replaceState({ ...history.state, focus: drill ? 'drill' : origin === $('details') ? 'details' : 'title' }, '', link(previous));
       history.pushState(null, '', link(next));
     }
     view = next;
@@ -80,7 +84,7 @@
     if (!canonicalize()) return;
     const modal = document.querySelector('dialog[open]');
     const focus = history.state?.focus;
-    const target = ['drill', 'details'].includes(focus) ? $(focus) : $('title');
+    const target = (['drill', 'details'].includes(focus) && $(focus)) || $('title');
     render();
     if (modal) {
       modal.addEventListener('close', () => target.focus(), { once: true });
@@ -197,7 +201,10 @@
     else freshness();
   }
   if (!canonicalize()) return;
+  document.querySelector('.controls').hidden = false; // live.html hides them until the service clock is known
   render();
   setInterval(tick, 1000);
   document.addEventListener('visibilitychange', tick);
-})();
+};
+if (FlowSource.start) FlowSource.start().then(startShell);
+else startShell();

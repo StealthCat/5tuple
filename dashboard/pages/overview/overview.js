@@ -1,4 +1,4 @@
-/* Live overview. Needs ui/ui.js, shell/view.js, charts/model.js, charts/chart.js, read-api/client.js and model.js.
+/* Live overview. Needs ui/ui.js, shell/view.js, charts/model.js, charts/chart.js, read-api/client.js, read-api/decode.js and model.js.
    See README.md for the interface the shell uses. */
 const FlowOverview = (() => {
   'use strict';
@@ -37,15 +37,17 @@ const FlowOverview = (() => {
     nothing_stored: () => ['No data has arrived yet', 'Nothing is stored. Check that the collector is running and receives traffic.'],
     data_stopped: (f, c) => ['Data stopped arriving', 'The newest window ended ' + c.stamp(f.last) + '. The time since then is unknown, not idle.'],
     range_unknown: () => ['Nothing is known about this range', 'No window covers it. That is not the same as no traffic.'],
-    missing_templates: f => ['Some datagrams could not be decoded', share(f) + ' had no template yet. Records in them are not counted.'],
-    unreadable_input: f => ['Some datagrams could not be read', share(f) + ' were invalid. Records in them are not counted.'],
+    missing_templates: (f, c) => ['Some datagrams could not be decoded', evidence(f, c, 'had no template yet')],
+    unreadable_input: (f, c) => ['Some datagrams could not be read', evidence(f, c, 'were invalid')],
+    inconsistent_counts: (f, c) => ['Collector counts contradict each other', 'A window from ' + c.stamp(f.from) + ' reports more problems than datagrams. Decoding can’t be judged.'],
     time_missing: f => ['Part of this range is missing', F.duration(f.seconds) + ' without data. Traffic in that time is unknown.'],
     idle: () => ['No traffic was exported', 'The collector ran and received no datagrams in the covered time.'],
     volume_changed: (f, c) => f.why === 'was_idle' ? ['Traffic resumed', c.compare + ' had no records.']
       : [f.ratio > 1 ? 'Traffic is ' + times(f.ratio) + ' the ' + c.compare.toLowerCase() : 'Traffic is down to ' + F.percent(f.ratio, 1) + ' of the ' + c.compare.toLowerCase(), 'This can be normal. Changed sampling can cause it too.'],
     nothing_unusual: () => ['Nothing unusual in this range', 'Collection is current and no limit was crossed. That does not prove the network is safe.']
   };
-  const share = f => F.percent(f.share, 1) + ' of datagrams in the latest ' + F.duration(f.seconds);
+  const evidence = (f, c, what) => F.percent(f.share, 1) + ' of datagrams between ' + c.stamp(f.from) + ' and ' + c.stamp(f.to) + ' ' + what + '. Records in them are not counted.' +
+    (f.quiet ? ' No accepted datagrams have arrived since, so it is unknown whether this continues.' : '');
   const times = r => r.toLocaleString('en-US', { maximumFractionDigits: 1 }) + ' times';
   const NO_CHANGE = {
     off: '', overlap: 'The range is too long for this comparison.', expired: 'The earlier period is no longer fully kept.', failed: 'The earlier period could not be loaded.',
@@ -148,8 +150,12 @@ const FlowOverview = (() => {
     }
 
     async function job(signal, still) {
+      // Signing out counts at once, whichever request notices it and whatever the others return.
+      const asking = [], ask = promise => { const p = promise.then(r => { if (r.kind === 'signed_out' && still()) failed(r); return r; }); asking.push(p); return p; };
+      // After another failure, stay the current job until every request has ended, so a later sign-out still counts.
+      const fail = async r => { failed(r); await Promise.all(asking); };
       const mine = { key: key(view), filter }, asked = view;
-      const s = await readStatus(signal);
+      const s = await ask(readStatus(signal));
       if (!still()) return;
       if (!s.ok) return failed(s);
       const state = status.capabilities.summary_windows;
@@ -165,17 +171,17 @@ const FlowOverview = (() => {
       const wanted = M.rankings(status, start, to);
       mine.ranks = { ...wanted, lists: [] };
       if (!q) return done(mine, end);
-      const before = x => { const p = M.priorQuery(x, compare, status); return p.q ? { ...p, answer: api.windows(p.q.body, signal) } : p; };
-      const lists = !wanted.range ? [] : M.DIMENSIONS.map(d => api.rankings({ range: wanted.range, dimension: d.key, limit: 5, ...(Object.keys(filter).length && { filter }) }, signal));
-      let prior = before(q), r = await api.windows(q.body, signal);
+      const before = x => { const p = M.priorQuery(x, compare, status); return p.q ? { ...p, answer: ask(api.windows(p.q.body, signal)) } : p; };
+      const lists = !wanted.range ? [] : M.DIMENSIONS.map(d => ask(api.rankings({ range: wanted.range, dimension: d.key, limit: 5, ...(Object.keys(filter).length && { filter }) }, signal)));
+      let prior = before(q), r = await ask(api.windows(q.body, signal));
       if (!still()) return;
       if (r.ok && r.data.next_cursor) {               // unusually short windows: one page of 5-minute rows instead
         q = M.windowsQuery(start, to, source, status, false);
         prior = before(q);
-        r = await api.windows(q.body, signal);
+        r = await ask(api.windows(q.body, signal));
         if (!still()) return;
       }
-      if (!r.ok) return failed(r);
+      if (!r.ok) return fail(r);
       mine.now = { q, data: r.data };
       mine.before = prior.answer ? { why: 'loading' } : { why: prior.why };
       if (shown.key === mine.key && shown.ranks?.lists.length && M.same(shown.filter, mine.filter)) mine.ranks.lists = shown.ranks.lists;
@@ -184,13 +190,12 @@ const FlowOverview = (() => {
       if (prior.answer) {
         const p = await prior.answer;
         if (!still()) return;
-        if (CLEAR.includes(p.kind)) return failed(p);
+        if (p.kind === 'denied') return fail(p);
         mine.before = p.ok && !p.data.next_cursor ? { q: prior.q, data: p.data, shift: prior.shift } : { why: 'failed' };
       }
       const got = await Promise.all(lists);
       if (!still()) return;
-      const refused = got.find(x => CLEAR.includes(x.kind));
-      if (refused?.kind === 'signed_out') return failed(refused);
+      const refused = got.some(x => x.kind === 'denied');
       mine.ranks = refused ? { show: false, lists: [] } : { ...wanted, lists: got.map((x, i) => ({ ...M.DIMENSIONS[i], ...x })) };
       for (const x of got) if (x.retryAfter) notBefore = Math.max(notBefore, ticks() + x.retryAfter * 1000);
       done(mine, end);
@@ -200,6 +205,7 @@ const FlowOverview = (() => {
 
     function failed({ kind, retryAfter }) {
       const clear = CLEAR.includes(kind);
+      if (kind === 'signed_out') jobs.stop(); // cancels the other requests, and nothing they return counts
       if (clear) { status = null; filter = {}; memory.clear(); zoom = null; }
       if (retryAfter) notBefore = ticks() + retryAfter * 1000;
       statusAt = -Infinity;
@@ -275,7 +281,7 @@ const FlowOverview = (() => {
       if (f.code === 'nothing_stored') return outside('Open setup', links.setup);
       if (s.problem) return f.code === 'denied' || notBefore > ticks() ? [] : [button('Try again', tryNow)];
       if (f.code === 'data_stopped' && Number.isFinite(f.last)) return [link('Show the last data', { ...view, end: Math.floor(f.last / M.MIN) })];
-      if (['missing_templates', 'unreadable_input', 'time_missing'].includes(f.code)) return [link('Collection details', { ...view, page: 'collector' })];
+      if (['missing_templates', 'unreadable_input', 'inconsistent_counts', 'time_missing'].includes(f.code)) return [link('Collection details', { ...view, page: 'collector' })];
       if (f.code === 'volume_changed') return [link('Investigate', target())];
       return [];
     }
@@ -373,13 +379,13 @@ const FlowOverview = (() => {
       badge.className = 'fw-badge ' + cls;
       put(badge, UI.icon(icon), text);
       const counts = data?.totals.counts, accepted = counts && BigInt(counts.datagrams) - BigInt(counts.rejected), bad = counts && BigInt(counts.invalid) + BigInt(counts.missing_template);
-      const judged = data && M.decoding(data.rows, limits), row = (name, value) => el('div', '', el('dt', '', name), el('dd', '', value));
+      const judged = data && FlowDecode.judge(data.rows, limits), row = (name, value) => el('div', '', el('dt', '', name), el('dd', '', value));
       put(facts,
         row('Newest data', !f ? F.count(null) : f.lag_seconds === null ? 'None' : ago(f.lag_seconds)),
         row('Time covered', data ? F.percent(Math.min(data.totals.covered_seconds, (s.now.q.to - s.now.q.from) / 1000), (s.now.q.to - s.now.q.from) / 1000) : F.count(null)),
         row('Datagrams', F.count(counts ? BigInt(counts.datagrams) : null)),
         row('Refused by sender check', F.count(counts ? BigInt(counts.rejected) : null)),
-        row('Not decoded', !counts ? F.count(null) : F.count(bad) + (accepted > 0n ? ' (' + F.percent(bad, accepted) + ')' : '')),
+        row('Not decoded', !counts ? F.count(null) : bad > accepted || judged?.inconsistent ? 'Counts contradict' : F.count(bad) + (accepted > 0n ? ' (' + F.percent(bad, accepted) + ')' : '')),
         data && !judged && data.coverage.state !== 'none' ? row('Decoding check', 'Too little recent data') : null);
       if (view && !more.firstChild) more.append(link('Collection details', { ...view, page: 'collector' }));
       if (view) more.firstChild.href = FlowView.link({ ...view, page: 'collector' });
