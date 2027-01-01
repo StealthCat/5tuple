@@ -104,7 +104,9 @@ This deletes every window of every source that ended at or before `TIME`, and a 
 - It refuses a missing file and a `TIME` in the future. An earlier `TIME` than before changes nothing.
 - If another program is writing, it waits up to five seconds at each step, then refuses. It does not notice a program that is idle.
 - Before it reports success, it reads back the mark and checks that no window or problem count is left up to it. It refuses a copy that fails this check, also for an earlier `TIME`.
-- **A run that was killed or cut off leaves either the original or the finished copy,** and nothing tells you which. After that, and after any error, discard the copy and the files that start with its name, and start from a new one.
+- **A run that was killed or cut off leaves either the original or the finished copy,** and nothing tells you which. After that, and after any error, never use that copy again.
+- **Give every attempt its own new, private directory,** with nothing else in it. To discard a copy, first stop everything that uses it, and check that it has stopped. Then delete only that file, which this attempt created, and by their exact names its `-journal`, `-wal` and `-shm` files. Never delete by wildcard or by the start of a name, because a backup can share it.
+- Keep the source backup, other attempts and any record of used attempts. If you are not sure that a copy belongs to this attempt, delete nothing: set it aside and do not use it again.
 
 No other FlowWatch program runs this command. Until recovery is approved, use it on synthetic files only.
 
