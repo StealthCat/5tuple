@@ -4,7 +4,28 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { format } = require('../ui.js');
+const { windowTrace } = require('../graphics.js');
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+
+test('offline viewer embeds the same tokens, motion and graphics without a build', () => {
+  const viewer = read('../index.html').replaceAll('\r', '');
+  const components = read('components.css');
+  for (const part of [read('tokens.css'), read('graphics.js'), components.slice(components.indexOf('.fw-spark {'), components.indexOf('.fw-legend {'))]) {
+    assert.ok(part.length > 0 && viewer.includes(part.trim().replaceAll('\r', '')));
+  }
+});
+
+test('sparkline uses elapsed time, exact rates and a new subpath after a gap', () => {
+  const rows = [{ start: 0, end: 5, count: 0 }, { start: 5, end: 15, count: 20 }, { start: 18, end: 20, count: 2 }];
+  const rate = row => row.count / (row.end - row.start);
+  assert.deepEqual(windowTrace(rows, 0, 20, rate), {
+    peak: 2, path: 'M0.00 28.00H25.00L25.00 2.00H75.00M90.00 15.00H100.00'
+  });
+  assert.equal(windowTrace(rows, 0, 20, () => 0).peak, 0);
+  assert.equal(windowTrace([], 0, 20, rate), null);
+  assert.equal(windowTrace(rows, 0, 20, () => NaN), null);
+  assert.equal(windowTrace(rows, 0, 0, rate), null);
+});
 
 function tokens(css) {
   const out = {};
