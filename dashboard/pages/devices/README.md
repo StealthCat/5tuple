@@ -35,14 +35,24 @@ Addresses are never joined, even if they share a name. That includes the IPv4 an
 - Counts are exact and as observed. Sampled traffic is marked and never scaled up. "Not reported" is not zero.
 - A record counts for both of its addresses. Records from an address to itself count twice in "Sent and received".
 - Missing time is hatched and never drawn as idle.
+- An address without records reads "Unknown" if nothing is known about the range, "None seen" if only a part is known, and "0 records" only if all of it is known.
 - The list holds at most the 100 highest addresses and says how many are left out. A network filter matches either side of a record, so the page hides the other sides.
 - The chart of one address shows all its traffic. The API can't narrow it by other filters. Peers and protocols do follow them.
+
+## When access ends
+
+The page reads the status before every request for records. The shell also calls `revalidate()` with its look at the session, every 30 seconds and on return to the tab, for live and paused ranges. That reads only the status, one check at a time, and never extends the session.
+
+- **Access confirmed:** nothing changes.
+- **Access gone, or the status can't be read,** also because of an outage: addresses, names, selection and pending answers are cleared. The time range stays. Nothing is asked for again until a person presses **Try again**, changes the view or opens the page anew.
+
+A stored policy that withdraws detail is noticed only once the service reports it in the status (#173).
 
 ## Use it in a shell
 
 **Devices** in the [live shell](../../shell/README.md#live-page) uses this page ([desktop](screenshots/shell-desktop.png), [phone](screenshots/shell-phone.png)). `shell/live.js` connects it to the shared clock, selection, session and time range.
 
-`FlowDevices.create(host, { api, session: { status, now }, handoff, investigate, links })` returns `draw(view)` and `leave()`. `handoff` is the shell's [FlowHandoff](../../read-api/handoff.js). Its `device` is the open address. `investigate` opens the flow explorer, like `FlowLive.investigate`. Addresses, names and filters stay in memory. They never reach the URL, the title, browser storage or the console.
+`FlowDevices.create(host, { api, session: { status, now }, handoff, investigate, links })` returns `draw(view)`, `leave()` and `revalidate()`. `handoff` is the shell's [FlowHandoff](../../read-api/handoff.js). Its `device` is the open address. `investigate` opens the flow explorer, like `FlowLive.investigate`. Addresses, names and filters stay in memory. They never reach the URL, the title, browser storage or the console.
 
 ## Checks
 
@@ -53,4 +63,4 @@ node --test pages/devices/tests/model.test.js
 node --require ./tests/offline.js pages/devices/tests/browser.js
 ```
 
-Add `--update` to the second command to write the screenshots. All data is synthetic. [preview.html](preview.html) stands in for the shell. `tests/shell.js` is part of the same run and opens the real live shell with a made-up service: navigation, exact ranges, the keyboard, disabled and unavailable names, and sign-out.
+Add `--update` to the second command to write the screenshots. All data is synthetic. [preview.html](preview.html) stands in for the shell. `tests/shell.js` is part of the same run and opens the real live shell with a made-up service: navigation, exact ranges, the keyboard, disabled and unavailable names, and sign-out. `tests/access.js` is part of it too. It ends access in every way the status can, and compares unknown, partly known and real zeros.
