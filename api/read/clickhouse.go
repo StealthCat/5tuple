@@ -29,6 +29,8 @@ type ClickHouse struct {
 	endpoint, user, password string
 	retention                time.Duration
 	client                   *http.Client
+	// Revision is required before use. A missing verifier blocks all transport.
+	Revision DetailRevision
 }
 
 func NewClickHouse(endpoint, user, password string, retention time.Duration) (*ClickHouse, error) {
@@ -76,7 +78,7 @@ func NewClickHouseWithCA(endpoint, user, password string, retention time.Duratio
 	return &ClickHouse{endpoint, user, password, retention, &http.Client{
 		Transport:     tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
+	}, nil}, nil
 }
 
 func checkDestination(addr string, allowLoopback bool) error {
@@ -218,6 +220,9 @@ func (c *ClickHouse) post(ctx context.Context, sql string, params map[string]str
 	}
 	req.SetBasicAuth(c.user, c.password)
 	req.Header.Set("Content-Type", form.FormDataContentType())
+	if !c.verified(ctx, 0) {
+		return nil, unavailable
+	}
 	res, err := c.client.Do(req)
 	if err != nil {
 		return nil, unavailable

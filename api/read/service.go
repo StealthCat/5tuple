@@ -216,14 +216,25 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 		fail(w, ctx.Err())
 		return
 	}
-	var until time.Time
-	out, err := s.query(ctx, op.ID, p, role, q, page, &until)
+	guard := responseGuard{detail: s.Detail, allowed: s.Auth.Allowed}
+	out, err := s.query(ctx, op.ID, p, role, q, page, &guard)
+	guard.release(ctx, w, p, out, err)
+}
+
+type responseGuard struct {
+	until    time.Time
+	revision uint64
+	detail   *ClickHouse
+	allowed  func(context.Context, auth.Permission) error
+}
+
+func (g responseGuard) release(ctx context.Context, w http.ResponseWriter, p auth.Permission, out object, err error) {
 	var result []byte
 	if err == nil {
 		result, err = json.Marshal(out)
 	}
 	// Never stream a partial response before checking for revocation.
-	if e := s.Auth.Allowed(ctx, p); e != nil {
+	if e := g.allowed(ctx, p); e != nil {
 		fail(w, e)
 		return
 	}
@@ -235,7 +246,12 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 		fail(w, err)
 		return
 	}
-	if !until.IsZero() && !time.Now().Before(until) {
+	// A pending withdrawal may have arrived while the account file was busy.
+	if g.revision != 0 && !g.detail.verified(ctx, g.revision) {
+		fail(w, unavailable)
+		return
+	}
+	if !g.until.IsZero() && !time.Now().Before(g.until) {
 		// A boundary passed during aggregation, serialization or the auth recheck.
 		fail(w, unavailable)
 		return
@@ -243,7 +259,7 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 	w.Write(result)
 }
 
-func (s *service) query(ctx context.Context, op string, perm auth.Permission, role auth.Role, q request, page *page, until *time.Time) (object, error) {
+func (s *service) query(ctx context.Context, op string, perm auth.Permission, role auth.Role, q request, page *page, guard *responseGuard) (object, error) {
 	// The history handle refreshes mutable retention policy on each operation.
 	select {
 	case <-ctx.Done():
@@ -283,17 +299,17 @@ func (s *service) query(ctx context.Context, op string, perm auth.Permission, ro
 	fresh := freshness(st)
 	for _, end := range []time.Time{st.Newest, st.LastReceipt} {
 		if !end.IsZero() {
-			earlierDeadline(until, end.Add(retention))
+			earlierDeadline(&guard.until, end.Add(retention))
 		}
 	}
 	switch op {
 	case "getStatus":
-		return s.status(ctx, role, fresh, retention)
+		return s.status(ctx, role, fresh, retention, &guard.revision)
 	case "queryWindows":
 		if !unknown {
 			trimSummary(&result, q.Range, cutoff)
 			for _, w := range result.Windows {
-				earlierDeadline(until, w.End.Add(retention))
+				earlierDeadline(&guard.until, w.End.Add(retention))
 			}
 		}
 		return s.windows(ctx, q, result, unknown, page, fresh)
@@ -329,11 +345,12 @@ func (s *service) query(ctx context.Context, op string, perm auth.Permission, ro
 	if after != policy {
 		return nil, unavailable
 	}
+	guard.revision = policy.revision
 	kept := rows[:0]
 	for _, row := range rows {
 		if !row.at.Before(policy.floor) {
 			kept = append(kept, row)
-			earlierDeadline(until, row.at.UTC().Truncate(time.Hour).Add(policy.retention))
+			earlierDeadline(&guard.until, row.at.UTC().Truncate(time.Hour).Add(policy.retention))
 		}
 	}
 	return s.detail(ctx, op, q, kept, page, fresh, policy.floor)
@@ -351,7 +368,7 @@ func freshness(st summary.Status) object {
 	return object{"state": st.State, "newest_window_end_utc": end, "last_receipt_utc": receipt, "lag_seconds": lag, "stale_after_seconds": st.StaleAfter.Seconds()}
 }
 
-func (s *service) status(ctx context.Context, role auth.Role, fresh object, retention time.Duration) (object, error) {
+func (s *service) status(ctx context.Context, role auth.Role, fresh object, retention time.Duration, revision *uint64) (object, error) {
 	state, other := "not_permitted", "not_permitted"
 	var retained any
 	if role == auth.Admin {
@@ -367,6 +384,7 @@ func (s *service) status(ctx context.Context, role auth.Role, fresh object, rete
 				case e != nil:
 					state = "unavailable"
 				case policy.enabled:
+					*revision = policy.revision
 					state = "available"
 					retained = int(policy.retention.Seconds())
 				}

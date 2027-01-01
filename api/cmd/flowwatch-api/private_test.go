@@ -181,16 +181,17 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(old)
-	var calls atomic.Int32
+	var calls, transport atomic.Int32
 	dbSecret := rand.Text()
 	const marker = "synthetic-private-marker"
 	db := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		transport.Add(1)
 		user, pw, ok := r.BasicAuth()
 		if !ok || user != "reader" || pw != dbSecret || r.TLS == nil || r.RequestURI != "/" {
 			t.Error("bad upstream transport")
 		}
 		if strings.Contains(r.FormValue("query"), "FROM flowwatch.read_policy") {
-			fmt.Fprintf(w, "1\t24\t%d\n", time.Now().Add(-24*time.Hour).Unix())
+			fmt.Fprintf(w, "1\t24\t%d\t1\n", time.Now().Add(-24*time.Hour).Unix())
 			return
 		}
 		if calls.Add(1) > 1 {
@@ -214,7 +215,25 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 			check(t, os.WriteFile(path, []byte(dbSecret+"\r\n"), 0600))
 			check(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: db.Certificate().Raw}), 0600))
 		}
-		check(t, run(args, func(s *http.Server, _, _ string) error {
+		if enabled {
+			// Normal startup has no independent #171 verifier yet.
+			check(t, run(args, func(s *http.Server, _, _ string) error {
+				login := request(t, s.Handler, "192.0.2.5", "/api/session", map[string]string{"name": "operator", "password": pass}, nil, 200)
+				admin := login.Result().Cookies()[0]
+				status := request(t, s.Handler, "192.0.2.5", "/api/v1/status", nil, admin, 200)
+				if !strings.Contains(status.Body.String(), `"flows":"unavailable"`) {
+					t.Fatal("unverified detail advertised")
+				}
+				q := map[string]any{"range": map[string]time.Time{"from_utc": now.Add(-time.Minute), "to_utc": now}}
+				request(t, s.Handler, "192.0.2.5", "/api/v1/flows/query", q, admin, 503)
+				request(t, s.Handler, "192.0.2.5", "/api/v1/windows/query", q, admin, 200)
+				if transport.Load() != 0 {
+					t.Fatal("unverified detail reached transport")
+				}
+				return nil
+			}))
+		}
+		check(t, runWithRevision(args, func(s *http.Server, _, _ string) error {
 			call := func(path string, body any, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
 				return request(t, s.Handler, "192.0.2.5", path, body, cookie, want)
 			}
@@ -261,7 +280,7 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 				t.Fatal("aggregate total")
 			}
 			return nil
-		}))
+		}, func(context.Context) (uint64, error) { return 1, nil }))
 	}
 	for _, v := range []string{marker, pass, dbSecret, path, "192.0.2.5", "operator", "reader", source} {
 		if strings.Contains(logs.String(), v) {

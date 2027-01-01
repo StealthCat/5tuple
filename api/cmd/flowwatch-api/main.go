@@ -21,6 +21,10 @@ import (
 )
 
 func run(args []string, serve func(*http.Server, string, string) error) error {
+	return runWithRevision(args, serve, nil)
+}
+
+func runWithRevision(args []string, serve func(*http.Server, string, string) error, revision read.DetailRevision) error {
 	flags := flag.NewFlagSet("flowwatch-api", flag.ContinueOnError)
 	addr := flags.String("listen", "127.0.0.1:8443", "loopback or private IP and port")
 	origin := flags.String("origin", "", "exact browser HTTPS origin for the trusted proxy")
@@ -64,6 +68,7 @@ func run(args []string, serve func(*http.Server, string, string) error) error {
 		return errDetail
 	}
 	if cfg.Detail != nil {
+		cfg.Detail.Revision = revision
 		local.Enabled = []auth.Permission{auth.ReadDetail}
 	}
 	if *saved {

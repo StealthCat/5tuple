@@ -32,7 +32,7 @@ func fixture(t *testing.T, h http.HandlerFunc) *ClickHouse {
 		}
 		sql := r.FormValue("query")
 		if sql == selectPolicy {
-			fmt.Fprintf(w, "1\t24\t%d\n", time.Now().Add(-24*time.Hour).Unix())
+			fmt.Fprintf(w, "1\t24\t%d\t1\n", time.Now().Add(-24*time.Hour).Unix())
 			return
 		}
 		if !strings.Contains(sql, "FROM flowwatch.live_flows") || !strings.Contains(sql, "{source:UUID}") ||
@@ -44,8 +44,11 @@ func fixture(t *testing.T, h http.HandlerFunc) *ClickHouse {
 	t.Cleanup(srv.Close)
 	c, err := NewClickHouse(srv.URL, "reader", secret, 24*time.Hour)
 	must(t, err)
+	c.Revision = fixtureRevision
 	return c
 }
+
+func fixtureRevision(context.Context) (uint64, error) { return 1, nil }
 
 func event(at time.Time, n int) object {
 	return object{"session_id": "synthetic", "observation_domain": 42, "exported": at.Unix(), "sequence": 10, "set_index": 0, "record_index": n,

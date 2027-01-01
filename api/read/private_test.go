@@ -50,6 +50,7 @@ func TestStorageTrust(t *testing.T) {
 	for _, mode := range []string{"wrong-root", "wrong-name", "redirect"} {
 		c, err := NewClickHouseWithCA(server.URL, "reader", "fixture", 24*time.Hour, roots)
 		must(t, err)
+		c.Revision = fixtureRevision
 		tr := c.client.Transport.(*http.Transport)
 		switch mode {
 		case "wrong-name":

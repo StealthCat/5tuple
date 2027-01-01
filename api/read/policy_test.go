@@ -15,7 +15,7 @@ func TestDetailPolicyUTC(t *testing.T) {
 	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	for _, d := range []time.Duration{-1, 0, 1} {
 		now := at.Add(d)
-		p, err := parsePolicy(fmt.Sprintf("1\t2\t%d", now.Add(-2*time.Hour).Unix()), 24*time.Hour, now)
+		p, err := parsePolicy(fmt.Sprintf("1\t2\t%d\t1", now.Add(-2*time.Hour).Unix()), 24*time.Hour, now)
 		must(t, err)
 		want := at.Add(-time.Hour)
 		if d < 0 {
@@ -31,9 +31,9 @@ func TestStoredDetailPolicy(t *testing.T) {
 	var answer atomic.Value
 	var data, checks atomic.Int32
 	var disableDuringRead, shortenDuringRead atomic.Bool
-	const off = "0\t0\t4102444800\n"
+	const off = "0\t0\t4102444800\t1\n"
 	on := func(hours int) string {
-		return fmt.Sprintf("1\t%d\t%d\n", hours, time.Now().Add(-time.Duration(hours)*time.Hour).Unix())
+		return fmt.Sprintf("1\t%d\t%d\t1\n", hours, time.Now().Add(-time.Duration(hours)*time.Hour).Unix())
 	}
 	answer.Store(on(24))
 	db := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,6 +58,7 @@ func TestStoredDetailPolicy(t *testing.T) {
 	defer db.Close()
 	c, err := NewClickHouse(db.URL, "reader", "synthetic", 6*time.Hour)
 	must(t, err)
+	c.Revision = fixtureRevision
 	l := setup(t, c)
 	status := func(state string, seconds any) {
 		t.Helper()
@@ -89,7 +90,7 @@ func TestStoredDetailPolicy(t *testing.T) {
 		l.query(l.admin, "queryFlows", l.body(), 403)
 		l.install()
 	}
-	for _, bad := range []string{"outage", "", on(2) + on(2), "1\t2\t0\n", "1\t25\t3\n", "bad\n", strings.Repeat("1", 129), "1\t2\t123"} {
+	for _, bad := range []string{"outage", "", on(2) + on(2), "1\t2\t0\t1\n", "1\t25\t3\t1\n", strings.TrimSuffix(on(2), "1\n") + "0\n", "bad\n", strings.Repeat("1", 129), "1\t2\t123"} {
 		answer.Store(bad)
 		status("unavailable", nil)
 		l.query(l.admin, "queryFlows", l.body(), 503)
