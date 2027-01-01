@@ -96,6 +96,24 @@ func TestDisposableClickHouse(t *testing.T) {
 	}
 	body["cursor"] = page["next_cursor"]
 	l.query(l.admin, "queryFlows", body, 200)
+	// Both compact projections must read the retention view. Even an
+	// empty match preserves evidence from the two underlying events.
+	for _, dimension := range []string{"vlan", "address"} {
+		ranked := l.query(l.admin, "queryRankings", object{"range": body["range"], "dimension": dimension, "filter": body["filter"]}, 200)
+		if ranked["totals"].(object)["bytes"].(object)["value"] != "36893488147419103230" {
+			t.Fatal("ranking sum", dimension)
+		}
+	}
+	for _, ip := range []string{"192.0.2.14", "2001:db8::1"} {
+		entity := l.query(l.admin, "queryEntity", object{"range": body["range"], "entity": object{"kind": "address", "value": ip}}, 200)
+		want := "2"
+		if ip == "2001:db8::1" {
+			want = "0"
+		}
+		if entity["as_source"].(object)["records"] != want || entity["coverage"].(object)["state"] == "none" {
+			t.Fatal("entity or coverage mismatch")
+		}
+	}
 	run("INSERT INTO flowwatch.policy VALUES (2,false,now(),now(),0,0,0)")
 	l.query(l.admin, "queryFlows", body, 410)
 }
