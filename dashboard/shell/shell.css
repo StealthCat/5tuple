@@ -8,6 +8,7 @@
 .account { margin-inline-end: 12px; text-decoration: none; }
 .tool:hover { color: var(--fw-header-active); }
 .account { overflow-wrap: anywhere; }
+.account ~ .tool { flex-shrink: 0; } /* only the name gives way */
 #settings { border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent); padding-left: 20px; margin-left: 20px; }
 nav a { gap: 9px; }
 /* The live page has too many links to share a row with the brand and the tools, so they follow on their own. Both rows grow with their text.
