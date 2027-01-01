@@ -29,7 +29,9 @@ Serve `dashboard/` and `/api/` from one HTTPS origin. Pass `Origin` and `Sec-Fet
 - **Links:** "Account" in the header, and "Sign in" wherever a page reports an ended session. The offline demo has neither.
 - **Another tab signs in or out:** the shell at once hides its pages, closes dialogs, forgets the private selection, stops its requests and then reloads. Late answers and Back bring nothing back.
 - **Activity:** a person's own click, pointer press or key sends `POST /api/session/activity`, at most once a minute per loaded page and only while the service last answered as signed in. Timers, refreshes, scrolling with the wheel, a held key and script events never do. The 12-hour end never moves.
-- **A session that ends** clears the shell in the same way, also on a paused page nobody is at. The shell looks at the session every 30 seconds and when its tab comes back into view, which never extends it. A browser may look less often in a background tab. An activity answer of 401 clears it at once. Any other failure changes nothing.
+- **A session that ends** clears the shell in the same way, also on a paused page nobody is at. While signed in, the shell reads `GET /api/session` every 30 seconds and when its tab comes back, one request at a time. That never extends the session. A browser may look less often in a background tab.
+- **If the service can't be reached,** the page stays until the last known end of the session, then clears. Other failures change nothing.
+- **No reload loops:** a signed-out page does not look. If the session service says "signed out" before it ever confirmed a session, the read API must agree.
 
 ## Tests
 

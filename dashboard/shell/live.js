@@ -6,11 +6,12 @@ const FlowLive = (() => {
   const handoff = FlowHandoff.create(), session = FlowSession.create();
 
   // Whether the service last answered this page as signed in. A 401 makes every page here drop its open requests.
-  let signedIn = false, told = -Infinity, telling = null, over = false;
+  let signedIn = false, told = -Infinity, telling = null, looking = null, known = null, over = false;
+  function drop() { signedIn = false; telling?.abort(); looking?.abort(); looking = null; }
   const api = Object.fromEntries(Object.entries(FlowApi.create()).map(([op, ask]) => [op, async (...args) => {
     const r = await ask(...args);
-    if (r.kind === 'signed_out') { signedIn = false; telling?.abort(); }
-    else if (r.ok) signedIn = true;
+    if (r.kind === 'signed_out') drop();
+    else if (r.ok && !signedIn && !over) { signedIn = true; look(); }
     return r;
   }]));
   const overview = FlowOverview.create(get('overview'), {
@@ -46,7 +47,7 @@ const FlowLive = (() => {
   // The session changed or ended. Everything private goes now. The reload then asks again with nothing left from before.
   function restart() {
     if (over) return;
-    over = true; signedIn = false; telling?.abort();
+    over = true; drop();
     for (const id of ['overview', 'flows', 'health']) get(id).hidden = true;
     for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
     handoff.clear(); // each page empties itself and stops its requests
@@ -59,15 +60,26 @@ const FlowLive = (() => {
     if (!e.isTrusted || e.repeat || !signedIn || performance.now() - told < 60000) return;
     told = performance.now(); telling = new AbortController();
     const r = await session.activity(telling.signal);
+    if (r.ok) note(r.data);
     if (r.kind === 'signed_out') restart(); // anything else changes nothing here, also an answer after a sign-out
   }, { capture: true, passive: true });
 
-  // A paused page asks for nothing itself, and nobody may be there. Looking never extends the session, and no answer proves nothing.
+  // A paused page asks for nothing itself, and nobody may be there. Looking never extends the session. One look at a time.
+  function note({ idleEnds, ends }) { known = { left: Math.min(idleEnds, ends) - overview.now() * FlowView.minute, ticks: performance.now(), clock: Date.now() }; }
+  // The browser's clock only measures how long ago that was, because the other one can stand still during sleep.
+  const past = () => known && Math.max(performance.now() - known.ticks, Date.now() - known.clock) >= known.left;
   async function look() {
-    if (signedIn && (await session.read()).kind === 'signed_out' && signedIn) restart();
+    if (!signedIn || looking) return;
+    const mine = looking = new AbortController(), r = await session.read(mine.signal);
+    if (looking === mine) looking = null;
+    if (mine.signal.aborted || !signedIn) return;
+    if (r.ok) note(r.data);
+    // Without a session seen here before, the read API must agree. Otherwise a service that contradicts itself would reload this page for ever.
+    else if (r.kind === 'signed_out') { if (known || (await api.status()).kind === 'signed_out') restart(); }
+    else if (past()) restart(); // not reachable, but the session has ended by its last known time
   }
   setInterval(look, 30000);
-  document.addEventListener('visibilitychange', look);
+  for (const type of ['visibilitychange', 'resume']) document.addEventListener(type, look);
 
   window.addEventListener('pagehide', handoff.clear);
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
