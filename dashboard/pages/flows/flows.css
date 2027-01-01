@@ -12,13 +12,13 @@
 #flows .fw-table-wrap { min-width: 0; }
 #flows .fw-table td { font-variant-numeric: tabular-nums; overflow-wrap: normal; }
 #flows .fw-table td.fw-long { min-width: 8rem; max-width: 16rem; overflow-wrap: anywhere; }
-#flows .flow-detail { width: min(42rem, 72vw); padding: .75rem 0; white-space: normal; }
+#flows .flow-detail { text-align: left; width: min(42rem, 72vw); padding: .75rem 0; white-space: normal; }
 #flows .flow-facts { display: grid; grid-template-columns: minmax(6rem, 1fr) minmax(0, 2fr); gap: .5rem 1rem; overflow-wrap: anywhere; }
 #flows .flow-facts dt { text-transform: capitalize; }
 @media (max-width: 850px) {
   #flows .flow-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #flows .flow-form label { grid-column: 1 / -1; }
-  #flows .flow-facts { grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+  #flows .flow-facts { grid-template-columns: 2fr 3fr; gap: .5rem; }
   #flows .flow-facts dd { margin-bottom: .5rem; }
 }
 

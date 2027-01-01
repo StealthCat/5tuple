@@ -164,6 +164,14 @@ delete mixed.flows[1].flow.ingress_vlan;
       await p.goBack(); await rows();
       assert.equal(last().filter, undefined);
     }
+    const pending = new Promise(resolve => { hold = resolve; });
+    await pivot({ filter: { address: ['192.0.2.14'] } });
+    const abandoned = await pending;
+    await p.evaluate(() => FlowLive.handoff.clear());
+    await abandoned.fulfill({ json: mixed }).catch(() => {});
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.doesNotMatch(await p.innerHTML('#main'), /192\.0\.2|2001:db8/);
+    assert.deepEqual(await p.evaluate(() => FlowLive.handoff.get().filter), {});
     for (capability of ['not_permitted', 'disabled']) {
       const n = requests.length;
       await p.reload();

@@ -124,7 +124,10 @@ const FlowExplorer = (() => {
       view = next; end = shownEnd;
       const same = active && JSON.stringify(selection) === JSON.stringify(handoff.get());
       active = true; selection = handoff.restore();
-      if (!same) { controls.hidden = true; filters(); }
+      if (!same) {
+        controls.hidden = true;
+        chips.replaceChildren(); scope.textContent = ''; input.value = '';
+      }
       load(0);
     }
     function message(text, retry) {
@@ -148,36 +151,41 @@ const FlowExplorer = (() => {
       if (!index) cursors = [];
       message('Checking access…');
       jobs.run(async (signal, still) => {
-        const access = await api.status(signal);
-        if (!still()) return;
-        if (!access.ok) return failure(access.kind);
-        const capability = access.data.capabilities?.flows;
-        if (capability === 'disabled') {
-          handoff.clear();
-          return message('This site stores summaries only. Individual flows are disabled. Use Overview for aggregate traffic.');
+        try {
+          const access = await api.status(signal);
+          if (!still()) return;
+          if (!access.ok) return failure(access.kind);
+          const capability = access.data.capabilities?.flows;
+          if (capability === 'disabled') {
+            handoff.clear();
+            return message('This site stores summaries only. Individual flows are disabled. Use Overview for aggregate traffic.');
+          }
+          if (capability !== 'available') return failure(capability === 'not_permitted' ? 'denied' : 'unavailable');
+          if (controls.hidden) filters();
+          controls.hidden = false;
+          const unsupported = M.unsupported(selection.filter);
+          if (unsupported.length) return message('Unsupported filters: ' + unsupported.join(', ') + '. Remove them before searching.');
+          const request = M.query(view, end, selection.filter, order.value);
+          if (!request) return message('Choose a time range of 24 hours or less to view flows.');
+          if (index) request.cursor = cursors[index];
+          message('Loading flows…');
+          const answer = await api.flows(request, signal);
+          if (!still()) return;
+          if (!answer.ok) return failure(answer.kind);
+          data = answer.data;
+          page = index;
+          cursors[index + 1] = data.next_cursor;
+          render();
+        } catch {
+          if (still()) failure('broken');
         }
-        if (capability !== 'available') return failure(capability === 'not_permitted' ? 'denied' : 'unavailable');
-        controls.hidden = false;
-        const unsupported = M.unsupported(selection.filter);
-        if (unsupported.length) return message('Unsupported filters: ' + unsupported.join(', ') + '. Remove them before searching.');
-        const request = M.query(view, end, selection.filter, order.value);
-        if (!request) return message('Choose a time range of 24 hours or less to view flows.');
-        if (index) request.cursor = cursors[index];
-        message('Loading flows…');
-        const answer = await api.flows(request, signal);
-        if (!still()) return;
-        if (!answer.ok) return failure(answer.kind);
-        data = answer.data;
-        page = index;
-        cursors[index + 1] = data.next_cursor;
-        render();
-      }).catch(() => failure('broken'));
+      });
     }
 
     function render() {
       const { flows, totals, coverage, sampling, freshness } = data;
       const notes = [count(totals.records) + ' observed records', 'Page ' + (page + 1)];
-      if (sampling.state === 'mixed' || sampling.state === 'reported') notes.push('Sampled records included, counts are not scaled');
+      if (sampling.state === 'mixed' || sampling.state === 'reported') notes.push('Sampled traffic · ' + count(sampling.records_with_evidence) + ' records with sampling evidence · No scaling');
       else if (sampling.state === 'unresolved') notes.push('Sampling unknown');
       if (coverage.state === 'partial') notes.push('Partial coverage');
       if (coverage.reasons.includes('detail_loss')) notes.push('Some flows were dropped');
