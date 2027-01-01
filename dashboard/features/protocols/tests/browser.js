@@ -35,6 +35,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       assert.deepEqual(await t.p.evaluate(() => opened[0]), { range: { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }, filter: { family: [4, 6], protocol: [17], dst_port: [443] }, source: '0'.repeat(31) + '1', reason: '' });
       assert.deepEqual(await t.p.evaluate(() => FlowFilters.unsupported(opened[0].filter)), []); // the explorer takes it as it is
       await t.p.locator('.pp-end').last().click(); const f = await t.p.evaluate(async () => { const x = opened[1], r = await fake.api.flows({ range: x.range, filter: x.filter }); return [x.filter, r.data.totals.records]; }); assert.equal(f[1], '1'); assert.ok(f[0].dst_addr.length === 1 && f[0].protocol[0] === 17);
+      const one = await open(); await one.p.getByRole('button', { name: /Show all/ }).click(); await one.pick([6, 0]); assert.equal(await one.text('.pp-open'), 'Show this record');
       await t.pick([null, 'all']); assert.equal(await t.p.locator('.pp-open').count(), 0); assert.match(await t.text('.pp-nolink'), /no filter for a missing protocol/); assert.match(await t.text('.pp-detail'), /A port alone does not say/);
       await t.pick([17, null]); assert.match(await t.text('.pp-nolink'), /missing port/); assert.equal(await t.p.evaluate(() => location.href.includes('192.') || JSON.stringify(history.state ?? '').includes('192.') || localStorage.length + sessionStorage.length > 0), false);
     },

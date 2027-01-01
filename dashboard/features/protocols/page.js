@@ -167,7 +167,7 @@ const FlowProtocolsPage = (() => {
       const plot = el('div', '', el('div', 'fw-loading', 'Loading trend')), ends = el('div', 'pp-ends'), title = el('h2', '', P.label(p));
       detail.hidden = false; detail.setAttribute('aria-labelledby', title.id = 'pp-title');
       detail.replaceChildren(title, el('h3', '', 'What this label rests on'), proof, plot, ends,
-        target.filter ? button('Show these ' + records(n), () => open(target.filter), 'fw-button fw-button--primary pp-open') : el('p', 'fw-muted pp-nolink', NOLINK[target.why]));
+        target.filter ? button(n === 1n ? 'Show this record' : 'Show these ' + records(n), () => open(target.filter), 'fw-button fw-button--primary pp-open') : el('p', 'fw-muted pp-nolink', NOLINK[target.why]));
       detail.focus({ preventScroll: true }); detail.scrollIntoView({ block: 'nearest' });
       status.textContent = P.label(p) + ', ' + records(n);
       return side.run(async (signal, still) => {
