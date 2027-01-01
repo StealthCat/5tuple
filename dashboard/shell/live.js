@@ -55,12 +55,19 @@ const FlowLive = (() => {
   new BroadcastChannel('flowwatch-session').onmessage = restart; // another tab signed in or out
 
   // The service ends a session after 30 minutes without this. Only a person's own click or key sends it, never a timer, a refresh or a script.
-  for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, async e => {
-    if (!e.isTrusted || !signedIn || performance.now() - told < 60000) return;
+  for (const type of ['pointerdown', 'keydown', 'click']) window.addEventListener(type, async e => {
+    if (!e.isTrusted || e.repeat || !signedIn || performance.now() - told < 60000) return;
     told = performance.now(); telling = new AbortController();
     const r = await session.activity(telling.signal);
     if (r.kind === 'signed_out') restart(); // anything else changes nothing here, also an answer after a sign-out
   }, { capture: true, passive: true });
+
+  // A paused page asks for nothing itself, and nobody may be there. Looking never extends the session, and no answer proves nothing.
+  async function look() {
+    if (signedIn && (await session.read()).kind === 'signed_out' && signedIn) restart();
+  }
+  setInterval(look, 30000);
+  document.addEventListener('visibilitychange', look);
 
   window.addEventListener('pagehide', handoff.clear);
   window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });

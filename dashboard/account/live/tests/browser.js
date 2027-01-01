@@ -131,7 +131,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         await t.page.locator(view === 'investigate' ? '.fw-header' : 'main').getByRole('link', { name: view === 'investigate' ? 'Account' : 'Sign in' }).click(); await t.page.waitForURL(PAGE); await t.title('Sign in');
         await t.signIn(); await t.page.waitForURL(SHELL); await t.shown(t.page, PRIVATE);
       }
-      const ended = await open({ live: true, url: SHELL + '#page=collector', signedIn: true }); await ended.shown(ended.page, /datagrams/); ended.service.signedIn = false; await ended.pass(65); await ended.shown(ended.page, /Sign in/); // the collector page's own link
+      const ended = await open({ live: true, url: SHELL + '#page=collector', signedIn: true }); await ended.shown(ended.page, /datagrams/); ended.service.edit = (m, path) => path === '/api/session' ? 'down' : undefined; ended.service.signedIn = false; await ended.pass(65); await ended.shown(ended.page, /Sign in/); // the collector page's own link
       assert.equal(await ended.page.locator('#health').getByRole('link', { name: 'Sign in' }).evaluate(a => a.href), PAGE);
       const phone = await open({ live: true, url: SHELL, signedIn: true, viewport: { width: 320, height: 800 } }); await phone.shown(phone.page, PRIVATE); assert.ok(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       const [a, b] = [await phone.page.locator('.account').boundingBox(), await phone.page.locator('#source').boundingBox()]; assert.ok(a.height >= 40 && (b.x - a.x - a.width >= 8 || b.y >= a.y + a.height), 'targets apart'); if (update) for (const [name, size] of [['live-shell-phone', { width: 390, height: 844 }], ['live-shell-desktop', { width: 1280, height: 900 }]]) { await phone.page.setViewportSize(size); await pause(300); await phone.page.screenshot({ path: path.join(shots, name + '.png') }); }
@@ -167,7 +167,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       await p.evaluate(() => { for (const type of ['pointerdown', 'keydown', 'click']) document.body.dispatchEvent(new Event(type, { bubbles: true })); document.getElementById('toggle').click(); dispatchEvent(new PopStateEvent('popstate')); document.dispatchEvent(new Event('visibilitychange')); }); await pause(100); assert.equal(t.acts(), 0, 'synthetic events');
       for (let i = 0; i < 15; i++) { await p.keyboard.press('Shift'); await p.mouse.click(5, 400); } await until(() => t.acts() === 1, 'first report'); await t.pass(55); await p.keyboard.press('Shift'); await pause(50); assert.equal(t.acts(), 1, 'rapid input');
       await t.pass(10); assert.equal(t.acts(), 1, 'nothing is sent late'); await p.evaluate(() => document.body.addEventListener('keydown', e => e.stopPropagation())); await p.keyboard.press('Shift'); await until(() => t.acts() === 2, 'second report');
-      const sent = t.service.calls.filter(c => c.path.startsWith('/api/session')); assert.ok(sent.every(c => c.method === 'POST' && c.path === ACT && c.body === null)); await t.shown(p, PRIVATE);
+      const sent = t.service.calls.filter(c => c.path.startsWith('/api/session')); assert.ok(sent.every(c => (c.method === 'POST' && c.path === ACT || c.method === 'GET' && c.path === '/api/session') && c.body === null)); await t.shown(p, PRIVATE);
     },
     'live shell: an ended session clears the page, other failures change nothing': async open => {
       const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE);
@@ -177,11 +177,31 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       await t.pass(61); await p.keyboard.press('Shift'); await p.mouse.click(5, 400); await pause(80); assert.equal(t.acts(), n + 1, 'signed out');
       await p.goBack().catch(() => {}); await pause(80); assert.doesNotMatch(await p.content(), PRIVATE);
     },
+    'live shell: a paused page nobody is at clears itself when the session ends': async open => {
+      const range = { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' };
+      for (const view of ['overview', 'investigate', 'collector']) {
+        const t = await open({ live: true, url: SHELL + '#page=' + view, signedIn: true }), p = t.page; await t.shown(p, view === 'collector' ? /datagrams/ : view === 'investigate' ? /observed records/ : PRIVATE);
+        await p.evaluate(() => document.getElementById('toggle').click()); if (view === 'investigate') { await p.evaluate(range => FlowLive.investigate({ range, filter: { address: ['192.0.2.14'] } }), range); await t.shown(p, /192\.0\.2/); }
+        await p.evaluate(() => { window.before = true; }); await t.pass(120); t.service.edit = (m, path) => m === 'GET' && path === '/api/session' ? 'down' : undefined; await t.pass(65); t.service.edit = undefined; // not reaching the service proves nothing
+        assert.ok(await p.evaluate(() => window.before)); const reads = t.service.calls.filter(c => c.path.startsWith('/api/v1/')).length; t.service.signedIn = false; await t.pass(35);
+        await t.shown(p, /Sign in/); assert.doesNotMatch(await p.content(), PRIVATE, view); assert.ok(reads > 0); assert.equal(t.acts(), 0, 'nothing here extends a session');
+        const asked = t.count('GET', '/api/session'); await t.pass(65); assert.equal(t.count('GET', '/api/session'), asked, 'signed out, so it stops asking');
+      }
+      const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); await p.evaluate(() => document.getElementById('toggle').click()); await t.pass(5); await t.shown(p, PRIVATE); const reads = t.service.calls.length; await pause(200); assert.equal(t.service.calls.length, reads); t.service.signedIn = false; // back from sleep or another window
+      await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await t.shown(p, /Sign in/); assert.equal(t.acts(), 0);
+    },
+    'live shell: a held key is not a person, an activation without pointer or key is': async open => {
+      const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE);
+      await p.keyboard.down('Shift'); await until(() => t.acts() === 1, 'first press'); for (let i = 0; i < 3; i++) { await t.pass(61); await p.keyboard.down('Shift'); } await pause(80); assert.equal(t.acts(), 1, 'auto-repeat'); await p.keyboard.up('Shift');
+      // Assistive technology can send only a trusted click.
+      const c = await t.context.newPage(); await c.addInitScript(() => addEventListener('pointerdown', e => e.stopImmediatePropagation(), true)); await c.clock.install({ time: t.service.now }); await c.goto(SHELL); await t.shown(c, PRIVATE);
+      await c.click('#toggle'); await until(() => t.acts() === 2, 'click only');
+    },
     'live shell: a late activity answer counts for nothing after a sign-out': async open => {
       const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); let late;
       t.service.edit = (m, path) => path === ACT ? new Promise(go => { late = go; }) : undefined; await p.keyboard.press('Shift'); await until(() => late, 'report'); await p.evaluate(() => { window.before = true; });
       t.service.signedIn = false; await p.click('.fw-nav [data-page=collector]'); await t.shown(p, /Sign in/); late([401, { error: 'sign_in_required' }]); await pause(150);
-      assert.ok(await p.evaluate(() => window.before), 'no second restart'); assert.doesNotMatch(await p.content(), PRIVATE); await t.pass(61); await p.keyboard.press('Shift'); await pause(80); assert.equal(t.acts(), 1);
+      assert.ok(await p.evaluate(() => window.before), 'no second restart'); assert.doesNotMatch(await p.content(), PRIVATE); await t.pass(61); await p.keyboard.press('Shift'); await pause(80); assert.equal(t.acts(), 1); assert.ok(await p.evaluate(() => window.before), 'nothing left to restart');
     },
     'the demo shell hears and sends nothing': async open => {
       const t = await open({ live: true, url: ORIGIN + '/shell/index.html', signedIn: true }), p = t.page; await p.evaluate(() => { window.before = true; }); await p.click('#toggle'); await p.keyboard.press('Shift');
