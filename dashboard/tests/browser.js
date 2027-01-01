@@ -31,16 +31,36 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   const text = (page, sel) => page.locator(sel).innerText();
 
   const sizes = { desktop: { width: 1280, height: 900 }, mobile: { width: 390, height: 844 } };
+  const colors = { light: 'rgb(243, 246, 246)', dark: 'rgb(8, 19, 39)', oxblood: 'rgb(24, 14, 20)' };
+  const background = page => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   for (const [size, viewport] of Object.entries(sizes)) {
-    for (const colorScheme of ['light', 'dark']) {
-      const page = await visit({ viewport, colorScheme, reducedMotion: 'reduce' });
+    for (const [theme, color] of Object.entries(colors)) {
+      const page = await visit({ viewport, colorScheme: 'light', reducedMotion: 'reduce' });
+      assert.equal(await background(page), colors.dark, 'a fresh viewer starts in Navy');
+      assert.equal(await page.inputValue('#theme'), 'dark');
+      assert.deepEqual(await page.locator('#theme option').allTextContents(), ['Navy', 'Oxblood', 'Light', 'System']);
+      assert.equal(await page.evaluate(() => localStorage.length), 0);
+      if (theme !== 'dark') await page.selectOption('#theme', theme);
+      assert.equal(await background(page), color);
       await page.click('#demo');
       assert.ok(await page.isVisible('#demo-banner'));
       await fits(page);
       assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
       assert.equal(await text(page, '#total'), '9,324');
       assert.equal(await text(page, '#mean'), 'Average 1.86/s');
-      await page.screenshot({ path: shot(`demo-${size}-${colorScheme}.png`), fullPage: true });
+      await page.screenshot({ path: shot(`demo-${size}-${theme}.png`), fullPage: true });
+      await page.click('#inspect-gap');
+      assert.match(await page.getAttribute('#plot', 'aria-valuetext'), /Gap/);
+      await page.selectOption('#theme', 'system');
+      assert.equal(await background(page), colors.light);
+      await page.emulateMedia({ colorScheme: 'dark' });
+      assert.equal(await background(page), colors.dark);
+      assert.equal(await text(page, '#total'), '9,324');
+      assert.match(await page.getAttribute('#plot', 'aria-valuetext'), /Gap/);
+      await page.reload();
+      assert.equal(await page.inputValue('#theme'), 'system');
+      assert.deepEqual(await page.evaluate(() => Object.entries(localStorage)), [['flowwatch.theme', 'system']]);
+      assert.ok(await page.isHidden('#dash'), 'no traffic is restored');
       await page.context().close();
     }
   }
@@ -150,7 +170,10 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   await page.waitForSelector('#table-rows tr');
   assert.equal(await page.locator('#table-rows .gaprow').count(), 2);
   await page.selectOption('#theme', 'dark');
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(12, 24, 28)');
+  assert.equal(await background(page), colors.dark);
+  await page.focus('#theme');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await background(page), colors.oxblood);
   const wide = JSON.stringify({schema: 1, seconds: 1, datagrams: 1, rejected: 0, invalid: 0, missing_template: 0,
     templates: 0, options: 0, records: 1, ipv4: 1, ipv6: 0, vlan: 0, interfaces: 0, sampling: 0, octets: 99})
     .replace('"octets":99', '"octets":18446744073709551615');
@@ -161,6 +184,9 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   assert.match(await text(page, '#table-rows'), /18,446,744,073,709,551,615/);
   assert.equal(await page.locator('#svg path').last().getAttribute('d').then(d => d.split('M').length - 1), 2);
   await page.reload();
+  assert.equal(await page.inputValue('#theme'), 'oxblood');
+  assert.equal(await background(page), colors.oxblood);
+  assert.deepEqual(await page.evaluate(() => Object.entries(localStorage)), [['flowwatch.theme', 'oxblood']]);
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.className), 'skip');
   await page.keyboard.press('Tab');
