@@ -52,7 +52,7 @@ The writer prints its totals to standard error every minute and at exit, with fi
 **Set-up**
 - Create the directory first: owned by the writer's user, mode `0750`, without symbolic links in its path. Its parent directories must not be writable by others.
 - Give the directory a group made only for this, and add both users to it. The socket gets that group and mode `0660`, and is checked before anyone can connect.
-- **Use one collector per socket.** A second one loses rows without knowing it.
+- **Use one collector per socket, and trust every program in the group.** The writer cannot tell who connects. In a test, another program kept its connection open for 9 seconds while the collector sent 100 rows per second: one collector connection was refused and 425 rows were lost. `refused_connections` shows that this happened, but the collector does not know it.
 
 Both switches, the policy and recent maintenance are checked before the socket appears. A lock file next to it, `PATH.lock`, keeps a second writer out and stays there. A socket left by a crash is replaced. Anything else at that path is left alone, and the program exits.
 
