@@ -281,23 +281,28 @@ const FlowConversations = (() => {
     status.setAttribute('role', 'status');
     wrap.append(form, status, output);
     host.replaceChildren(wrap);
-    let selection, view, end;
+    let selection, view, end, submitted;
     function empty() {
       output.replaceChildren();
       status.textContent = '';
     }
-    function leave() {
+    function stopCheck() {
       checks.stop();
+      form.removeAttribute('aria-busy');
+    }
+    function leave() {
+      stopCheck();
       jobs.stop();
       empty();
       selection = null;
+      submitted = null;
       input.value = '';
       form.hidden = true;
     }
     handoff.onClear(leave);
     window.addEventListener('pagehide', leave);
     function fail(kind, access = false) {
-      checks.stop();
+      stopCheck();
       jobs.stop();
       empty();
       const messages = {
@@ -336,16 +341,19 @@ const FlowConversations = (() => {
     // An allowed check leaves the current snapshot and any in-flight page alone.
     function revalidate() {
       if (!selection || form.hidden || checks.busy) return;
+      form.setAttribute('aria-busy', 'true');
       checks.run(async (signal, still) => {
         const access = await api.status(signal);
-        if (still()) allowed(access);
+        if (!still()) return;
+        form.removeAttribute('aria-busy');
+        allowed(access);
       });
     }
     function load(previous) {
-      checks.stop();
+      stopCheck();
       jobs.stop();
       empty();
-      const focus = previous?.focus ?? M.address(input.value.trim());
+      const focus = previous?.focus ?? submitted;
       status.textContent = 'Checking access…';
       jobs.run(async (signal, still) => {
         try {
@@ -432,23 +440,35 @@ const FlowConversations = (() => {
     }
     form.onsubmit = (e) => {
       e.preventDefault();
-      if (selection) load();
+      if (!selection || form.hidden) return;
+      submitted = M.address(input.value.trim());
+      load();
     };
     function draw(next, shownEnd) {
-      const prior = selection,
-        typed = input.value;
+      const restored = handoff.restore();
+      const sameSelection = selection && !restored.lost && view.page === next.page &&
+        JSON.stringify(selection) === JSON.stringify(restored);
+      // The drawer can finish navigating after the user has already typed or submitted.
+      // Recheck access without turning a draft into a query or restarting a pending read.
+      if (sameSelection) {
+        const unchanged = end === shownEnd && view.minutes === next.minutes && view.end === next.end;
+        view = next;
+        end = shownEnd;
+        if (unchanged) revalidate();
+        // A range or mode change refreshes only the active search. Leave the draft and focus alone.
+        else load();
+        return;
+      }
       leave();
       view = next;
       end = shownEnd;
-      selection = handoff.restore();
+      selection = restored;
       if (selection.lost) {
         status.textContent = 'Selection expired. Start a new search in Flows.';
         return;
       }
-      input.value =
-        prior && JSON.stringify(prior) === JSON.stringify(selection)
-          ? typed
-          : M.address(selection.device) || M.address(selection.filter.address?.[0]) || '';
+      submitted = M.address(selection.device) || M.address(selection.filter.address?.[0]);
+      input.value = submitted || '';
       load();
     }
     leave();

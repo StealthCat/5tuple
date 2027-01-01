@@ -27,6 +27,8 @@ Append `--update` to the second command to regenerate [desktop](screenshots/1440
 
 ## Live registration
 
+Use Enter or View peers to submit an endpoint. Editing the field leaves the active search unchanged. Pause, Resume and the next live minute refresh the submitted endpoint or the endpoint brought from Investigate. A draft alone sends no flow query. Reactivating the current view rechecks access without repeating the search. Leaving Conversations, replacing the selection or losing access clears both the draft and the active search.
+
 Open Conversations between Networks and Alerts in the live shell. Choose a single endpoint or bring one from Investigate. The page checks access before showing the form and again before each read. The shell owns the range, refresh, selection and sign-out clearing. The preview and its fixtures stay outside the live page.
 
 An expired or repeated cursor clears the result. A timeout and a service refusal have separate messages. A 503 can occur during the access check before any flow query. For a flow query it can also mean unavailable storage or a range above the 50,000-event pre-filter limit. Neither error triggers a shorter search. Change the range explicitly to narrow it.
