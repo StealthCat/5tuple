@@ -28,7 +28,7 @@ const FlowProtocolsPage = (() => {
      handoff: the shared FlowHandoff. investigate({range, filter, source, reason}) opens the explorer. links {signin}. wait(ms) is for tests. */
   function create(root, { api, handoff, investigate, links = {}, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
     const main = FlowApi.latest(), side = FlowApi.latest();
-    let request = null, latest = null, shown = '', data = null, measure = 'records', pick = null, all = false, chart = null;
+    let request = null, latest = null, shown = '', data = null, measure = 'records', pick = null, chart = null;
     const status = el('p', 'fw-sr'), body = el('div', 'fw-stack');
     status.setAttribute('role', 'status'); root.replaceChildren(status, body);
     const open = filter => investigate({ range: request.range, filter, source: request.source, reason: '' }); // exact, so nothing to explain
@@ -44,7 +44,7 @@ const FlowProtocolsPage = (() => {
       }
     };
     const kindOf = e => e?.answer?.kind ?? 'broken';
-    function wipe() { main.stop(); side.stop(); chart?.destroy(); chart = null; data = null; pick = null; all = false; }
+    function wipe() { main.stop(); side.stop(); chart?.destroy(); chart = null; data = null; pick = null; }
     function message(title, text, ...extra) { body.replaceChildren(el('section', 'fw-card fw-empty', el('h2', '', title), el('p', '', text), ...extra)); status.textContent = title; }
     function failed(kind) {
       if (kind === 'superseded') return;
@@ -54,8 +54,22 @@ const FlowProtocolsPage = (() => {
         const link = kind === 'signed_out' && links.signin ? Object.assign(el('a', 'fw-button', 'Sign in'), { href: links.signin }) : '';
         return message(kind === 'signed_out' ? 'Signed out' : 'No access', FAIL[kind], link);
       }
-      message('Protocols could not be loaded', FAIL[kind] ?? FAIL.broken, button('Try again', () => load()));
+      message('Protocols could not be loaded', FAIL[kind] ?? FAIL.broken, button('Try again', renew));
     }
+
+    // Asks again. While the shell follows live data, that means the newest range. The filter stays.
+    async function renew() {
+      if (request.live) request.range = latest;
+      await load();
+      if (document.activeElement === document.body) body.querySelector('.pp-refresh')?.focus(); // the pressed button is gone
+    }
+    // What the page is about, also when there is nothing to list.
+    function scope() {
+      const used = Object.entries(request.filter).map(([k, v]) => FlowFilters.fields[k] + ' ' + v.join(' or '));
+      return el('div', 'fw-row fw-row--between', el('p', 'fw-muted pp-scope', 'Until ' + F.time(Date.parse(request.range.to_utc)).replace(':00 UTC', ' UTC') + '. ' + (used.length ? 'Filtered by ' + used.join(', ') + '.' : 'No filter.'), request.lost ? ' The previous filter was cleared. Filters are kept only in memory.' : ''),
+        request.live ? button('Refresh', renew, 'fw-button pp-refresh') : '');
+    }
+    function nothing(title, text, notes) { body.replaceChildren(...notes, scope(), el('section', 'fw-card fw-empty', el('h2', '', title), el('p', '', text))); status.textContent = title; }
 
     async function load() {
       const { range, filter } = request;
@@ -92,14 +106,11 @@ const FlowProtocolsPage = (() => {
 
     function render() {
       const { protocols: p, ports, coverage, sampling } = data, whole = p.totals, notes = [];
-      if (coverage.state === 'none') return message('Traffic is unknown for this range', 'Nothing is stored for this time. That is not the same as no traffic.');
       if (data.changed) notes.push(notice('warn', 'Records arrived or expired while this was loading, so the lists may not add up to each other.'));
       if (coverage.state === 'partial') notes.push(notice('warn', el('strong', '', 'Part of this range is missing. '), 'Totals count stored records only.', coverage.reasons.includes('detail_loss') ? ' Some records were dropped.' : ''));
       if (data.freshness.state === 'stale') notes.push(notice('warn', 'Data stopped arriving. This is not live.'));
-      if (!whole.records) { body.replaceChildren(...notes, el('section', 'fw-card fw-empty', el('h2', '', 'No records observed'), el('p', '', 'Nothing matched in the stored time.'))); status.textContent = 'No records observed'; return; }
-      const used = Object.entries(request.filter).map(([k, v]) => FlowFilters.fields[k] + ' ' + v.join(' or '));
-      const scope = el('div', 'fw-row fw-row--between', el('p', 'fw-muted pp-scope', 'Until ' + F.time(Date.parse(request.range.to_utc)).replace(':00 UTC', ' UTC') + '. ' + (used.length ? 'Filtered by ' + used.join(', ') + '.' : 'No filter.'), request.lost ? ' The previous filter was cleared. Filters are kept only in memory.' : ''),
-        request.live ? button('Refresh', () => { request.range = latest; load(); }, 'fw-button pp-refresh') : '');
+      if (coverage.state === 'none') return nothing('Traffic is unknown for this range', 'Nothing is stored for this time. That is not the same as no traffic.', notes);
+      if (!whole.records) return nothing('No records observed', 'Nothing matched in the stored time.', notes);
       const choice = el('select', 'fw-input'), field = el('div', 'fw-field pp-measure', el('label', '', 'Show'), choice);
       choice.id = 'pp-measure'; field.firstChild.htmlFor = choice.id;
       for (const [v, t] of [['records', 'Records'], ['bytes', 'Bytes'], ['packets', 'Packets']]) choice.add(new Option(t, v, false, v === measure));
@@ -109,10 +120,14 @@ const FlowProtocolsPage = (() => {
       left.append(el('ol', 'pp-list', ...p.items.map(i => line({ protocol: i.key }, [P.protocolName(i.key)], i.totals, i.totals.records, whole)),
         ...p.other.records ? [plain('Other protocols', p.other.records, p.other.totals)] : [], ...p.none.records ? [line({ protocol: null }, ['Not identified'], p.none.totals, p.none.records, whole)] : []));
 
-      const entries = ports.flatMap(g => g.items.map(i => ({ pick: { protocol: g.protocol, port: i.key }, totals: i.totals }))).sort(compare), few = all ? entries : entries.slice(0, SHOWN);
+      const entries = ports.flatMap(g => g.items.map(i => ({ pick: { protocol: g.protocol, port: i.key }, totals: i.totals }))).sort(compare), few = entries.slice(0, SHOWN), row = i => line(i.pick, named(i.pick.protocol, i.pick.port), i.totals, i.totals.records, whole);
       const right = el('section', 'fw-card', el('h2', '', 'Destination ports'), el('p', 'fw-muted', 'The same number on TCP and UDP is listed apart. A name with “?” is only the registered name of the port. Replies often go to high, temporary ports.'));
-      const list = el('ol', 'pp-list', ...few.map(i => line(i.pick, named(i.pick.protocol, i.pick.port), i.totals, i.totals.records, whole)));
-      if (entries.length > few.length) right.append(list, button('Show all ' + entries.length + ' ports', () => { all = true; render(); mark(); body.querySelectorAll('.pp-ports .pp-line')[SHOWN]?.focus(); }, 'fw-button fw-button--quiet'));
+      const list = el('ol', 'pp-list', ...few.map(row));
+      if (entries.length > few.length) {
+        // Only the list grows. An open detail and what it still waits for stay as they are.
+        const more = button('Show all ' + entries.length + ' ports', () => { list.append(...entries.slice(SHOWN).map(row)); mark(); list.children[SHOWN].firstChild.focus(); more.remove(); }, 'fw-button fw-button--quiet');
+        right.append(list, more);
+      }
       else right.append(entries.length ? list : el('p', '', 'No destination ports were reported.'));
       const gaps = el('ol', 'pp-list', ...ports.flatMap(g => [...g.other.records ? [plain('Other ' + P.protocolName(g.protocol) + ' ports', g.other.records, g.other.totals)] : [], ...g.none.records ? [line({ protocol: g.protocol, port: null }, [P.protocolName(g.protocol) + ', no port reported'], g.none.totals, g.none.records, whole)] : []]));
       if (gaps.children.length) right.append(el('h3', '', 'Not in the list above'), gaps);
@@ -121,7 +136,7 @@ const FlowProtocolsPage = (() => {
       right.classList.add('pp-ports');
 
       const detail = el('section', 'fw-card pp-detail'); detail.id = 'pp-detail'; detail.hidden = true; detail.tabIndex = -1;
-      body.replaceChildren(...notes, scope, field, el('div', 'pp-columns', left, right), detail,
+      body.replaceChildren(...notes, scope(), field, el('div', 'pp-columns', left, right), detail,
         el('p', 'fw-muted', 'All values are as observed by the exporter.' + (['mixed', 'reported'].includes(sampling.state) ? ' Some records carried sampling information. Nothing is scaled up.' : '')));
       status.textContent = F.count(whole.records) + ' records in ' + p.items.length + ' protocols';
     }

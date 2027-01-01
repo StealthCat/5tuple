@@ -78,6 +78,37 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       await t.p.click('.pp-refresh'); await until(async () => /14:01 UTC/.test(await t.text()), 'refresh'); assert.equal(await t.p.evaluate(() => fake.log.at(-1).body.range.to_utc), '2026-12-01T14:01:00Z');
       const fixed = await open(); assert.equal(await fixed.p.locator('.pp-refresh').count(), 0);
     },
+    'live: empty and unknown pages keep range, filter and Refresh': async open => {
+      const flow = "[60, FlowFixtures.A, FlowFixtures.X, { protocol: 255, bytes_delta: '5', packets_delta: '1' }]";
+      for (const [title, options] of [[/No records observed/, { filter: { protocol: [255] } }], [/unknown for this range/, { gaps: [[0, 60]], filter: { protocol: [255] } }]]) {
+        const t = await open(options, {}, new Function('o', 'window.stored = []; return start({ ...o, live: true, flows: stored });')), scope = () => t.text('.pp-scope'), asked = () => t.p.evaluate(() => fake.log.length);
+        assert.match(await t.text(), title); assert.match(await scope(), /Until 2026-12-01 14:00 UTC\. Filtered by .* 255\./); const n = await asked();
+        await t.p.evaluate(() => page.draw(view, end + 1)); assert.equal(await asked(), n, 'a new minute asks nothing'); assert.match(await scope(), /14:00 UTC/);
+        // Still nothing: stored time without a match is not unknown time.
+        await t.p.focus('.pp-refresh'); await t.p.keyboard.press('Enter'); await until(async () => /14:01 UTC/.test(await t.text()), 'refresh'); assert.match(await t.text(), /No records observed/); assert.equal(await t.p.evaluate(() => document.activeElement.className.includes('pp-refresh')), true, 'focus stays');
+        assert.equal(/Part of this range is missing/.test(await t.text()), !!options.gaps);
+        await t.p.evaluate('stored.push(...FlowFixtures.flows([' + flow + '])); page.draw(view, end + 2)'); await t.p.click('.pp-refresh'); await until(async () => /1 records?\. Each/.test(await t.text()), 'populated');
+        assert.match(await scope(), /14:02 UTC\. Filtered by .* 255\./); assert.deepEqual(await t.p.evaluate(() => fake.log.filter(c => c.op === 'rankings').at(-1).body.filter), { protocol: [255] });
+        // And back: the records are gone again.
+        await t.p.evaluate(() => { stored.length = 0; }); await t.p.click('.pp-refresh'); await until(async () => /No records observed/.test(await t.text()), 'empty again'); assert.match(await scope(), / 255\./);
+        const fixed = await open({ ...options, flows: [] }); assert.match(await fixed.text(), title); assert.match(await fixed.text('.pp-scope'), /14:00 UTC\. Filtered by .* 255\./); assert.equal(await fixed.p.locator('.pp-refresh').count(), 0);
+      }
+      const lost = await open({}, {}, () => start({ live: true, before: () => window.back ? undefined : { ok: false, kind: 'offline', retryAfter: null } })); await lost.p.evaluate(() => { back = true; return page.draw(view, end + 1); }); await lost.p.getByRole('button', { name: 'Try again' }).click(); await until(async () => /14:01 UTC/.test(await lost.text()), 'newest range after a failure');
+    },
+    'showing all ports keeps the open detail': async open => {
+      const more = t => t.p.getByRole('button', { name: /Show all/ }), at = t => t.p.evaluate(() => [...document.querySelectorAll('.pp-ports .pp-list:first-of-type .pp-line')].indexOf(document.activeElement));
+      const t = await open(); await t.pick([6, 443]); const before = await t.text('.pp-detail'), n = await t.p.evaluate(() => fake.log.length); await more(t).focus(); await t.p.keyboard.press('Enter');
+      assert.equal(await t.text('.pp-detail'), before); assert.equal(await t.p.locator('.pp-detail svg, .pp-detail canvas').count() > 0, true); assert.equal(await t.line([6, 443]).getAttribute('aria-pressed'), 'true'); assert.equal(await at(t), 8, 'first new port'); assert.equal(await more(t).count(), 0);
+      assert.equal(await t.p.evaluate(() => fake.log.length), n, 'asks nothing again'); await t.p.click('.pp-open'); assert.deepEqual(await t.p.evaluate(() => opened[0].filter), { protocol: [6], dst_port: [443] });
+      const none = await open(); await more(none).click(); assert.equal(await none.p.isVisible('.pp-detail'), false); assert.equal(await at(none), 8);
+      for (const gone of [false, true]) { // the trend is still on its way
+        const d = await open({}, {}, () => { window.held = []; return start({ before: (op, b, n, real) => window.hold && b?.filter?.dst_port ? new Promise(r => held.push(() => r(real()))) : undefined }); });
+        await d.p.evaluate(() => { hold = true; }); await d.line([6, 443]).click(); await until(() => d.p.evaluate(() => held.length === 1), 'held'); await more(d).click(); assert.match(await d.text('.pp-detail'), /^TCP 443[\s\S]*Loading trend/); assert.equal(await at(d), 8);
+        if (gone) await d.p.evaluate(() => handoff.clear()); const asked = await d.p.evaluate(() => fake.log.length); await d.p.evaluate(() => { hold = false; held[0](); });
+        if (gone) { await new Promise(r => setTimeout(r, 150)); assert.equal((await d.text()).trim(), ''); assert.equal(await d.p.evaluate(() => fake.log.length), asked, 'asks nothing more'); }
+        else { await until(async () => await d.p.locator('.pp-ends ol').count() === 2, 'detail arrives'); assert.equal(await at(d), 8, 'focus stays'); }
+      }
+    },
     'handoff: cleared from elsewhere, lost after a reload, unusable filter': async open => {
       const t = await open({ filter: { address: ['192.0.2.14'] } }); await t.pick([6, 443]); await t.p.evaluate(() => handoff.clear()); assert.equal((await t.text()).trim(), ''); await t.p.evaluate(() => page.draw(view, end)); assert.match(await t.text('.pp-scope'), /No filter\..*previous filter was cleared/);
       const bad = await open({ filter: { country: ['X'] } }); assert.match(await bad.text(), /cannot be used here[\s\S]*country/); assert.equal(await bad.p.evaluate(() => fake.log.length), 0);
@@ -88,11 +119,13 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const stray = await open({}, {}, () => start({ flows: FlowFixtures.flows().map(f => ({ ...f, flow: { ...f.flow, application: 'Netflix', application_id: 13 } })) })); await stray.pick([6, 443]); assert.doesNotMatch(await stray.text(), /Netflix/);
     },
     'keyboard, and layout from 320 px in every theme': async open => {
-      for (const [width, colorScheme, name] of [[1280, 'light', 'desktop-light'], [1280, 'dark', 'desktop-dark'], [390, 'light', 'phone-light'], [320, 'dark']]) {
-        const t = await open({}, { viewport: { width, height: 900 }, colorScheme, deviceScaleFactor: shots ? 2 : 1 }); await t.line([6, 443]).focus(); await t.p.keyboard.press('Enter'); await until(async () => await t.p.locator('.pp-ends ol').count() === 2, 'keyboard');
+      const seen = new Set();
+      for (const [width, theme, name] of [[1280, 'light', 'desktop-light'], [1280, 'dark', 'desktop-dark'], [390, 'light', 'phone-light'], [320, 'dark'], [320, 'oxblood']]) {
+        const t = await open({}, { viewport: { width, height: 900 }, deviceScaleFactor: shots ? 2 : 1 }); seen.add(await t.p.evaluate(theme => { document.documentElement.dataset.theme = theme; return getComputedStyle(document.body).backgroundColor; }, theme)); await t.line([6, 443]).focus(); await t.p.keyboard.press('Enter'); await until(async () => await t.p.locator('.pp-ends ol').count() === 2, 'keyboard');
         assert.equal(await t.p.evaluate(() => document.activeElement.id), 'pp-detail'); assert.equal(await t.line([6, 443]).getAttribute('aria-pressed'), 'true'); assert.ok(await t.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' overflows');
         if (shots && name) await t.p.screenshot({ path: path.join(__dirname, '../screenshots/' + name + '.png'), fullPage: true });
       }
+      assert.equal(seen.size, 3, 'three themes');
       const f = await open({}, { forcedColors: 'active' }); await f.pick([6, 443]);
     }
   };

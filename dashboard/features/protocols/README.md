@@ -13,7 +13,7 @@ Live page for #33: which transport protocols and destination ports were observed
 - Every total comes from the service and each record counts once. If a port list does not add up to its protocol, the page reads once more and then says so.
 - Records without a protocol or port have a count and a trend but no link, because v1 cannot filter for them. If a list is cut at 100 entries, v1 gives no separate bytes for "other" and "missing". The page then says "Not separable".
 - v1 ranks destination ports only, so replies appear under high ports. It has no series by protocol, so a trend is up to 12 small requests, one at a time and only after someone selects an entry. Time without stored data is a gap, not zero.
-- While the shell follows live data, this page keeps its range until someone presses Refresh.
+- While the shell follows live data, this page keeps its range until someone presses Refresh. That also holds when nothing matched or the time is unknown: the range, the filter and Refresh stay visible.
 
 ## Interface
 
