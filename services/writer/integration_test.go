@@ -861,7 +861,14 @@ func TestStore(t *testing.T) {
 			t.Fatal("expected an error")
 		}
 		s.exec("SYSTEM FLUSH LOGS")
-		s.expect("test_admin", "SELECT count() FROM system.tables WHERE database = 'system' AND name LIKE '%\\_log'", "0")
+		// The server creates these tables a moment after the flush, so look for longer than
+		// its flush interval of 2 s. Its effective settings show a log that is still on.
+		for until := time.Now().Add(3 * time.Second); time.Now().Before(until) && !t.Failed(); time.Sleep(50 * time.Millisecond) {
+			s.expect("test_admin", "SELECT count() FROM system.tables WHERE database = 'system' AND name LIKE '%\\_log'", "0")
+		}
+		if on := docker(t, "exec", s.container, "sh", "-c", "grep -Ec '^ *<[a-z0-9_]+_log[ />]' /var/lib/clickhouse/preprocessed_configs/config.xml || test $? = 1"); on != "0" {
+			t.Errorf("%s system logs are on", on)
+		}
 		out, err := exec.Command("docker", "logs", s.container).CombinedOutput()
 		if err != nil || bytes.Contains(out, []byte(marker)) {
 			t.Errorf("marker in the container log, or no log: %v", err)
