@@ -84,12 +84,22 @@ test('findings: decode evidence states its time, and silence is not recovery', (
   assert.equal(find(all(10, [10, 11])).code, 'inconsistent_counts');
 });
 
-test('settled: only the minute still on its way is left off', () => {
-  const data = (state, end) => ({ rows: [{ end_utc: M.utc(end) }], freshness: { state, stale_after_seconds: 180 }, coverage: { reasons: ['not_yet'] } });
-  assert.equal(M.settled(data('fresh', T - M.MIN), { to: T }), T - M.MIN);
-  assert.equal(M.settled(data('stale', T - M.MIN), { to: T }), T);
-  assert.equal(M.settled(data('fresh', T - 10 * M.MIN), { to: T }), T);
-  assert.equal(M.settled({ rows: [] , freshness: { state: 'fresh' }, coverage: { reasons: ['not_yet'] } }, { to: T }), T);
+test('settled: only the trailing gap of time still on its way is left off', () => {
+  const at = n => T + n * M.MIN, gap = (a, b, reason = 'not_yet', source_id = 'a') => ({ source_id, start_utc: M.utc(at(a)), end_utc: M.utc(at(b)), reason });
+  // The last row covers minutes a to b, the range ends at minute to.
+  const end = (a, b, to, gaps, state = 'fresh') => (M.settled({ rows: [{ source_id: 'a', start_utc: M.utc(at(a)), end_utc: M.utc(at(b)) }], freshness: { state, stale_after_seconds: 180 }, coverage: { gaps } }, { to: at(to) }) - T) / M.MIN;
+  assert.equal(end(2, 3, 4, [gap(3, 4)]), 3); // one-minute windows
+  assert.equal(end(0, 5, 4, [gap(3, 4)]), 3); // a 5-minute average in progress, 180 s covered
+  assert.equal(end(0, 60, 4, [gap(3, 4)]), 3); // the same hour
+  assert.equal(end(0, 5, 4, [gap(1, 2, 'missing'), gap(3, 4, 'not_yet', 'b'), gap(3, 4)]), 3);
+  assert.equal(end(0, 5, 6, [gap(3, 6)]), 3); // exactly the limit
+  assert.equal(end(0, 5, 7, [gap(3, 7)]), 7); // longer is worth showing
+  assert.equal(end(0, 5, 4, [gap(3, 4)], 'stale'), 4);
+  assert.equal(end(0, 5, 4, [gap(3, 4, 'missing')]), 4); // really missing
+  assert.equal(end(0, 5, 4, [gap(1, 2)]), 4); // not at the end
+  assert.equal(end(0, 5, 4, [gap(3, 4, 'not_yet', 'b')]), 4); // another source
+  assert.equal(end(3, 4, 4, []), 4);
+  assert.equal(M.settled({ rows: [], freshness: { state: 'fresh', stale_after_seconds: 180 }, coverage: { gaps: [gap(3, 4)] } }, { to: at(4) }), at(4));
 });
 
 test('waiting grows, is capped and respects the service', () => {

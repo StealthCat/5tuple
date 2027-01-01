@@ -70,13 +70,13 @@ const FlowOverview = (() => {
     const card = (name, id, mark) => { const h = el('h2', '', name), s = el('section', 'fw-card ' + id, mark ? el('div', 'fw-row fw-row--between', h, mark) : h); h.id = 'ov-' + id; s.setAttribute('aria-labelledby', h.id); return s; };
     const badge = el('span', 'fw-badge');
     const traffic = card('Traffic', 'traffic', el('span', 'fw-badge', 'Observed')), collector = card('Collector', 'collector', badge), top = card('Top traffic', 'top');
-    const total = el('div', 'fw-total'), delta = el('p'), plot = el('div', 'ov-plot'), averages = el('p', 'fw-muted'), held = el('p', 'fw-muted'), go = el('div', 'fw-row');
+    const total = el('div', 'fw-total'), delta = el('p'), plot = el('div', 'ov-plot'), notes = el('p', 'fw-muted'), go = el('div', 'fw-row');
     const pick = el('select', 'fw-input'), from = el('select', 'fw-input'), fromField = el('div', 'fw-field', el('label', '', 'Source'), from);
     pick.id = 'ov-compare'; from.id = 'ov-source';
     const pickField = el('div', 'fw-field', el('label', '', 'Compare with'), pick);
     pickField.firstChild.htmlFor = pick.id; fromField.firstChild.htmlFor = from.id;
     for (const [value, text] of Object.entries(M.COMPARE)) pick.add(new Option(text, value));
-    traffic.append(el('div', 'ov-choices', pickField, fromField), el('div', '', total, delta), averages, plot, held, go);
+    traffic.append(el('div', 'ov-choices', pickField, fromField), el('div', '', total, delta), notes, plot, go);
     const facts = el('dl', 'fw-metrics'), more = el('div');
     collector.append(facts, more);
     const chips = el('div', 'fw-row'), topNote = el('p', 'fw-muted'), lists = el('div', 'ov-lists');
@@ -295,23 +295,6 @@ const FlowOverview = (() => {
     }
 
     // --- Traffic ---
-    let dragging = false, keys = false, waiting = false;
-    // charts #94: an update during a selection drops it, so the card waits until the selection is over.
-    const selecting = () => dragging || keys || !!plot.querySelector('.fc-plot--select');
-    const inPlot = e => e.target.closest?.('.fc-plot');
-    const settle = () => setTimeout(() => { if (waiting && !selecting() && !dead) render(); });
-    plot.addEventListener('pointerdown', e => { if (inPlot(e) && !e.button) dragging = true; }, true);
-    const release = () => { if (dragging) { dragging = false; settle(); } };
-    addEventListener('pointerup', release); addEventListener('pointercancel', release);
-    plot.addEventListener('keydown', e => {
-      if (!inPlot(e)) return;
-      if (/^(Arrow|Page|Home|End)/.test(e.key)) keys = e.shiftKey;
-      else if (e.key === 'Enter' || e.key === 'Escape') keys = false;
-      settle();
-    }, true);
-    plot.addEventListener('focusout', () => { keys = false; settle(); });
-    plot.addEventListener('click', settle);
-
     function drawTraffic(c) {
       const s = shown, data = s?.now?.data;
       pick.value = compare;
@@ -320,43 +303,29 @@ const FlowOverview = (() => {
       if (many && (from.options.length !== s.sources.length || s.sources.some((x, i) => from.options[i].value !== x)))
         from.replaceChildren(...s.sources.map((x, i) => new Option('Source ' + (i + 1) + ' (' + x.slice(0, 8) + '…)', x)));
       if (many) from.value = source;
-      waiting = false; held.textContent = '';
       if (!data) {
         chart?.destroy(); chart = null; chartKey = ''; zoom = null;
         total.textContent = s?.loading || !s ? 'Loading' : F.rate(null);
-        put(delta); averages.textContent = ''; go.replaceChildren();
+        put(delta); notes.textContent = ''; go.replaceChildren();
         plot.replaceChildren(s?.loading || !s ? el('div', 'fw-loading', 'Loading traffic') : el('p', 'fw-empty', s.problem ? 'Nothing to show until the service answers.' : 'No windows are stored for this range.'));
-        return;
-      }
-      if (chart && chartKey === s.key && selecting()) {
-        waiting = true; held.textContent = 'New data waits until you finish selecting.';
         return;
       }
       const { q } = s.now, rate = M.perSecond(data.totals), change = M.change(s.now, s.before, limits);
       total.textContent = F.rate(rate);
       put(delta, 'Average of ' + F.count(BigInt(data.totals.counts.records)) + ' decoded records. ',
         change.ratio ? el('strong', '', difference(change.ratio, c.compare)) : s.before.why === 'loading' ? '' : NO_CHANGE[change.why] ?? '');
-      const averaged = M.averaged(data.rows), size = q.bucket ? F.duration(q.bucket) : '';
-      plot.classList.toggle('ov-averaged', averaged); // charts #93: hides words that call an average a window
+      const to = M.settled(data, q), words = [];
       const options = {
-        title: 'Decoded records', rows: FlowChart.fromQuery(data.rows, 'records'), from: q.from, to: M.settled(data, q),
-        missing: data.coverage.gaps.filter(g => g.reason !== 'not_yet').map(g => ({ start: Date.parse(g.start_utc), end: Date.parse(g.end_utc) })),
+        title: 'Decoded records', rows: FlowChart.fromQuery(data.rows, 'records'), from: q.from, to,
+        missing: data.coverage.gaps.map(g => ({ start: Date.parse(g.start_utc), end: Date.parse(g.end_utc) })).filter(g => g.start < to),
         prior: s.before.data ? { name: c.compare, rows: FlowChart.fromQuery(s.before.data.rows, 'records'), shift: s.before.shift } : null,
-        onrange: r => { zoom = r; drawGo(); settle(); }
+        onrange: r => { zoom = r; drawGo(); }
       };
       if (chart && chartKey === s.key) chart.update(options);
       else { chart?.destroy(); zoom = null; chart = FlowChart.create(plot, options); chartKey = s.key; }
-      const high = averaged && M.busiest(data.rows), words = [];
-      if (averaged) {
-        words.push('Each row is an average over up to ' + size + '.');
-        if (high) words.push('Highest ' + size + ' average: ' + F.rate(high.rate) + ', from ' + c.stamp(high.from) + '.');
-        words.push('Shorter changes are not visible at this detail.');
-        if (plot.querySelector('.fc-key-band')) words.push('Shading spans the lowest to the highest average behind each point.');
-        if (BigInt(data.totals.counts.sampling) > 0n) words.push('Some records carried sampling information. Values are not scaled up.');
-      }
       if (q.shortened) words.push('Starts ' + c.stamp(q.from) + ', because older data is no longer kept.');
       if (data.coverage.gaps_truncated) words.push('More time is missing than is marked.');
-      averages.textContent = words.join(' ');
+      notes.textContent = words.join(' ');
       drawGo();
     }
     function difference(ratio, name) {
@@ -462,7 +431,7 @@ const FlowOverview = (() => {
       destroy() {
         dead = true; jobs.stop(); clearTimeout(retry); chart?.destroy(); memory.clear();
         document.removeEventListener('visibilitychange', onVisible);
-        removeEventListener('pointerup', release); removeEventListener('pointercancel', release);
+       
         host.replaceChildren();
       }
     };

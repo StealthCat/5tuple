@@ -54,8 +54,6 @@ const OverviewModel = (() => {
   const perSecond = t => t.covered_seconds > 0 ? Number(t.counts.records) / t.covered_seconds : null;
   const covered = ({ q, data }) => data.totals.covered_seconds * 1000 / (q.to - q.from);
   const idle = c => BigInt(c.records) === 0n && BigInt(c.datagrams) === 0n;
-  // Rows that add up several collector windows are averages. Their length alone can't tell.
-  const averaged = rows => rows.some(r => r.windows > 1);
 
   // Change of the average rate as a ratio, or null and the reason a ratio would mislead.
   function change(now, before, o = DEFAULTS) {
@@ -107,11 +105,15 @@ const OverviewModel = (() => {
     return best;
   }
 
-  // End of the range that can hold data. The last minute of a live range may simply not have arrived yet.
+  // End of the range that can hold data. The newest minutes of a live range may simply not have arrived yet: the service
+  // reports them as a not_yet gap at the end. Only that gap is left off, and only while it is short enough to be normal.
+  // The end of the last row can't tell, because an average spans its whole bucket, also while that is still filling.
   function settled(data, q) {
-    const last = data.rows.length ? Date.parse(data.rows.at(-1).end_utc) : null;
-    const waiting = data.freshness.state === 'fresh' && data.coverage.reasons.includes('not_yet');
-    return waiting && last !== null && last < q.to && q.to - last <= data.freshness.stale_after_seconds * 1000 ? last : q.to;
+    const last = data.rows.at(-1);
+    if (!last || data.freshness.state !== 'fresh') return q.to;
+    const gap = data.coverage.gaps.find(g => g.reason === 'not_yet' && g.source_id === last.source_id && Date.parse(g.end_utc) >= q.to);
+    const start = gap ? Date.parse(gap.start_utc) : q.to;
+    return start > Date.parse(last.start_utc) && start < q.to && q.to - start <= data.freshness.stale_after_seconds * 1000 ? start : q.to;
   }
 
   // Wait before retry number n, in ms.
@@ -136,6 +138,6 @@ const OverviewModel = (() => {
       clear: () => kept.clear()
     };
   }
-  return { MIN, HOUR, DAY, DEFAULTS, DIMENSIONS, COMPARE, utc, windowsQuery, priorQuery, rankings, change, findings, perSecond, averaged, busiest, settled, backoff, same, narrow, widen, label, memory };
+  return { MIN, HOUR, DAY, DEFAULTS, DIMENSIONS, COMPARE, utc, windowsQuery, priorQuery, rankings, change, findings, perSecond, busiest, settled, backoff, same, narrow, widen, label, memory };
 })();
 if (typeof module !== 'undefined') module.exports = OverviewModel;

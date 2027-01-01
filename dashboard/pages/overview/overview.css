@@ -7,7 +7,6 @@
 .ov-lead .fw-button { background: var(--fw-panel); }
 .ov-choices { display: flex; flex-wrap: wrap; gap: 12px; }
 .ov-choices .fw-field { flex: 0 1 220px; }
-.ov-averaged :is(.fc-note, .fc-key-band) { display: none; }
 .ov-plot h3 { font-size: var(--fw-size-body); }
 .ov-panels .fw-button--quiet { margin-left: -14px; }
 .ov-chip { overflow-wrap: anywhere; }

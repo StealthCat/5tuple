@@ -61,7 +61,7 @@ FlowDecode.judge(rows, limits) // window rows, oldest first; to judge an earlier
 
 ## Rules it keeps
 
-- **Unknown is never zero.** Missing time is marked and stays out of averages. A minute still on its way is left off.
+- **Unknown is never zero.** Missing time is marked and stays out of averages. Time still on its way at the end of a live range is left off, up to the service's freshness limit.
 - **Everything is observed.** Nothing is estimated or scaled up for sampling.
 - **One newest answer.** A new range cancels the old requests, and late answers are dropped. Old numbers never appear under a new range.
 - **A failed refresh keeps the old data, marked.** Losing the session or access removes it at once. A sign-out noticed by any request wins over every other answer and cancels the rest.
@@ -70,11 +70,6 @@ FlowDecode.judge(rows, limits) // window rows, oldest first; to judge an earlier
 - **Without the right to detail**, rankings are hidden and never requested.
 
 Requests use 5-minute rows above one day and hourly rows above a week. Rankings cover at most 24 hours.
-
-## Until the chart is changed
-
-- [#94](https://github.com/StealthCat/FlowWatch/issues/94): a refresh would drop a selection in progress, so the traffic card waits until it is finished.
-- [#93](https://github.com/StealthCat/FlowWatch/issues/93): for averaged rows, the chart's own summary is replaced. The readout can still say "Windows from … to …".
 
 ## Checks
 

@@ -42,6 +42,8 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     const page = await context.newPage(), api = { scenario, minutes: 0, edit, down, calls: [], problems: [] };
     page.on('pageerror', e => api.problems.push(e.message));
     page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) api.problems.push(m.text()); if (/192\.0\.2|2001:db8/.test(m.text())) api.problems.push('address in console'); });
+    const pending = new Set(), ended = q => pending.delete(q);
+    page.on('request', q => { if (q.url().includes('/api/')) pending.add(q); }); page.on('requestfinished', ended); page.on('requestfailed', ended);
     await page.route('**/*', async route => {
       const request = route.request(), url = new URL(request.url());
       if (url.origin !== ORIGIN) { api.problems.push('request to ' + url.origin); return route.abort(); }
@@ -67,7 +69,17 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       count: op => api.calls.filter(c => c.op.startsWith(op)).length,
       settled: () => until(async () => await page.getAttribute(':is(#page, #overview) > .fw-stack', 'aria-busy') === 'false' && !/^Loading/.test(await t.lead()) && !await page.locator('.fw-loading').count(), 'page to load'),
       // Time passes for the browser and the service alike.
-      async pass(minutes) { api.minutes += minutes; await page.clock.runFor(minutes * MIN + 1000); },
+      // In steps shorter than the client's timeout, letting answers arrive in between, or a busy machine looks like a slow service.
+      async pass(minutes) {
+        api.minutes += minutes;
+        let held = '';
+        for (let left = minutes * MIN + 1000; left > 0; left -= 5000) {
+          await page.clock.runFor(Math.min(left, 5000));
+          const open = () => [...pending].map(q => q.url() + q.postData()).join();
+          for (let i = 0; i < 40 && pending.size && open() !== held; i++) await new Promise(r => setTimeout(r, 25));
+          held = open(); // a test may hold an answer back on purpose
+        }
+      },
       async leadIs(re) { await until(async () => re.test(await t.lead()), re + ', got ' + await t.lead()); },
       range: () => page.innerText('.ov-plot .fc > p')
     };
@@ -175,22 +187,42 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       await show('hidden'); const n = t.api.calls.length; await t.pass(3); assert.equal(t.api.calls.length, n);
       await show('visible'); await until(async () => /13:03 to 14:03/.test(await t.range()), 'catch up');
     }],
-    ['a refresh during a selection does not change what is selected', async open => {
+    ['a selection survives refreshes of the moving range', async open => {
+      const hm = text => [...text.matchAll(/(\d\d):(\d\d)/g)].map(m => +m[1] * 60 + +m[2]).slice(0, 2);
       for (const way of ['drag', 'clicks', 'keys']) {
         const zooms = [];
         for (const refresh of [false, true]) {
           const t = await open(), p = t.page, plot = p.locator('.fc-plot'); await plot.scrollIntoViewIfNeeded();
           const box = await plot.boundingBox(), y = box.y + 100, x = f => box.x + box.width * f;
-          const middle = async () => { if (!refresh) return; const n = t.count('windows'); await t.pass(1); await until(async () => t.count('windows') === n + 2 && /waits until/.test(await t.text('.traffic')), 'held refresh'); };
+          // The new data is drawn at once, while the selection is still open.
+          const middle = async () => { if (!refresh) return; await t.pass(1); await until(async () => /13:01 to 14:01/.test(await t.range()) && !await t.page.locator('.fw-loading').count(), 'refresh'); assert.match(await t.text('#drill'), /busiest time/); };
           if (way === 'drag') { await p.mouse.move(x(.3), y); await p.mouse.down(); await p.mouse.move(x(.5), y); await middle(); await p.mouse.move(x(.6), y); await p.mouse.up(); }
           if (way === 'clicks') { await p.getByRole('button', { name: 'Select range' }).click(); await p.mouse.click(x(.3), y); await middle(); await p.mouse.click(x(.6), y); }
           if (way === 'keys') { await plot.focus(); await p.keyboard.press('Home'); for (let i = 0; i < 9; i++) await p.keyboard.press('ArrowRight'); for (let i = 0; i < 4; i++) await p.keyboard.press('Shift+ArrowRight'); await middle(); for (let i = 0; i < 4; i++) await p.keyboard.press('Shift+ArrowRight'); await p.keyboard.press('Enter'); }
           await p.clock.runFor(100); await until(async () => /zoomed/.test(await t.range()), way + ' zoom');
-          await until(async () => !/waits until/.test(await t.text('.traffic')), 'new data');
-          assert.match(await t.text('#drill'), /this selection/); zooms.push([await t.range(), await p.getAttribute('#drill', 'href')]);
-          if (refresh) { await t.pass(1); assert.equal(await t.range(), zooms[1][0], 'zoom survives'); }
+          assert.match(await t.text('#drill'), /this selection/); zooms.push(hm(await t.range()));
+          if (refresh) { const before = await t.range(), href = await p.getAttribute('#drill', 'href'); await t.pass(1); await t.settled(); assert.equal(await t.range(), before, 'zoom survives'); assert.equal(await p.getAttribute('#drill', 'href'), href); }
         }
-        assert.deepEqual(zooms[1], zooms[0], way);
+        // The start is held by its time. A pointer picks the other end on the chart as it is now, one minute on.
+        const [[from, to], [from2, to2]] = zooms; assert.ok(to > from, way); assert.equal(from2, from, way); assert.equal(to2, way === 'keys' ? to : to + 1, way);
+      }
+    }],
+    ['averages still filling are partial, not missing', async open => {
+      const spoken = async t => { await t.page.focus('.fc-plot'); await t.page.keyboard.press('End'); return t.page.getAttribute('.fc-plot', 'aria-valuetext'); };
+      for (const [minutes, size] of [[1500, '5 min'], [20160, '1 h']]) {
+        const hash = '#page=overview&zone=UTC&minutes=' + minutes, t = await open({ hash, edit: filling() }), p = t.page;
+        await t.pass(4); await t.settled(); await until(async () => /to Dec 1, 2026, 14:03/.test(await t.range()), size + ' at 14:03, got ' + await t.range());
+        const said = await spoken(t); assert.ok(said.includes(size + ' average. Partial: covers 3 min of'), said); assert.doesNotMatch(said, /missing/i);
+        // Select up to the newest average, and let it grow meanwhile.
+        for (let i = 0; i < 3; i++) await p.keyboard.press('Shift+ArrowLeft');
+        await t.pass(1); await t.settled(); await until(async () => /to Dec 1, 2026, 14:04/.test(await t.range()), size + ' at 14:04');
+        await p.keyboard.press('Shift+ArrowLeft'); await p.keyboard.press('Enter'); await p.clock.runFor(100); await until(async () => /zoomed/.test(await t.range()), size + ' zoom');
+        // What is really missing, or stopped, stays visible.
+        for (const how of ['missing', 'stale', 'interior']) {
+          const bad = await open({ hash, edit: filling(how) }); await bad.pass(4); await bad.settled();
+          if (how !== 'interior') await until(async () => /to Dec 1, 2026, 14:04/.test(await bad.range()), how + ', got ' + await bad.range());
+          const now = await spoken(bad); assert.match(now, how === 'interior' ? /Missing .*14:01/ : /missing/i, size + ' ' + how);
+        }
       }
     }],
     ['rankings hold still while in use', async open => {
@@ -360,6 +392,21 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     const status = await answer('healthy', 'status', null), sum = rows.reduce((n, r) => n + +r.counts.records, 0);
     return { status: 200, data: { range: body.range, rows, totals: { windows: rows.length * 5, covered_seconds: rows.length * step / 1000, counts: counts(sum) }, coverage: { state: 'complete', reasons: [], gaps: [], gaps_truncated: false }, freshness: status.data.freshness, next_cursor: null } };
   }
+  // The same while the newest bucket is still filling: the last minute is not stored yet. how: 'missing' or 'stale' makes that a real loss, 'interior' adds one.
+  const filling = how => async (op, body, ask) => {
+    const a = await week(op, body, ask);
+    if (how === 'stale' && op === 'status') for (const f of [a.data.freshness, ...a.data.sources.map(x => x.freshness)]) f.state = 'stale';
+    if (!body?.bucket_seconds || !newest(body)) return a;
+    const { data } = a, to = Date.parse(body.range.to_utc), stored = to - MIN, iso = t => new Date(t).toISOString().replace('.000', '');
+    data.rows = data.rows.filter(r => Date.parse(r.start_utc) < stored);
+    const last = data.rows.at(-1), gap = (a, b, reason) => ({ source_id: body.source_id, start_utc: iso(a), end_utc: iso(b), reason }), at = Date.parse(last.start_utc);
+    last.covered_seconds = Math.min(Date.parse(last.end_utc), stored) / 1000 - at / 1000; last.windows = last.covered_seconds / 60;
+    data.coverage = { state: 'partial', reasons: ['not_yet'], gaps: [gap(stored, to, how === 'missing' ? 'missing' : 'not_yet')], gaps_truncated: false };
+    if (how === 'missing') data.coverage.reasons = ['missing'];
+    if (how === 'interior' && last.windows > 1) { last.windows--; last.covered_seconds -= 60; data.coverage.gaps.unshift(gap(at + MIN, at + 2 * MIN, 'missing')); data.coverage.reasons.push('missing'); }
+    if (how === 'stale') data.freshness = { ...data.freshness, state: 'stale' };
+    return a;
+  };
   async function shoot(page, name) { fs.mkdirSync(shots, { recursive: true }); await page.evaluate(() => document.activeElement.blur()); await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }); }
 
   try {
