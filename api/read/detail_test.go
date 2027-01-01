@@ -44,7 +44,7 @@ func fixture(t *testing.T, h http.HandlerFunc) *ClickHouse {
 	t.Cleanup(srv.Close)
 	c, err := NewClickHouse(srv.URL, "reader", secret, 24*time.Hour)
 	must(t, err)
-	c.Revision = fixtureRevision
+	c.grant = fakeGrant(fixtureRevision)
 	return c
 }
 
@@ -228,5 +228,23 @@ func TestBackendCancellationAndRedaction(t *testing.T) {
 	<-done
 	if w.Code != 504 {
 		t.Fatal(w.Code)
+	}
+}
+
+type DetailRevision func(context.Context) (uint64, error)
+
+func testID(rev uint64) grantID {
+	return grantID{revision: rev, generation: strings.Repeat("a", 64), policyBound: true}
+}
+func fakeGrant(f DetailRevision) grantCheck {
+	return func(ctx context.Context) (*grantHold, error) {
+		if f == nil {
+			return nil, unavailable
+		}
+		rev, e := f(ctx)
+		if e != nil || rev == 0 {
+			return nil, unavailable
+		}
+		return &grantHold{id: testID(rev), expires: time.Now().Add(time.Second), end: func(bool) error { return nil }}, nil
 	}
 }

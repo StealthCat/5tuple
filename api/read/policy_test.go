@@ -58,7 +58,7 @@ func TestStoredDetailPolicy(t *testing.T) {
 	defer db.Close()
 	c, err := NewClickHouse(db.URL, "reader", "synthetic", 6*time.Hour)
 	must(t, err)
-	c.Revision = fixtureRevision
+	c.grant = fakeGrant(fixtureRevision)
 	l := setup(t, c)
 	status := func(state string, seconds any) {
 		t.Helper()

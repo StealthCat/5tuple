@@ -50,7 +50,7 @@ func TestStorageTrust(t *testing.T) {
 	for _, mode := range []string{"wrong-root", "wrong-name", "redirect"} {
 		c, err := NewClickHouseWithCA(server.URL, "reader", "fixture", 24*time.Hour, roots)
 		must(t, err)
-		c.Revision = fixtureRevision
+		c.grant = fakeGrant(fixtureRevision)
 		tr := c.client.Transport.(*http.Transport)
 		switch mode {
 		case "wrong-name":
@@ -62,7 +62,7 @@ func TestStorageTrust(t *testing.T) {
 			t.Fatal("TLS validation disabled")
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-		_, err = c.read(ctx, source, request{Range: span{time.Now().Add(-time.Hour), time.Now()}}, 1)
+		_, err = c.read(ctx, source, request{Range: span{time.Now().Add(-time.Hour), time.Now()}}, testID(1))
 		cancel()
 		tr.CloseIdleConnections()
 		if err != unavailable {

@@ -266,22 +266,22 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 			const flows = "/api/v1/flows/query"
 			call(flows, q, nil, 401)
 			if enabled {
-				checkState(admin, "available")
+				checkState(admin, "unavailable")
 				viewerPass := rand.Text()
 				call("/api/accounts", map[string]string{"name": "reader", "role": "viewer", "password": viewerPass}, admin, 201)
 				viewer := login("reader", viewerPass)
 				checkState(viewer, "not_permitted")
 				call(flows, q, viewer, 403)
-				call(flows, q, admin, 200)
+				// A matching legacy file cannot substitute for the grant service.
 				got := call(flows, q, admin, 503)
-				if strings.Contains(got.Body.String(), marker) || calls.Load() != 2 {
+				if strings.Contains(got.Body.String(), marker) || transport.Load() != 0 {
 					t.Fatal("upstream failure or leakage")
 				}
 				// Adjacent values above 2^53 must never compare equal.
 				writeGrant("enabled", 1798735491000000000)
 				checkState(admin, "unavailable")
 				call(flows, q, admin, 503)
-				if calls.Load() != 2 {
+				if transport.Load() != 0 {
 					t.Fatal("stale revision sent data request")
 				}
 				before := transport.Load()
