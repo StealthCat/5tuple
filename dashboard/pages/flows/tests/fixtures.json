@@ -1,0 +1,174 @@
+{
+  "status": {
+    "capabilities": {
+      "entities": "available",
+      "export": "disabled",
+      "flows": "available",
+      "identity": "available",
+      "rankings": "available",
+      "summary_windows": "available"
+    },
+    "freshness": {
+      "lag_seconds": 20,
+      "last_receipt_utc": "2026-12-01T14:00:00Z",
+      "newest_window_end_utc": "2026-12-01T14:00:00Z",
+      "stale_after_seconds": 180,
+      "state": "fresh"
+    },
+    "limits": {
+      "detail_range_seconds": 86400,
+      "flows_page": 200,
+      "rankings": 100,
+      "summary_range_seconds": 2592000,
+      "windows_page": 5000
+    },
+    "now_utc": "2026-12-01T14:00:20Z",
+    "retention": {
+      "detail_seconds": 86400,
+      "summary_seconds": 2592000
+    },
+    "sources": [
+      {
+        "freshness": {
+          "lag_seconds": 20,
+          "last_receipt_utc": "2026-12-01T14:00:00Z",
+          "newest_window_end_utc": "2026-12-01T14:00:00Z",
+          "stale_after_seconds": 180,
+          "state": "fresh"
+        },
+        "source_id": "00000000000000000000000000000001"
+      }
+    ]
+  },
+  "flows": {
+    "coverage": {
+      "gaps": [],
+      "gaps_truncated": false,
+      "reasons": [],
+      "state": "complete"
+    },
+    "flows": [
+      {
+        "flow": {
+          "bytes_delta": "7733",
+          "direction": "egress",
+          "dst_addr": "198.51.100.42",
+          "dst_port": 443,
+          "egress_interface": 22,
+          "end_utc": "2026-12-01T13:41:50.339Z",
+          "family": 4,
+          "ingress_interface": 1,
+          "ingress_vlan": 0,
+          "packets_delta": "11",
+          "protocol": 6,
+          "src_addr": "192.0.2.14",
+          "src_port": 49686
+        },
+        "id": "ftpdcoc-38",
+        "observed_from": "end",
+        "observed_utc": "2026-12-01T13:41:50.339Z",
+        "received_utc": "2026-12-01T13:41:52.028Z",
+        "source_id": "00000000000000000000000000000001"
+      },
+      {
+        "flow": {
+          "bytes_delta": "3759",
+          "direction": "egress",
+          "dst_addr": "198.51.100.72",
+          "dst_port": 53,
+          "egress_interface": 22,
+          "end_utc": "2026-12-01T13:41:48.129Z",
+          "family": 4,
+          "ingress_interface": 1,
+          "ingress_vlan": 10,
+          "packets_delta": "3",
+          "protocol": 17,
+          "sampling": {
+            "packet_interval": 1,
+            "packet_space": 99,
+            "selector_algorithm": 1,
+            "source": "record"
+          },
+          "src_addr": "192.0.2.14",
+          "src_port": 49981
+        },
+        "id": "ftpdcoc-3c",
+        "observed_from": "end",
+        "observed_utc": "2026-12-01T13:41:48.129Z",
+        "received_utc": "2026-12-01T13:41:49.165Z",
+        "source_id": "00000000000000000000000000000001"
+      },
+      {
+        "flow": {
+          "bytes_delta": "91091",
+          "direction": "egress",
+          "dst_addr": "198.51.100.42",
+          "dst_port": 443,
+          "egress_interface": 22,
+          "end_utc": "2026-12-01T13:41:46.11Z",
+          "family": 4,
+          "ingress_interface": 1,
+          "ingress_vlan": 10,
+          "packets_delta": "77",
+          "protocol": 6,
+          "src_addr": "192.0.2.98",
+          "src_port": 49431
+        },
+        "id": "ftpdcoc-2y",
+        "observed_from": "end",
+        "observed_utc": "2026-12-01T13:41:46.11Z",
+        "received_utc": "2026-12-01T13:41:47.535Z",
+        "source_id": "00000000000000000000000000000001"
+      }
+    ],
+    "freshness": {
+      "lag_seconds": 20,
+      "last_receipt_utc": "2026-12-01T14:00:00Z",
+      "newest_window_end_utc": "2026-12-01T14:00:00Z",
+      "stale_after_seconds": 180,
+      "state": "fresh"
+    },
+    "next_cursor": "DkAJtGfPbndOJwiKGpco3XsiT2Zmc2V0IjozLCJOb3ciOjE3OTYxMzM2MjAwMDAwMDAwMDAsIkJpbmQiOiI0LzNadXVrc2s1ZDcwSHcvZUdxOEFRPT0ifQ",
+    "range": {
+      "from_utc": "2026-12-01T13:40:00Z",
+      "to_utc": "2026-12-01T13:42:00Z"
+    },
+    "sampling": {
+      "records_with_evidence": "8",
+      "state": "mixed"
+    },
+    "totals": {
+      "bytes": {
+        "reported_records": "41",
+        "value": "1279126"
+      },
+      "packets": {
+        "reported_records": "42",
+        "value": "2015"
+      },
+      "records": "42"
+    }
+  },
+  "large": {
+    "flow": {
+      "bytes_delta": "9007199254740993",
+      "direction": "ingress",
+      "dst_addr": "192.0.2.14",
+      "dst_port": 443,
+      "egress_interface": 1,
+      "egress_vlan": 0,
+      "end_utc": "2026-12-01T13:40:34.948Z",
+      "family": 4,
+      "ingress_interface": 22,
+      "packets_delta": "18446744073709551615",
+      "protocol": 6,
+      "src_addr": "203.0.113.19",
+      "src_port": 50014
+    },
+    "id": "ftpdcmo-2s",
+    "observed_from": "end",
+    "observed_utc": "2026-12-01T13:40:34.948Z",
+    "received_utc": "2026-12-01T13:40:35.227Z",
+    "source_id": "00000000000000000000000000000001"
+  }
+}
