@@ -89,6 +89,24 @@ The program writes no other files. SQLite keeps its temporary data in memory.
 
 The file is created for its owner only, and refused if others have access. Windows permissions are not checked. Keep it on a local encrypted disk, outside Git and synced folders.
 
+### After restoring an older copy
+
+An older copy can hold windows that were deleted since, and a longer retention than the one that deleted them. Nothing in the copy shows this. Before anything else uses it, remove them:
+
+```sh
+flowwatch-history withdraw -db FILE -until TIME
+```
+
+This deletes every window of every source that ended at or before `TIME`, and a replay cannot bring them back. Later windows and the retention stay as they are.
+
+- **It cannot tell whether `FILE` is a fresh copy, or whether `TIME` is right.** Whoever restores must guarantee both. Work out `TIME` from every limit that applied since the copy was made.
+- **Limits count until they were replaced.** Three days that were extended to 30 at noon on the 10th give noon on the 7th. Use the latest time of all limits and withdrawals, also of those that failed.
+- It refuses a missing file and a `TIME` in the future. An earlier `TIME` than before changes nothing.
+- If another program is writing, it waits up to five seconds at each step, then refuses. It does not notice a program that is idle.
+- A failed or interrupted run changes no stored window. Discard that copy and start from a new one.
+
+No other FlowWatch program runs this command. Until recovery is approved, use it on synthetic files only.
+
 ## Use it from Go
 
 The query service (#24) can import this package.
