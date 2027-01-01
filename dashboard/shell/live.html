@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="../features/conversations/conversations.css">
 <link rel="stylesheet" href="../pages/health/health.css">
 <link rel="stylesheet" href="../pages/devices/devices.css">
+<link rel="stylesheet" href="../features/protocols/page.css">
 <link rel="stylesheet" href="../features/alerts/inbox.css">
 <script src="../ui/ui.js"></script>
 <script defer src="../ui/graphics.js"></script>
@@ -34,6 +35,8 @@
 <script defer src="../pages/devices/devices.js"></script>
 <script defer src="../pages/health/model.js"></script>
 <script defer src="../pages/health/health.js"></script>
+<script defer src="../features/protocols/model.js"></script>
+<script defer src="../features/protocols/page.js"></script>
 <script defer src="../features/alerts/model.js"></script>
 <script defer src="../features/alerts/client.js"></script>
 <script defer src="../features/alerts/inbox.js"></script>
@@ -53,15 +56,6 @@
       <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
     </button>
     <a class="fw-brand" data-page="overview" href="#page=overview"><img src="../ui/mark.svg" alt="">5Tuple</a>
-    <nav class="fw-nav" aria-label="Main">
-      <a data-page="overview" href="#page=overview"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview</a>
-      <a data-page="investigate" href="#page=investigate"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M5 10h2l2-3 2 6 2-3h2"/></svg>Investigate</a>
-      <a data-page="devices" href="#page=devices"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M6 18h7M9.500 14v4"/><rect x="17" y="9" width="5" height="11" rx="1"/></svg>Devices</a>
-      <a data-page="networks" href="#page=networks"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="6" rx="1"/><rect x="2" y="15" width="6" height="6" rx="1"/><rect x="16" y="15" width="6" height="6" rx="1"/><path d="M12 9v3M5 15v-3h14v3"/></svg>Networks</a>
-      <a data-page="conversations" href="#page=conversations"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>Conversations</a>
-      <a data-page="alerts" href="#page=alerts"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>Alerts</a>
-      <a data-page="collector" href="#page=collector"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.1M7 17h.1"/></svg>Collector</a>
-    </nav>
     <div class="fw-header__tools">
       <a class="tool account" href="../account/live/index.html">Account</a>
       <button class="tool" id="source" data-fw-open="sources" aria-haspopup="dialog">
@@ -71,6 +65,16 @@
         <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h10m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
       </button>
     </div>
+    <nav class="fw-nav" aria-label="Main">
+      <a data-page="overview" href="#page=overview"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview</a>
+      <a data-page="investigate" href="#page=investigate"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M5 10h2l2-3 2 6 2-3h2"/></svg>Investigate</a>
+      <a data-page="devices" href="#page=devices"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M6 18h7M9.500 14v4"/><rect x="17" y="9" width="5" height="11" rx="1"/></svg>Devices</a>
+      <a data-page="networks" href="#page=networks"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="6" rx="1"/><rect x="2" y="15" width="6" height="6" rx="1"/><rect x="16" y="15" width="6" height="6" rx="1"/><path d="M12 9v3M5 15v-3h14v3"/></svg>Networks</a>
+      <a data-page="conversations" href="#page=conversations"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h17l-4-4M21 17H4l4 4"/></svg>Conversations</a>
+      <a data-page="protocols" href="#page=protocols"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M4 12h16M4 18h7"/></svg>Protocols</a>
+      <a data-page="alerts" href="#page=alerts"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>Alerts</a>
+      <a data-page="collector" href="#page=collector"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.1M7 17h.1"/></svg>Collector</a>
+    </nav>
   </div>
 </header>
 
@@ -95,6 +99,7 @@
   <div id="networks" hidden></div>
   <div id="conversations" hidden></div>
   <div id="devices" hidden></div>
+  <div id="protocols" hidden></div>
   <div id="health" hidden></div>
   <div id="alerts" class="fw-stack" hidden></div>
 </main>

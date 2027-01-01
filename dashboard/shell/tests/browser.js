@@ -124,6 +124,53 @@ const hash = '#page=overview&minutes=60&zone=UTC';
     await select('theme', 'dark');
     await page.keyboard.press('Escape');
     await focus('menu');
+    // The menu closed after the window grew. A close that never comes fails.
+    for (const [theme, forcedColors] of [['dark', 'none'], ['oxblood', 'none'], ['dark', 'active']]) {
+      await page.emulateMedia({ forcedColors });
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      for (const [width, key, name, next] of [[961, 'Escape', 'Investigate', 'Collector'], [961, 'Enter', 'Collector', 'Synthetic demo'], [960, 'Escape', 'Open navigation', '5Tuple']]) {
+        await page.setViewportSize({ width: 960, height: 844 });
+        await page.focus('#menu');
+        await page.keyboard.press('Enter');
+        await page.focus(key === 'Enter' ? '#drawer [data-fw-close]' : '#drawer [data-page=investigate]');
+        await page.setViewportSize({ width, height: 844 });
+        await page.evaluate(() => {
+          window.drawerClosed = new Promise((done, fail) => {
+            document.getElementById('drawer').addEventListener('close', () => requestAnimationFrame(() => requestAnimationFrame(done)), { once: true });
+            setTimeout(() => fail(new Error('The menu never closed')), 3000);
+          });
+          window.drawerClosed.catch(() => {});
+        });
+        const focused = () => page.evaluate(() => {
+          const e = document.activeElement;
+          return [e.ariaLabel || e.textContent.trim(), e.checkVisibility() && getComputedStyle(e).outlineStyle !== 'none'];
+        });
+        await page.keyboard.press(key);
+        await page.evaluate(() => window.drawerClosed);
+        assert.deepEqual(await focused(), [name, true], theme + ' ' + forcedColors + ' ' + width + ' ' + key);
+        await page.keyboard.press('Tab');
+        assert.deepEqual(await focused(), [next, true]);
+      }
+    }
+    // The settings, opened from the menu or from the header, closed where that button may be hidden.
+    for (const [from, to, opener, name] of [[960, 961, 'menu', 'Appearance and keyboard shortcuts'], [390, 390, 'menu', 'Open navigation'], [1280, 390, 'settings', 'Open navigation'], [1280, 1280, 'settings', 'Appearance and keyboard shortcuts']]) {
+      await page.setViewportSize({ width: from, height: 844 });
+      await page.focus('#' + opener);
+      await page.keyboard.press('Enter');
+      if (opener === 'menu') {
+        await page.focus('#mobile-settings');
+        await page.keyboard.press('Enter');
+      }
+      await page.waitForSelector('#preferences[open]');
+      await page.setViewportSize({ width: to, height: 844 });
+      await page.keyboard.press('Escape');
+      await focus(name === 'Open navigation' ? 'menu' : 'settings');
+      assert.ok(await page.evaluate(() => document.activeElement.checkVisibility() && getComputedStyle(document.activeElement).outlineStyle !== 'none'), from + ' to ' + to);
+      await page.keyboard.press('Tab');
+      assert.ok(await page.evaluate(() => document.activeElement.matches('.fw-brand, #toggle') && document.activeElement.checkVisibility()), 'next after ' + name);
+    }
+    await page.emulateMedia({ forcedColors: 'none' });
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
     await page.setViewportSize({ width: 768, height: 900 });
     await page.click('.fw-brand');
     await click('range');

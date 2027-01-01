@@ -73,6 +73,7 @@ On Windows, set `$env:NODE_PATH` to the equivalent absolute `node_modules` path 
 | Alerts, alone and in the live shell | features/alerts/tests/model.test.js | features/alerts/tests/browser.js |
 | Networks, and its page in the live shell | features/networks/tests/model.test.js | features/networks/tests/browser.js |
 | Conversations and its live navigation | features/conversations/tests/model.test.js | features/conversations/tests/browser.js |
+| Protocols and its live navigation | features/protocols/tests/model.test.js | features/protocols/tests/browser.js |
 
 Every test entry listed above is required. The runner prints each entry and stops on the first failure, including a missing component directory or test file.
 

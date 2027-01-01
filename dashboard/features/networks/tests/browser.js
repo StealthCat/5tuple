@@ -244,7 +244,7 @@ check('live shell: navigation, hand-over, Back, and sign-out on another page', a
   const nav = name => p.locator('.fw-nav').getByRole('link', { name, exact: true }).click(), end = Date.parse(M.response.range.to_utc) / 60000;
   const clean = async () => assert.doesNotMatch(await p.evaluate(() => JSON.stringify([location.href, document.title, history.state, { ...localStorage }, { ...sessionStorage }])), /192\.0|2001:|198\.51|Clients/);
   await p.goto(origin + '/shell/live.html#page=networks&minutes=60&zone=UTC&end=' + end); await p.getByText('No networks listed yet').waitFor();
-  assert.deepEqual(await p.locator('.fw-nav a').allInnerTexts(), ['Overview', 'Investigate', 'Devices', 'Networks', 'Conversations', 'Alerts', 'Collector']);
+  assert.deepEqual(await p.locator('.fw-nav a').allInnerTexts(), ['Overview', 'Investigate', 'Devices', 'Networks', 'Conversations', 'Protocols', 'Alerts', 'Collector']);
   assert.equal(await p.innerText('h1'), 'Networks'); assert.equal(await p.locator('.fw-nav [aria-current]').innerText(), 'Networks'); assert.deepEqual(bodies.at(-1).range, M.response.range);
   await click(p, 'List networks'); await p.fill('#nw-list', M.text); await click(p, 'Use this list'); await p.getByText('What crossed a boundary').waitFor();
   for (const width of [1280, 768, 390, 320]) { await p.setViewportSize({ width, height: 900 }); await fits(p); if (width === 1280) await shot(p, 'live'); }
