@@ -152,6 +152,8 @@ func TestRangesKeepToTheirFamily(t *testing.T) {
 		"with a zone":                {m{six: m{"hostIpAddress": "2001:db8::1%eth0", "prefixLength": 64}}, both("")},
 		"more IPv4 under IPv6":       {m{four: range4, six: with(range6, "additionalHostIpSubnets", []string{"192.0.2.8/30"})}, both("")},
 		"more IPv6 under IPv4":       {m{four: with(range4, "additionalHostIpSubnets", []string{"2001:db8::/80"}), six: range6}, both("")},
+		"length of zero":             {m{four: with(range4, "prefixLength", 0)}, both("")},
+		"more with a length of zero": {m{four: with(range4, "additionalHostIpSubnets", []string{"0.0.0.0/0"})}, both("")},
 		"more IPv4 in IPv6 form":     {m{four: range4, six: with(range6, "additionalHostIpSubnets", []string{"::ffff:192.0.2.8/126"})}, both("")},
 	} {
 		k := start36(t)
@@ -175,6 +177,65 @@ func TestRangesKeepToTheirFamily(t *testing.T) {
 		}
 		if v.Health().Reason != OK || k.count() != 7 { // clients, networks, four details and devices
 			t.Errorf("%s: %+v, %d requests", name, v.Health(), k.count())
+		}
+	}
+}
+
+// If an entry is listed twice, another one may be missing, also within one page.
+func TestRepeatedEntriesAreIncomplete(t *testing.T) {
+	// A client is replaced by a copy of another one, so the count still fits.
+	for name, second := range map[string]any{
+		"the same":           wired(1, "nas", "192.0.2.10", 901),
+		"at another address": wired(1, "nas", "192.0.2.11", 901),
+	} {
+		k := start36(t)
+		v := k.inventory()
+		want(t, k.at(v, "192.0.2.20", 0), Resolved, "Phone, hall")
+		first := k.clock()
+		k.pass(time.Minute)
+		k.set(func() { k.clients[1] = second })
+		want(t, k.at(v, "192.0.2.20", 0), Unavailable) // it may still be there
+		want(t, k.at(v, "192.0.2.77", 0), Unavailable)
+		want(t, k.at(v, "192.0.2.20", k.clock().Sub(first)), Resolved, "Phone, hall")
+		a := k.at(v, second.(m)["ipAddress"].(string), 0)
+		if want(t, a, Resolved, "nas"); a.Network.State != Resolved || a.Network.Names[0] != "Default" {
+			t.Errorf("%s: %+v", name, a.Network)
+		}
+		if h := v.Health(); h.Whole || h.Reason != OK {
+			t.Errorf("%s: %+v", name, h)
+		}
+	}
+	// The narrow network is replaced by a copy of the broad one.
+	for _, repeat := range []bool{false, true} {
+		k := start36(t)
+		k.network(900, 40, "Small", "192.0.2.8/29")
+		if repeat {
+			k.networks[2] = k.networks[0]
+		}
+		a := k.at(k.inventory(), "192.0.2.10", 0)
+		want(t, a, Resolved, "nas")
+		if l := a.Network; repeat && (l.State != Unavailable || len(l.Names) != 0) || !repeat && (l.State != Resolved || l.Names[0] != "Small") {
+			t.Errorf("repeated %t: %+v", repeat, l)
+		}
+	}
+}
+
+// More networks than the limit end the refresh before the clients are read.
+func TestTooManyNetworks(t *testing.T) {
+	for _, n := range []int{maxNetworks, maxNetworks + 1} {
+		k := start36(t)
+		for i := len(k.networks); i < n; i++ {
+			k.network(1000+i, 100+i, fmt.Sprint("n", i), "")
+		}
+		v := k.inventory()
+		a := k.at(v, "192.0.2.10", 0)
+		if n == maxNetworks {
+			want(t, a, Resolved, "nas")
+			continue
+		}
+		want(t, a, Unavailable)
+		if v.Health().Reason != TooLarge || k.count() != 1 {
+			t.Errorf("%+v, %d requests", v.Health(), k.count())
 		}
 	}
 }

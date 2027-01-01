@@ -187,7 +187,7 @@ func retryAfter(s string, now time.Time) time.Duration {
 
 // list reads every page. The controller may lower the page size, but must then keep to it: each
 // page is full or the last one. Otherwise entries could be missed unseen, so the read fails.
-// whole is false if there was more than one page or an entry was not as expected. What was read
+// whole is false if there was more than one page, or an entry was repeated or not as expected. What was read
 // still counts, but a missing entry then proves nothing: if one leaves and one joins between two
 // pages, an entry moves up unseen while the total stays.
 func list[T any](ctx context.Context, c *controller, budget *int, clock func() time.Time, path string, limit int, parse func(json.RawMessage) (T, string, bool)) (out []T, whole bool, err error) {
@@ -219,8 +219,9 @@ func list[T any](ctx context.Context, c *controller, budget *int, clock func() t
 				bad++
 				continue
 			}
-			if i, dup := seen[id]; dup { // moved to another page while reading
+			if i, dup := seen[id]; dup { // then another one may be missing
 				out[i] = v
+				bad++
 				continue
 			}
 			seen[id] = len(out)

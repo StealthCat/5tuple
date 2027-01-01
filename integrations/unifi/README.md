@@ -89,6 +89,7 @@ There is one attempt and no retry loop. The next attempt comes only when someone
 | The caller leaves during a read | Reading stops at once. Earlier evidence stays until it expires. | 1 minute, as after a whole read |
 | Changed path or envelope, pages that do not add up, too much data | Everything is forgotten at once, because earlier answers may have been misread too | As for 5xx |
 | Changed or unknown entry, or a field given twice | The entry is skipped. The list counts as incomplete, so a missing client proves nothing. | None |
+| The same entry twice, also on one page | The later one counts. The list counts as incomplete, because another entry may be missing. | None |
 
 Lists are asked for in pages of 25, the default in Ubiquiti's reference. The controller may give smaller ones. Every page must then state the same size, and be full or the last one.
 
@@ -112,6 +113,8 @@ Clients, networks and devices share the 90 requests, and each network needs one 
 
 Each request uses its own connection. On a kept one, Go repeats a request by itself if the connection closes, and more than 90 could go out. This costs one TLS handshake for each request.
 
+**With more than 50 networks there are no client names either.** The networks are read first, and too many of them end the refresh and remove all evidence.
+
 If the clock is set back, everything is forgotten, because its age is then unknown. `Close` stops a running request and forgets everything.
 
 ## Checks
@@ -131,7 +134,8 @@ Hosted CI runs the same checks for this module.
 The lead checked the public reference for #36. It confirms the client list with its page fields, and the basic fields of a client and a network. The [public help](https://help.ui.com/hc/en-us/articles/45659771676695-Automate-Hotspot-Guest-Management) confirms the local base path, without naming a version. These points stay open:
 
 - The network and device lists in version 11.1.61. They are confirmed for 10.6.109.
-- The client fields `type` in a list and `uplinkDeviceId`, the address ranges of a network, and that a client has no port
+- The client fields `type` in a list and `uplinkDeviceId`, and that a client has no port
+- The fields for the address ranges of a network. **Confirm them before any real use:** under another name, a network would seem to have no range, and a broader one could be named instead.
 - Whether `name` is a hostname or a nickname
 - A page larger than 25, the rate limit of a local controller, and whether `Retry-After` is sent
 - The role that makes a key read-only
