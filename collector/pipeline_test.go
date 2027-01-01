@@ -230,6 +230,9 @@ func within(t *testing.T, limit time.Duration, what string, ok func() bool) {
 
 func (p *pipeline) socket() string { return filepath.Join(p.dir, filepath.Base(labSocket)) }
 
+// changed tells a new file from an old one, even if it reuses the inode number.
+func changed(f os.FileInfo) syscall.Timespec { return f.Sys().(*syscall.Stat_t).Ctim }
+
 // writer starts one and waits for its socket. It is not probed with a
 // connection, which would count. A socket left by a killed writer is replaced.
 func (p *pipeline) writer() string {
@@ -243,7 +246,7 @@ func (p *pipeline) writer() string {
 			p.Fatalf("the writer stopped: %s", p.logs(id))
 		}
 		info, err := os.Stat(p.socket())
-		return err == nil && info.Mode().Perm() == 0o660 && (old == nil || !os.SameFile(old, info))
+		return err == nil && info.Mode().Perm() == 0o660 && (old == nil || changed(info) != changed(old))
 	})
 	return id
 }
@@ -664,7 +667,10 @@ func (p *pipeline) extraClients() {
 	for i := range closed {
 		closed[i] = make(chan time.Duration, 1)
 		conn, start := p.dial(), time.Now()
-		p.write(conn, p.clientLines(clientRows+i))
+		// The second one may be refused before it can write.
+		if _, err := conn.Write(p.clientLines(clientRows + i)); err != nil && (i == 0 || !errors.Is(err, syscall.EPIPE)) {
+			p.Fatal(err)
+		}
 		go func() {
 			conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 			_, err := conn.Read(make([]byte, 1))
