@@ -252,7 +252,9 @@ const FlowNetworks = (() => {
         if (!r.ok) { kind = r.kind; break; }
         if (data && JSON.stringify(data.totals) !== JSON.stringify(r.data.totals)) { kind = 'expired'; break; } // mixed snapshots
         data = r.data; cursor = data.next_cursor;
+        const before = rows.size;
         for (const f of data.flows) rows.set(f.id, f);
+        if (cursor && rows.size === before) { kind = 'broken'; break; } // no progress, so this would never end
         progress(rows.size, BigInt(data.totals.records));
       } while (cursor && rows.size < max && !halt());
       if (!kind) return { ok: true, rows: [...rows.values()], complete: !cursor, totals: data.totals, sampling: data.sampling, coverage: data.coverage, freshness: data.freshness };

@@ -143,6 +143,8 @@ test('paging: bounded, one snapshot, one restart, nothing partial', async () => 
   assert.deepEqual([r.rows.length, r.complete, api.calls], [600, true, 3]);
   api = pages(99); r = await N.collect(api, {});
   assert.deepEqual([r.rows.length, r.complete, api.calls], [5000, false, 25]);
+  let asked = 0; const stuck = { flows: async () => { assert.ok(++asked < 5, 'asks for ever'); return { ok: true, data: { flows: [{ id: 'same' }], totals: { records: '42' }, next_cursor: 'same' } }; } };
+  assert.deepEqual([await N.collect(stuck, {}), asked], [{ ok: false, kind: 'broken' }, 2]); // the same page again and again
   api = pages(3, { breakAt: 2 }); r = await N.collect(api, {});
   assert.deepEqual([r.rows.length, api.calls], [600, 5]);
   api = pages(3, { totals: n => ({ records: String(n) }) }); r = await N.collect(api, {});

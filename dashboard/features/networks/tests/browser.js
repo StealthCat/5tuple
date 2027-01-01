@@ -201,6 +201,45 @@ check('a busy service is asked again after its wait', async () => {
 });
 check('forced colors', async () => { const p = await open({ forcedColors: 'active' }); await fits(p); await done(p); });
 
+// The page in the real live shell. Every request is answered here; anything unexpected fails.
+check('live shell: navigation, hand-over, Back, and sign-out on another page', async () => {
+  const root = path.resolve(__dirname, '../../..'), origin = 'https://flowwatch.test', fixture = require('../../../pages/flows/tests/fixtures.json'), M = require('./matrix.js');
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, reducedMotion: 'reduce', timezoneId: 'UTC', locale: 'en-US' }), p = await ctx.newPage();
+  const bodies = [], problems = []; let out = false, late = null;
+  p.setDefaultTimeout(8000); p.on('pageerror', e => problems.push(e.message)); await p.clock.setFixedTime(new Date('2026-12-01T14:00:20Z'));
+  await p.route('**/*', async route => {
+    const r = route.request(), u = new URL(r.url()), name = u.pathname;
+    if (u.origin !== origin || u.search) { problems.push('unexpected ' + r.url()); return route.abort(); }
+    if (name.startsWith('/api/')) {
+      if (out) return route.fulfill({ status: 401, json: { error: 'sign_in_required' } });
+      if (name === '/api/v1/status') return route.fulfill({ json: { ...fixture.status, capabilities: { ...fixture.status.capabilities, flows: 'available' } } });
+      if (name !== '/api/v1/flows/query') return route.fulfill({ status: 503, json: { error: 'unavailable' } });
+      const b = r.postDataJSON(); bodies.push(b); if (late) await late;
+      return route.fulfill({ json: { ...M.response, range: b.range } });
+    }
+    const file = path.join(root, name); if (!file.startsWith(root + path.sep) || !fs.existsSync(file)) { problems.push('missing ' + name); return route.abort(); }
+    return route.fulfill({ path: file });
+  });
+  const nav = name => p.locator('.fw-nav').getByRole('link', { name, exact: true }).click(), end = Date.parse(M.response.range.to_utc) / 60000;
+  const clean = async () => assert.doesNotMatch(await p.evaluate(() => JSON.stringify([location.href, document.title, history.state, { ...localStorage }, { ...sessionStorage }])), /192\.0|2001:|198\.51|Clients/);
+  await p.goto(origin + '/shell/live.html#page=networks&minutes=60&zone=UTC&end=' + end); await p.getByText('No networks listed yet').waitFor();
+  assert.equal(await p.innerText('h1'), 'Networks'); assert.equal(await p.locator('.fw-nav [aria-current]').innerText(), 'Networks'); assert.deepEqual(bodies.at(-1).range, M.response.range);
+  await click(p, 'List networks'); await p.fill('#nw-list', M.text); await click(p, 'Use this list'); await p.getByText('What crossed a boundary').waitFor();
+  for (const width of [1280, 768, 390, 320]) { await p.setViewportSize({ width, height: 900 }); await fits(p); if (width === 1280) await shot(p, 'live'); }
+  await p.setViewportSize({ width: 1280, height: 900 });
+  await click(p, 'Cameras → Servers'); await click(p, 'Open in flow list'); await p.locator('.flow-message').filter({ hasText: 'observed records' }).waitFor();
+  assert.deepEqual(bodies.at(-1).filter, { src_addr: ['192.0.2.128/26', '2001:db8:10:20::/64'], dst_addr: ['198.51.100.0/24', '2001:db8:20::/64'] });
+  assert.match(await p.innerText('#flows'), /Shows more than the chosen networks/); assert.equal(await all(p), ''); assert.ok(await p.evaluate(() => document.getElementById('networks').hidden)); await clean();
+  await nav('Networks'); await p.getByText('match the filter from the flow list').waitFor(); assert.ok(bodies.at(-1).filter.src_addr); // one selection for all pages
+  await p.goBack(); await p.locator('.flow-message').filter({ hasText: 'observed records' }).waitFor();
+  await p.goBack(); await p.getByText('What crossed a boundary').waitFor(); assert.equal(bodies.at(-1).filter, undefined); await clean(); // the list survived
+  let release; late = new Promise(r => { release = r; }); await click(p, 'Refresh'); await p.waitForTimeout(50);
+  out = true; await nav('Investigate'); await p.locator('.flow-message').filter({ hasText: 'Signed out' }).waitFor(); release();
+  assert.equal(await all(p), ''); await nav('Networks'); await p.getByRole('link', { name: 'Sign in' }).waitFor(); assert.ok(!/Clients|192\.0/.test(await all(p)));
+  out = false; await nav('Overview'); await nav('Networks'); await p.getByText('No networks listed yet').waitFor(); // the list went with the session
+  await p.unrouteAll({ behavior: 'ignoreErrors' }); assert.deepEqual(problems, []); await ctx.close();
+});
+
 (async () => {
   browser = await chromium.launch({ executablePath: process.env.FW_BROWSER }); let failed = 0; const queue = checks.slice();
   await Promise.all(Array.from({ length: 4 }, async () => { for (let c; (c = queue.shift());) try { await c[1](); console.log('ok   ' + c[0]); } catch (e) { failed++; console.log('FAIL ' + c[0] + '\n     ' + e.message.split('\n').slice(0, 6).join('\n     ')); } }));
