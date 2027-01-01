@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -136,6 +137,7 @@ func readChanges(record []byte, c, current checkpoint, m manifest) ([]change, er
 		return nil, errors.New("the record is not the one of the checkpoint")
 	}
 	var out []change
+	var last policy
 	decoder := json.NewDecoder(bytes.NewReader(record))
 	decoder.DisallowUnknownFields()
 	for decoder.More() {
@@ -146,10 +148,21 @@ func readChanges(record []byte, c, current checkpoint, m manifest) ([]change, er
 		if e.Version != 1 || e.Source != c.Source || e.Seq != uint64(len(out)+1) || len(out) > 0 && e.AtMilli < out[len(out)-1].AtMilli {
 			return nil, errors.New("the record has a gap or is out of order")
 		}
-		if (e.Action != "policy" || e.Policy == nil || e.Gateway != "") && (e.Action != "gateway" || e.Gateway == "" || e.Policy != nil) {
+		if (e.Action != "policy" || e.Policy == nil || e.Gateway != "") && (e.Action != "gateway" || len(strings.Trim(e.Gateway, "0123456789abcdef")) != 0 || len(e.Gateway) != 32 || e.Policy != nil) {
 			return nil, errors.New("the record has an unknown change")
 		}
+		if p := e.Policy; p != nil {
+			// The policy's own time sets the deadlines, so it must be the time of the change.
+			if p.Changed != e.AtMilli || p.SinceMilli > p.Changed || p.Revision <= last.Revision || p.Enabled && p.check() != nil {
+				return nil, errors.New("the record has a policy that contradicts it")
+			}
+			last = *p
+		}
 		out = append(out, e)
+	}
+	// More also stops at a stray closing bracket.
+	if _, err := decoder.Token(); err != io.EOF {
+		return nil, errors.New("the record has something after its last change")
 	}
 	if uint64(len(out)) != c.Seq {
 		return nil, errors.New("the record does not end at the checkpoint")
@@ -213,7 +226,19 @@ type step struct {
 	run  func() error
 }
 
-// attempted marks a database that a recovery has touched. Every attempt needs a fresh one.
+// days returns the days that the record still allows, by the rule of policy.deadline.
+func (r *recovery) days(t tier) []time.Time {
+	var out []time.Time
+	for d, first := r.now.Truncate(day), r.now.Add(-33*day); d.After(first); d = d.Add(-day) {
+		if r.now.Before(r.policy.deadline(t, d).Add(-sealMargin)) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// attempted marks a database that a recovery has been tried on, even if that stopped at once.
+// Every attempt needs a fresh one.
 const attempted = "recovery_attempted"
 
 // reconcile prepares a freshly migrated, offline database. It never opens access and writes
@@ -235,13 +260,10 @@ func (r *recovery) reconcile() []step {
 		}
 		return err
 	}
-	// Only what the record still allows, by exact day: the rule of policy.deadline.
 	filter := func(t tier) string {
 		var days []string
-		for d, first := r.now.Truncate(day), r.now.Add(-33*day); d.After(first); d = d.Add(-day) {
-			if r.now.Before(r.policy.deadline(t, d).Add(-sealMargin)) {
-				days = append(days, fmt.Sprint(d.Unix()))
-			}
+		for _, d := range r.days(t) {
+			days = append(days, fmt.Sprint(d.Unix()))
 		}
 		// The hour of the backup is incomplete, and so is its day. Nothing in the tables
 		// could say so, so neither comes back.
@@ -253,6 +275,7 @@ func (r *recovery) reconcile() []step {
 			strings.Join(r.gateways, ","), strings.Join(days, ","), complete)
 	}
 	return []step{
+		{"mark the attempt", func() error { return exec("CREATE DATABASE " + attempted) }}, // fails if it exists
 		{"read the record", func() (err error) {
 			if r.changes, err = readChanges(r.record, r.checkpoint, r.current, r.manifest); err != nil {
 				return err
@@ -281,9 +304,6 @@ func (r *recovery) reconcile() []step {
 			return err
 		}},
 		{"check that the database is complete and empty", func() error {
-			if n, err := ask(r.db, "SELECT count() FROM system.databases WHERE name = '"+attempted+"'", nil); err != nil || n != "0" {
-				return errors.Join(err, errors.New("the database was used for an earlier attempt"))
-			}
 			// Even if migrate reported success.
 			schema, err := schemaOf(r.db)
 			if err != nil {
@@ -299,7 +319,7 @@ func (r *recovery) reconcile() []step {
 			return err
 		}},
 		{"restore beside the real tables", func() error {
-			return exec("CREATE DATABASE "+attempted, "CREATE DATABASE restored", "RESTORE TABLE flowwatch.hourly AS restored.hourly, TABLE flowwatch.daily AS restored.daily FROM File('"+r.name+"')")
+			return exec("CREATE DATABASE restored", "RESTORE TABLE flowwatch.hourly AS restored.hourly, TABLE flowwatch.daily AS restored.daily FROM File('"+r.name+"')")
 		}},
 		{"check what was restored", func() error {
 			for table, want := range map[string]string{"hourly": r.manifest.Hourly, "daily": r.manifest.Daily} {
@@ -534,6 +554,19 @@ func TestRestore(t *testing.T) {
 	}
 	atBackup, expected := source.checkpoint(), map[string]string{gatewayID: s.value("test_read_totals", complete(gatewayID)), otherID: s.value("test_read_totals", complete(otherID))}
 	recordAtBackup := slices.Clone(source.record)
+	// What each gateway keeps if the first day that may come back is that many days before the backup's.
+	since := func(id, view, column string, n int) string {
+		return s.value("test_read_totals", fmt.Sprintf(`SELECT (uniqExact(%[1]s), sum(flows), sum(bytes)) FROM flowwatch.%[2]s
+			WHERE exporter_id = '%[3]s' AND %[1]s >= toDateTime(%[4]d, 'UTC') AND %[1]s < toDateTime(%[5]d, 'UTC')`,
+			column, view, uuid(id), now.Truncate(day).Add(time.Duration(-n)*day).Unix(), now.Truncate(map[string]time.Duration{"hour": time.Hour, "day": day}[column]).Unix()))
+	}
+	type kept struct{ hourly, daily [7]string }
+	partly := map[string]*kept{gatewayID: {}, otherID: {}}
+	for id, k := range partly {
+		for n := range k.hourly {
+			k.hourly[n], k.daily[n] = since(id, "live_hourly", "hour", n), since(id, "live_daily", "day", n)
+		}
+	}
 
 	// A flow for a complete hour arrives after the backup, so the backup does not have it.
 	s.store(now, flowSpec{sequence: 4, at: previous, bytes: `"60"`}.line())
@@ -595,13 +628,12 @@ func TestRestore(t *testing.T) {
 
 	// What may come back does, exactly, and nothing else, also after a restart and maintenance.
 	for name, want := range map[string]struct {
-		first, second string // totals of the two gateways
-		maxDays       int
+		first, second string // totals of the two gateways, or as calculated below
 	}{
-		"none":                               {expected[gatewayID], expected[otherID], 0},
-		"gateway removed":                    {"(0,0,0)\t(0,0,0)", expected[otherID], 0},
-		"gateway removed and verified again": {"(0,0,0)\t(0,0,0)", expected[otherID], 0},
-		"shortened then extended":            {maxDays: 4},
+		"none":                               {expected[gatewayID], expected[otherID]},
+		"gateway removed":                    {"(0,0,0)\t(0,0,0)", expected[otherID]},
+		"gateway removed and verified again": {"(0,0,0)\t(0,0,0)", expected[otherID]},
+		"shortened then extended":            {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := fresh(t)
@@ -617,16 +649,28 @@ func TestRestore(t *testing.T) {
 			if err := r.open(ctx); err != nil {
 				t.Fatal(err)
 			}
+			if want.first == "" {
+				// The short limits: 3 days of hourly and 4+1 of daily totals, from the start of each day,
+				// less the margin in which maintenance deletes. Worked out apart from policy.deadline.
+				reach := func(limit time.Duration) int {
+					n := 0
+					for r.now.Before(now.Truncate(day).Add(time.Duration(-n-1)*day + limit - 5*time.Minute)) {
+						n++
+					}
+					return n
+				}
+				h, days := reach(3*day), reach(5*day)
+				want.first = partly[gatewayID].hourly[h] + "\t" + partly[gatewayID].daily[days]
+				want.second = partly[otherID].hourly[h] + "\t" + partly[otherID].daily[days]
+				if want.first == expected[gatewayID] || partly[otherID].hourly[h] == partly[otherID].hourly[h+1] || partly[otherID].daily[days] == partly[otherID].daily[days+1] {
+					t.Error("the limits make no difference here")
+				}
+				t.Logf("kept %d past days of hourly and %d of daily totals", h, days)
+			}
 			check := func() {
 				t.Helper()
-				if want.maxDays == 0 {
-					d.expect("test_read_totals", totalsOf(gatewayID), want.first)
-					d.expect("test_read_totals", totalsOf(otherID), want.second)
-				} else {
-					// Three days of hourly and four of daily totals, counted from the record's own limits.
-					d.expect("test_read_totals", `SELECT min(day) > now('UTC') - INTERVAL 3 DAY, count() > 0 FROM (SELECT toStartOfDay(hour) AS day FROM flowwatch.live_hourly)`, "1\t1")
-					d.expect("test_read_totals", "SELECT min(day) > now('UTC') - INTERVAL 5 DAY, count() > 0 FROM flowwatch.live_daily", "1\t1")
-				}
+				d.expect("test_read_totals", totalsOf(gatewayID), want.first)
+				d.expect("test_read_totals", totalsOf(otherID), want.second)
 				d.expect("test_read_flows", "SELECT count() FROM flowwatch.live_flows", "0")
 			}
 			check()
@@ -722,7 +766,7 @@ func TestRestore(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if i == 5 { // copied but not checked
+			if r.reconcile()[i].name == "copy what may come back" {
 				docker(t, "kill", "-s", "KILL", d.container)
 				docker(t, "start", d.container)
 				d.connect()
@@ -731,10 +775,8 @@ func TestRestore(t *testing.T) {
 			d.maintain(d.maintainer(time.Now()))
 			d.closed()
 			d.expect("test_admin", unopened, "0")
-			if i >= 3 { // it has written, even if maintenance has emptied the tables since
-				if err := plan(d, histories["none"]).run(); err == nil || !strings.Contains(err.Error(), "earlier attempt") {
-					t.Errorf("another attempt on the same database: %v", err)
-				}
+			if err := plan(d, histories["none"]).run(); err == nil || !strings.HasPrefix(err.Error(), "mark the attempt: ") {
+				t.Errorf("another attempt on the same database: %v", err)
 			}
 			again(d)
 		}
@@ -818,6 +860,78 @@ func TestRestore(t *testing.T) {
 	})
 }
 
+// These cases need no database. Each record has a matching digest and checkpoint.
+func TestRestoreRecord(t *testing.T) {
+	at := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+	short, long := policy{RawHours: 24, HourlyDays: 3, DailyDays: 3}, keep
+	entry := func(seq uint64, at time.Time, p policy) change {
+		p.Enabled, p.SinceMilli, p.Changed, p.Revision = true, at.UnixMilli(), at.UnixMilli(), seq
+		return change{Version: 1, Source: "s", Seq: seq, AtMilli: at.UnixMilli(), Action: "policy", Policy: &p}
+	}
+	read := func(edit func(first, second *change), tail string) ([]change, error) {
+		changes := []change{entry(1, at, short), entry(2, at.Add(time.Hour), long)}
+		if edit != nil {
+			edit(&changes[0], &changes[1])
+		}
+		var record []byte
+		for _, c := range changes {
+			b, err := json.Marshal(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record = append(append(record, b...), '\n')
+		}
+		record = append(record, tail...)
+		c := checkpoint{"s", "b", 2, sum(record)}
+		return readChanges(record, c, c, manifest{Source: "s", Backup: "b", Seq: 1})
+	}
+
+	// A valid extension: the day that began under the short limit keeps it, to the second.
+	changes, err := read(nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := allowed(changes, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := at.Truncate(day)
+	deadline := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	if got := p.deadline(hourly, start); !got.Equal(deadline) {
+		t.Errorf("deadline %s", got)
+	}
+	for late, want := range map[time.Duration]bool{-time.Second: true, 0: false, time.Second: false} {
+		r := recovery{policy: p, now: deadline.Add(-sealMargin + late)}
+		if got := slices.Contains(r.days(hourly), start); got != want {
+			t.Errorf("%s from the cutoff: kept %t", late, got)
+		}
+		if !slices.Contains(r.days(hourly), start.Add(day)) {
+			t.Error("the next day is gone as well")
+		}
+	}
+
+	for name, c := range map[string]struct {
+		edit func(first, second *change)
+		tail string
+	}{
+		"policy from another time":      {edit: func(_, c *change) { c.Policy.Changed = start.Add(-time.Second).UnixMilli() }},
+		"policy from a later time":      {edit: func(_, c *change) { c.Policy.Changed++ }},
+		"policy for the future":         {edit: func(_, c *change) { c.Policy.SinceMilli = c.AtMilli + 1 }},
+		"repeated revision":             {edit: func(_, c *change) { c.Policy.Revision = 1 }},
+		"no revision":                   {edit: func(c, _ *change) { c.Policy.Revision = 0 }},
+		"limit above the ceiling":       {edit: func(_, c *change) { c.Policy.HourlyDays = 31 }},
+		"gateway that is no identifier": {edit: func(_, c *change) { c.Action, c.Policy, c.Gateway = "gateway", nil, "x" }},
+		"closing bracket":               {tail: "]\n"},
+		"closing brace":                 {tail: "}\n"},
+		"text":                          {tail: "x"},
+		"another value":                 {tail: "null\n"},
+	} {
+		if _, err := read(c.edit, c.tail); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 // Restoring the record of migrations first hides that tables, views and permissions are missing.
 func TestRestoreMigrationsFirst(t *testing.T) {
 	s := startServer(t)
@@ -863,7 +977,9 @@ func TestRestoreMigrationsFirst(t *testing.T) {
 		t.Errorf("got %v\nwant %v", problems, expected)
 	}
 	r := recovery{db: s.admin, manifest: manifest{Schema: want}}
-	if err := r.reconcile()[2].run(); err == nil {
-		t.Error("recovery accepted an incomplete database")
+	for _, step := range r.reconcile() {
+		if step.name == "check that the database is complete and empty" && step.run() == nil {
+			t.Error("recovery accepted an incomplete database")
+		}
 	}
 }
