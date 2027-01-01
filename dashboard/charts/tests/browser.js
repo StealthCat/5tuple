@@ -328,7 +328,7 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
 
     const jobs = [];
     for (const colorScheme of ['light', 'dark']) for (const theme of ['light', 'dark', 'oxblood']) for (const width of [768, 1280]) jobs.push((async () => {
-      // The theme is set before loading: chosen on an open page, it does not change the color scheme in forced colors.
+      // The theme is set before loading. In forced colors, an open page can keep the drawn colors of the earlier theme.
       const page = await visit({ colorScheme, viewport: { width, height: 5000 } }, { colorScheme, forcedColors: 'active' }, theme);
       const where = `${theme} theme on a ${colorScheme} canvas at ${width}px`;
       const paint = (styles) => page.evaluate((o) => document.querySelectorAll('.fc-plot text').forEach((t) => { t.style.fill = o.fill || ''; t.style.visibility = o.visibility || ''; }), styles);
