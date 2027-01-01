@@ -18,8 +18,10 @@ const suites = [
   { name: 'charts', dir: 'charts', unit: 'model.test.js' },
   { name: 'overview', dir: 'pages/overview', unit: 'model.test.js', capture: 'flag' },
   { name: 'flows', dir: 'pages/flows', unit: 'model.test.js', capture: 'flag' },
+  { name: 'devices', dir: 'pages/devices', unit: 'model.test.js', capture: 'flag' },
   { name: 'collector health', dir: 'pages/health', unit: 'model.test.js', capture: 'flag' },
-  { name: 'alerts', dir: 'features/alerts', unit: 'model.test.js', capture: 'flag' }
+  { name: 'alerts', dir: 'features/alerts', unit: 'model.test.js', capture: 'flag' },
+  { name: 'networks', dir: 'features/networks', unit: 'model.test.js', capture: 'flag' }
 ];
 
 function run(work, env) {

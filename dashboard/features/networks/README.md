@@ -2,9 +2,9 @@
 
 Shows how much observed traffic crosses the boundaries between your networks, and where the gateway cannot see. It needs flow detail. Without it, the page shows summary counts only and never asks for flows.
 
-[Desktop](screenshots/desktop-light.png) · [Phone](screenshots/phone-dark.png) · [Partial answer](screenshots/partial.png) · [No networks listed](screenshots/no-list.png) · [Summary only](screenshots/summary-only.png)
+[Live shell](screenshots/live.png) · [Desktop](screenshots/desktop-light.png) · [Phone](screenshots/phone-dark.png) · [Partial answer](screenshots/partial.png) · [No networks listed](screenshots/no-list.png) · [Summary only](screenshots/summary-only.png)
 
-`preview.html` opens from disk and replays synthetic cases without any request. It is not connected to the live shell yet.
+Open **Networks** in the [live shell](../../shell/live.html). `preview.html` opens from disk and replays synthetic cases without any request.
 
 ## List your networks
 
@@ -47,6 +47,7 @@ The page reads at most the newest 5,000 records, 200 at a time. You can stop ear
 - **Large ranges are slow.** The service reads the whole range again for every page.
 - **Minutes without a record** are reported as missing. That can also be a quiet time.
 - If records expire while loading, the page drops everything and starts once more.
+- If the service sends the same page or the same page token twice, loading stops and nothing is shown.
 
 ## Opening the flow list
 
