@@ -48,7 +48,7 @@ func TestProjectionRangeLimit(t *testing.T) {
 // Deliberately partial minutes, one unselected minute, one missing minute.
 // These expectations use the API representation, independent of column positions.
 func TestProjectionEquivalence(t *testing.T) {
-	base := time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)
+	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
 	start, end := base.Add(15*time.Second), base.Add(3*time.Minute+15*time.Second)
 	v4 := event(start, 1)
 	v6 := event(end.Add(-time.Millisecond), 2)

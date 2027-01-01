@@ -189,6 +189,10 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 		if !ok || user != "reader" || pw != dbSecret || r.TLS == nil || r.RequestURI != "/" {
 			t.Error("bad upstream transport")
 		}
+		if strings.Contains(r.FormValue("query"), "FROM flowwatch.read_policy") {
+			fmt.Fprintf(w, "1\t24\t%d\n", time.Now().Add(-24*time.Hour).Unix())
+			return
+		}
 		if calls.Add(1) > 1 {
 			http.Error(w, marker, 503)
 		}

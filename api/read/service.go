@@ -216,7 +216,8 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 		fail(w, ctx.Err())
 		return
 	}
-	out, err := s.query(ctx, op.ID, p, role, q, page)
+	var until time.Time
+	out, err := s.query(ctx, op.ID, p, role, q, page, &until)
 	var result []byte
 	if err == nil {
 		result, err = json.Marshal(out)
@@ -234,10 +235,15 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 		fail(w, err)
 		return
 	}
+	if !until.IsZero() && !time.Now().Before(until) {
+		// A boundary passed during aggregation, serialization or the auth recheck.
+		fail(w, unavailable)
+		return
+	}
 	w.Write(result)
 }
 
-func (s *service) query(ctx context.Context, op string, perm auth.Permission, role auth.Role, q request, page *page) (object, error) {
+func (s *service) query(ctx context.Context, op string, perm auth.Permission, role auth.Role, q request, page *page, until *time.Time) (object, error) {
 	// The history handle refreshes mutable retention policy on each operation.
 	select {
 	case <-ctx.Done():
@@ -250,24 +256,60 @@ func (s *service) query(ctx context.Context, op string, perm auth.Permission, ro
 		<-s.historySlot
 		return nil, err
 	}
-	st, err := s.History.Status(ctx, s.Source)
+	st, err := s.historyStatus(ctx)
 	var result summary.Result
 	unknown := q.Source != "" && q.Source != s.Source
+
 	if err == nil && op == "queryWindows" && !unknown {
 		if err = s.Auth.Allowed(ctx, perm); err == nil {
 			result, err = s.History.Read(ctx, s.Source, q.Range.From, q.Range.To)
+			if err == nil {
+				// The store may have shortened its policy while the read was pending.
+				st, err = s.historyStatus(ctx)
+			}
 		}
 	}
 	<-s.historySlot
 	if err != nil {
 		return nil, err
 	}
+
+	retention := min(st.Retention, s.SummaryRetention)
+	cutoff := time.Now().UTC().Add(-retention)
+	if st.Cutoff.After(cutoff) {
+		cutoff = st.Cutoff
+	}
+	st = trimFreshness(st, cutoff)
 	fresh := freshness(st)
+	for _, end := range []time.Time{st.Newest, st.LastReceipt} {
+		if !end.IsZero() {
+			earlierDeadline(until, end.Add(retention))
+		}
+	}
 	switch op {
 	case "getStatus":
-		return s.status(ctx, role, fresh)
+		return s.status(ctx, role, fresh, retention)
 	case "queryWindows":
+		if !unknown {
+			trimSummary(&result, q.Range, cutoff)
+			for _, w := range result.Windows {
+				earlierDeadline(until, w.End.Add(retention))
+			}
+		}
 		return s.windows(ctx, q, result, unknown, page, fresh)
+	}
+	if err = s.Auth.Allowed(ctx, auth.ReadDetail); err != nil {
+		return nil, err
+	}
+	policy, err := s.Detail.policy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !policy.enabled {
+		if page.snap != nil {
+			return nil, expired
+		}
+		return nil, forbidden
 	}
 	if err = s.Auth.Allowed(ctx, auth.ReadDetail); err != nil {
 		return nil, err
@@ -276,7 +318,25 @@ func (s *service) query(ctx context.Context, op string, perm auth.Permission, ro
 	if err != nil {
 		return nil, err
 	}
-	return s.detail(ctx, op, q, rows, page, fresh)
+	// An empty result alone cannot distinguish withdrawal from an idle source.
+	after, err := s.Detail.policy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !after.enabled {
+		return nil, forbidden
+	}
+	if after != policy {
+		return nil, unavailable
+	}
+	kept := rows[:0]
+	for _, row := range rows {
+		if !row.at.Before(policy.floor) {
+			kept = append(kept, row)
+			earlierDeadline(until, row.at.UTC().Truncate(time.Hour).Add(policy.retention))
+		}
+	}
+	return s.detail(ctx, op, q, kept, page, fresh, policy.floor)
 }
 
 func freshness(st summary.Status) object {
@@ -291,7 +351,7 @@ func freshness(st summary.Status) object {
 	return object{"state": st.State, "newest_window_end_utc": end, "last_receipt_utc": receipt, "lag_seconds": lag, "stale_after_seconds": st.StaleAfter.Seconds()}
 }
 
-func (s *service) status(ctx context.Context, role auth.Role, fresh object) (object, error) {
+func (s *service) status(ctx context.Context, role auth.Role, fresh object, retention time.Duration) (object, error) {
 	state, other := "not_permitted", "not_permitted"
 	var retained any
 	if role == auth.Admin {
@@ -299,8 +359,17 @@ func (s *service) status(ctx context.Context, role auth.Role, fresh object) (obj
 		if s.Detail != nil {
 			err := s.Auth.Allowed(ctx, auth.ReadDetail)
 			if err == nil {
-				state = "available"
-				retained = int(s.Detail.retention.Seconds())
+				// A failed detail backend must not consume the entire status deadline.
+				probe, cancel := context.WithTimeout(ctx, s.Timeout/2)
+				defer cancel()
+				policy, e := s.Detail.policy(probe)
+				switch {
+				case e != nil:
+					state = "unavailable"
+				case policy.enabled:
+					state = "available"
+					retained = int(policy.retention.Seconds())
+				}
 			} else if !errors.Is(err, auth.ErrForbidden) {
 				return nil, err
 			}
@@ -309,6 +378,6 @@ func (s *service) status(ctx context.Context, role auth.Role, fresh object) (obj
 	caps := object{"summary_windows": "available", "rankings": state, "flows": state, "entities": state, "identity": other, "export": other}
 	return object{"now_utc": time.Now().UTC(), "capabilities": caps, "freshness": fresh,
 		"sources":   []object{{"source_id": s.Source, "freshness": fresh}},
-		"retention": object{"summary_seconds": int(s.SummaryRetention.Seconds()), "detail_seconds": retained},
+		"retention": object{"summary_seconds": int(retention.Seconds()), "detail_seconds": retained},
 		"limits":    object{"summary_range_seconds": 2592000, "detail_range_seconds": 86400, "windows_page": 5000, "flows_page": 200, "rankings": 100}}, nil
 }

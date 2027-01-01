@@ -192,13 +192,22 @@ func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow
 		"source": source[:8] + "-" + source[8:12] + "-" + source[12:16] + "-" + source[16:20] + "-" + source[20:],
 		"start":  strconv.FormatInt(q.Range.From.UnixNano(), 10), "end": strconv.FormatInt(q.Range.To.UnixNano(), 10),
 	}
-	var body bytes.Buffer
-	form := multipart.NewWriter(&body)
 	extra := ""
 	if q.Dimension == "" && q.Entity.Value == "" {
 		extra = listColumns
 	}
-	form.WriteField("query", fmt.Sprintf(selectFlows, q.Filter.predicate(params), extra, maxEvents+1))
+	res, err := c.post(ctx, fmt.Sprintf(selectFlows, q.Filter.predicate(params), extra, maxEvents+1), params)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	return decodeRows(ctx, res, source, q, extra)
+}
+
+func (c *ClickHouse) post(ctx context.Context, sql string, params map[string]string) (*http.Response, error) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	form.WriteField("query", sql)
 	for name, v := range params {
 		form.WriteField("param_"+name, v)
 	}
@@ -213,10 +222,14 @@ func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow
 	if err != nil {
 		return nil, unavailable
 	}
-	defer res.Body.Close()
 	if res.StatusCode != 200 || res.Header.Get("X-ClickHouse-Exception-Code") != "" {
+		res.Body.Close()
 		return nil, unavailable
 	}
+	return res, nil
+}
+
+func decodeRows(ctx context.Context, res *http.Response, source string, q request, extra string) ([]flow, error) {
 	var out []flow
 	row := make(compactRow, 0, fullWidth)
 	scan := bufio.NewScanner(res.Body)
