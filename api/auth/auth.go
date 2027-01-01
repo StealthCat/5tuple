@@ -66,19 +66,27 @@ type Config struct {
 	Log *slog.Logger
 }
 
+type accountSource interface {
+	load() ([]account, error)
+	lockWriter(context.Context) (func(), error)
+	updateLocked(context.Context, func([]account) ([]account, error)) error
+}
+
 type Service struct {
 	revokePrivate func(string)
 
-	accounts *Accounts
-	enabled  []Permission
-	log      *slog.Logger
-	sessions *scs.SessionManager
-	store    *sessionStore
-	origin   *http.CrossOriginProtection
-	throttle *throttle
-	proxy    netip.Addr
-	hashing  chan struct{} // bounds memory used by password hashing
-	decoy    string        // checked when a name is unknown, so timing matches
+	accountMu   accountGate // serializes observation, mutation and session revocation
+	generations generations
+	accounts    accountSource
+	enabled     []Permission
+	log         *slog.Logger
+	sessions    *scs.SessionManager
+	store       *sessionStore
+	origin      *http.CrossOriginProtection
+	throttle    *throttle
+	proxy       netip.Addr
+	hashing     chan struct{} // bounds memory used by password hashing
+	decoy       string        // checked when a name is unknown, so timing matches
 }
 
 func New(c Config) (*Service, error) {
@@ -97,15 +105,16 @@ func New(c Config) (*Service, error) {
 	s := &Service{
 		revokePrivate: c.RevokePrivate,
 
-		accounts: c.Accounts,
-		enabled:  slices.Clone(c.Enabled),
-		log:      c.Log,
-		sessions: newSessions(),
-		store:    &sessionStore{entries: make(map[string]sessionEntry)},
-		origin:   http.NewCrossOriginProtection(),
-		throttle: newThrottle(),
-		proxy:    c.Proxy.Unmap(),
-		hashing:  make(chan struct{}, 2),
+		accountMu: make(accountGate, 1),
+		accounts:  c.Accounts,
+		enabled:   slices.Clone(c.Enabled),
+		log:       c.Log,
+		sessions:  newSessions(),
+		store:     &sessionStore{entries: make(map[string]sessionEntry)},
+		origin:    http.NewCrossOriginProtection(),
+		throttle:  newThrottle(),
+		proxy:     c.Proxy.Unmap(),
+		hashing:   make(chan struct{}, 2),
 	}
 	if err := s.origin.AddTrustedOrigin(c.Origin); err != nil {
 		return nil, err
@@ -211,17 +220,34 @@ func (s *Service) Principal(ctx context.Context) (string, Role, error) {
 
 // current returns the account behind the session as the file has it now.
 func (s *Service) current(ctx context.Context) (account, error) {
+	x, _, err := s.currentSnapshot(ctx)
+	return x, err
+}
+
+func (s *Service) currentSnapshot(ctx context.Context) (account, []account, error) {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	if !s.store.alive(s.sessions.Token(ctx)) {
+		return account{}, nil, ErrSignedOut
+	}
+	list, err := s.loadLocked()
+	if err != nil {
+		return account{}, nil, err
+	}
+	x, err := s.currentIn(ctx, list)
+	return x, list, err
+}
+
+// currentIn checks the exact snapshot under accountMu, including when
+// the account provider already holds its write lock.
+func (s *Service) currentIn(ctx context.Context, list []account) (account, error) {
 	id := s.sessions.GetString(ctx, "id")
-	if id == "" || !s.store.alive(s.sessions.Token(ctx)) {
+	generation := s.sessions.GetString(ctx, "generation")
+	if generation == "" || !s.store.alive(s.sessions.Token(ctx)) {
 		return account{}, ErrSignedOut
 	}
-	list, err := s.accounts.load()
-	if err != nil {
-		s.log.Error("accounts unavailable", "reason", err.Error())
-		return account{}, ErrUnavailable
-	}
 	for _, x := range list {
-		if x.ID == id && !x.Disabled && x.Stamp == s.sessions.GetString(ctx, "stamp") {
+		if x.ID == id && !x.Disabled && generation == s.generations[x.key()] {
 			return x, nil
 		}
 	}
