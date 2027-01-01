@@ -24,7 +24,9 @@ type file struct {
 	size    int64
 	changed time.Time
 
-	syncDir func(string) error // replaced in tests
+	// Replaced in tests.
+	create  func(name string) (*os.File, error)
+	syncDir func(string) error
 }
 
 // claim takes the lock without waiting. The directory must already be safe.
@@ -41,12 +43,16 @@ func claim(path string) (*file, error) {
 	} else if !ok {
 		return nil, inbox.StateError(inbox.StateInUse)
 	}
-	f := &file{path: path, lock: lock, syncDir: syncDir}
+	f := &file{path: path, lock: lock, create: create, syncDir: syncDir}
 	if err := f.clean(); err != nil {
 		f.close()
 		return nil, err
 	}
 	return f, nil
+}
+
+func create(name string) (*os.File, error) {
+	return os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 }
 
 func checkDir(path string) error {
@@ -152,23 +158,27 @@ func (f *file) read() ([]byte, error) {
 }
 
 // stage writes b to the reserved place, readable by the owner only, and waits for the disk.
-func (f *file) stage(b []byte) (*os.File, error) {
+// It closes the file again, because Windows does not rename an open one.
+func (f *file) stage(b []byte) (os.FileInfo, error) {
 	if err := f.clean(); err != nil {
 		return nil, err
 	}
-	h, err := os.OpenFile(f.staging(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	h, err := f.create(f.staging())
 	if err != nil {
 		return nil, err
 	}
 	if _, err = h.Write(b); err == nil {
 		err = h.Sync()
 	}
+	info, e := h.Stat()
+	if e = errors.Join(e, h.Close()); err == nil {
+		err = e
+	}
 	if err != nil {
-		h.Close()
 		os.Remove(f.staging())
 		return nil, err
 	}
-	return h, nil
+	return info, nil
 }
 
 // save replaces the expected file in one step. After a crash the path holds either the old or the new state.
@@ -177,26 +187,32 @@ func (f *file) save(b []byte) error {
 	if err := f.check(); err != nil {
 		return err
 	}
-	h, err := f.stage(b)
+	staged, err := f.stage(b)
 	if err != nil {
 		return err
 	}
-	return f.replace(h)
+	return f.replace(staged)
 }
 
 // replace puts the staged copy in place. Writing it can take a while, so this looks at the old file again.
-func (f *file) replace(h *os.File) error {
+func (f *file) replace(staged os.FileInfo) error {
 	err := f.check()
 	if err == nil {
 		err = os.Rename(f.staging(), f.path)
 	}
 	if err != nil {
-		h.Close()
 		os.Remove(f.staging())
 		return err
 	}
 	// From here on the path holds the new state.
-	if f.expect(h) != nil || f.syncDir(filepath.Dir(f.path)) != nil {
+	h, err := os.Open(f.path)
+	if err != nil || f.expect(h) != nil {
+		return inbox.StateError(inbox.StateUnconfirmed)
+	}
+	if !os.SameFile(staged, f.info) || f.size != staged.Size() || !f.changed.Equal(staged.ModTime()) {
+		return inbox.StateError(inbox.StateReplaced) // someone else was faster
+	}
+	if f.syncDir(filepath.Dir(f.path)) != nil {
 		return inbox.StateError(inbox.StateUnconfirmed)
 	}
 	return nil
@@ -209,11 +225,9 @@ func Create(path string) error {
 		return err
 	}
 	defer f.close()
-	h, err := f.stage(inbox.EmptyState())
-	if err != nil {
+	if _, err := f.stage(inbox.EmptyState()); err != nil {
 		return err
 	}
-	h.Close()
 	defer os.Remove(f.staging())
 	if err := os.Link(f.staging(), path); errors.Is(err, fs.ErrExist) { // unlike a rename, this fails if the file exists
 		return errors.New("the file exists already")

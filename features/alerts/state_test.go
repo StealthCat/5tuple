@@ -191,7 +191,8 @@ func TestEvidenceOfWithdrawnHistory(t *testing.T) {
 		t.Fatal("no evidence")
 	}
 	d.set(at(12, 5))
-	must(t, d.s.Advance(Input{Through: at(12, 5), Gone: at(12, 4)}))
+	d.s.Withdraw(at(12, 4))
+	must(t, d.s.Advance(Input{Through: at(12, 5)}))
 	i := d.list().Incidents[0]
 	if i.Phase != alerts.Active || i.Timeline[0].Evidence != nil || bytes.Contains(d.state, []byte(`"Value":0.25`)) && strings.Count(string(d.state), `"Value":0.25`) > 1 {
 		t.Fatalf("%+v\n%s", i, d.state)
@@ -494,12 +495,14 @@ func TestWithdrawalReachesEverything(t *testing.T) {
 	if r.eval.Phase != alerts.Pending || r.pending[0].evidence.Value == 0 || r.eval.Evidence.Sustained != 5*time.Minute {
 		t.Fatalf("%+v", r.eval)
 	}
-	must(t, d.s.Advance(Input{Through: at(12, 5), Gone: at(11, 59)})) // all of it is still stored
+	d.s.Withdraw(at(11, 59))
+	must(t, d.s.Advance(Input{Through: at(12, 5)})) // all of it is still stored
 	if r.eval.Evidence.Window.End.IsZero() || r.pending[0].evidence.Value == 0 {
 		t.Fatal("removed stored evidence")
 	}
 	// The first two minutes go. They carry part of the sustained time, so that starts again.
-	must(t, d.s.Advance(Input{Through: at(12, 5), Gone: at(12, 2)}))
+	d.s.Withdraw(at(12, 2))
+	must(t, d.s.Advance(Input{Through: at(12, 5)}))
 	d.restart()
 	r = d.s.rules[0]
 	if r.eval.Phase != alerts.Pending || r.eval.Evidence != (alerts.Evidence{}) || r.pending[0].evidence != (alerts.Evidence{}) || bytes.Contains(d.state, []byte(`"Invalid":10`)) {

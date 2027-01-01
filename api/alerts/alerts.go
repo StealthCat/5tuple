@@ -91,6 +91,7 @@ func open(o Options, now func() time.Time) (*Unit, error) {
 		u.Close()
 		return nil, errors.New("invalid alert configuration")
 	}
+	u.withdraw(context.Background()) // before anyone can ask
 	return u, nil
 }
 
@@ -176,6 +177,7 @@ func (u *Unit) step(ctx context.Context) bool {
 		if err != nil {
 			return err
 		}
+		u.inbox.Withdraw(gone(st, now)) // whatever else fails from here on
 		horizon := now.Add(-u.retention)
 		if !through.IsZero() {
 			// What is older than the history was not silence. Nobody can know what it was.
@@ -200,9 +202,6 @@ func (u *Unit) step(ctx context.Context) bool {
 				in.Windows = append(in.Windows, Project(w))
 			}
 		}
-		if in.Gone = gone(st, now); st.Windows == 0 && len(got.Windows) > 0 {
-			in.Gone = time.Time{} // the first ones arrived just now
-		}
 		return err
 	})
 	if ctx.Err() != nil {
@@ -223,7 +222,7 @@ func gone(st summary.Status, now time.Time) time.Time {
 	return st.Oldest
 }
 
-// withdraw keeps deleted evidence off the page while nothing can be saved.
+// withdraw keeps deleted evidence off the page before the first evaluation and while nothing can be saved.
 func (u *Unit) withdraw(ctx context.Context) {
 	u.use(ctx, false, func() error {
 		ctx, cancel := context.WithTimeout(ctx, u.timeout)

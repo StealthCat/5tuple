@@ -538,10 +538,10 @@ func TestStateLostDuringASave(t *testing.T) {
 	l := newFeed(t)
 	l.at(2)
 	f := l.unit.file
-	h, err := f.stage([]byte("new"))
+	staged, err := f.stage([]byte("new"))
 	must(t, err)
 	must(t, os.WriteFile(f.path, []byte("someone else"), 0o600))
-	if err := f.replace(h); err != inbox.StateError(inbox.StateReplaced) {
+	if err := f.replace(staged); err != inbox.StateError(inbox.StateReplaced) {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(f.path); err != nil || string(b) != "someone else" {
@@ -669,5 +669,79 @@ func TestEmptiedDuringDowntime(t *testing.T) {
 	}
 	if v := l.saved(); len(v.Rules[1].Incidents) != 1 {
 		t.Fatal("real silence went unnoticed")
+	}
+}
+
+// Saves that fail must not bring withdrawn evidence back, neither in the answers nor after a restart.
+func TestWithdrawnWhileSavesFail(t *testing.T) {
+	l := newFeed(t)
+	l.base = l.base.Add(-9 * time.Hour)
+	l.now = l.base
+	l.restart()
+	l.at(1)
+	l.add(1, 1, 0)
+	l.at(2)
+	l.add(2, 2, 50)
+	l.at(3)
+	const marker = `"invalid":"50"`
+	if !strings.Contains(l.seen(), marker) {
+		t.Fatal("no evidence to withdraw:", l.seen())
+	}
+	_, err := l.store.Clean(context.Background(), 12*time.Hour)
+	must(t, err)
+	real := l.opts.State
+	fail := func() { l.unit.file.create = func(string) (*os.File, error) { return nil, io.ErrShortWrite } }
+	fail()
+	through := l.saved().Through
+	check := func(minute int) {
+		t.Helper()
+		got := l.seen()
+		if strings.Contains(got, marker) || !strings.Contains(got, `"phase":"active"`) || !strings.Contains(got, inbox.StateUnwritable) || l.unit.inbox.Halted() != "" {
+			t.Fatal(minute, got)
+		}
+		if at, _ := l.unit.inbox.Position(); !at.Equal(through) || !l.saved().Through.Equal(through) {
+			t.Fatal(minute, "the position moved without a save")
+		}
+	}
+	for m := 4; m <= 9; m++ {
+		l.at(m)
+		check(m)
+	}
+	// The file still has it, so a restart reads it again. The first answer must not.
+	if b, _ := os.ReadFile(real); !bytes.Contains(b, []byte(`"Invalid":50`)) {
+		t.Fatal("the file was written")
+	}
+	l.restart()
+	fail()
+	if strings.Contains(l.seen(), marker) {
+		t.Fatal("shown before the first evaluation")
+	}
+	l.at(10)
+	check(10)
+
+	l.restart() // saves work again
+	l.at(11)
+	for range 2 {
+		b, err := os.ReadFile(real)
+		must(t, err)
+		if bytes.Contains(b, []byte(`"Invalid":50`)) || strings.Contains(l.seen(), marker) || !strings.Contains(l.seen(), `"state":"running"`) || !l.saved().Through.After(through) {
+			t.Fatal(string(b), l.seen())
+		}
+		l.restart()
+		l.at(12)
+	}
+}
+
+// What is in place after the rename must be what was staged.
+func TestStateReplacedAfterTheRename(t *testing.T) {
+	l := newFeed(t)
+	l.at(2)
+	f := l.unit.file
+	_, err := f.stage([]byte("ours"))
+	must(t, err)
+	other, err := os.Stat(l.opts.Rules)
+	must(t, err)
+	if err := f.replace(other); err != inbox.StateError(inbox.StateReplaced) {
+		t.Fatal(err)
 	}
 }

@@ -318,7 +318,6 @@ func (s *Service) before() ([]byte, error) {
 // Input is the next stretch of one source's history.
 type Input struct {
 	Windows []alerts.Window // not yet observed, oldest first
-	Gone    time.Time       // windows that started before this are no longer stored. Zero says nothing about it
 	Unknown time.Time       // what happened before this can no longer be known
 	Through time.Time       // all input up to here has arrived
 }
@@ -373,7 +372,6 @@ func (s *Service) Advance(in Input) error {
 		}
 		s.tick(at)
 	}
-	s.withdraw(in.Gone)
 	s.expire(now)
 	if err := s.commit(back, now); err != nil {
 		return err
@@ -393,18 +391,13 @@ func (r *ruleState) skip(s *Service, to time.Time) {
 }
 
 // Withdraw removes evidence from windows that started before gone, because the history no longer has them.
-// It changes only what is shown. Advance does the same and saves it.
+// Every incident keeps its phase, because missing measurements are no recovery.
+//
+// Call it before Advance, which saves the result. A failed save then goes back to a state without the evidence,
+// so nothing that was withdrawn is ever shown again.
 func (s *Service) Withdraw(gone time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.withdraw(gone)
-}
-
-// withdraw keeps every incident and its phase. Missing measurements are no recovery.
-func (s *Service) withdraw(gone time.Time) {
-	if gone.IsZero() {
-		return
-	}
 	limit := gone.Add(-time.Microsecond) // window lengths are rounded
 	clear := func(steps []step) {
 		for n := range steps {
