@@ -262,14 +262,51 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         for (const refresh of [false, true]) {
           const t = await open(), p = t.page, plot = p.locator('.fc-plot'); await plot.scrollIntoViewIfNeeded();
           const box = await plot.boundingBox(), y = box.y + 100, x = f => box.x + box.width * f;
-          // The new data is drawn at once, while the selection is still open.
-          const middle = async () => { if (!refresh) return; await t.pass(1); await until(async () => /13:01 to 14:01/.test(await t.range()) && !await t.page.locator('.fw-loading').count(), 'refresh'); assert.match(await t.text('#drill'), /busiest time/); };
+          // Cross one minute without running the client timeout while the fixture replies.
+          // The zoomed label stays fixed, so require a newly rendered comparison too.
+          const advance = async (minute, expected) => {
+            const comparison = p.locator('.traffic .ov-summary strong');
+            const previous = await p.$('.traffic .ov-summary strong');
+            assert.ok(previous, 'comparison before refresh');
+            const end = (Math.floor(T0 / MIN) + minute) * MIN;
+            let received = false;
+            const finished = request => {
+              if (request.url() !== ORIGIN + '/api/v1/windows/query') return;
+              const { from_utc, to_utc } = request.postDataJSON().range;
+              if (Date.parse(from_utc) === end - 60 * MIN && Date.parse(to_utc) === end) received = true;
+            };
+            p.on('requestfinished', finished);
+            try {
+              t.api.minutes = minute;
+              await p.clock.pauseAt(T0 + minute * MIN);
+              await until(async () => received && !await previous.evaluate(node => node.isConnected) &&
+                await comparison.isVisible() && !await p.locator('.fw-loading').count() &&
+                expected.test(await t.range()), 'refresh');
+            } finally {
+              p.off('requestfinished', finished);
+              await previous.dispose();
+            }
+          };
+          const middle = async () => {
+            if (!refresh) return;
+            await advance(1, /13:01 to 14:01/);
+            assert.match(await t.text('#drill'), /busiest time/);
+          };
           if (way === 'drag') { await p.mouse.move(x(.3), y); await p.mouse.down(); await p.mouse.move(x(.5), y); await middle(); await p.mouse.move(x(.6), y); await p.mouse.up(); }
-          if (way === 'clicks') { await p.getByRole('button', { name: 'Select range' }).click(); await p.mouse.click(x(.3), y); await middle(); await p.mouse.click(x(.6), y); }
+          if (way === 'clicks') {
+            await p.getByRole('button', { name: 'Select range' }).click();
+            const click = f => plot.click({ position: { x: box.width * f, y: 100 } });
+            await click(.3);
+            const anchor = (await plot.getAttribute('aria-valuetext')).split('Selected ')[1];
+            assert.ok(anchor, 'first click opens a selection');
+            await middle();
+            assert.ok((await plot.getAttribute('aria-valuetext')).endsWith('Selected ' + anchor), 'first point survives');
+            await click(.6);
+          }
           if (way === 'keys') { await plot.focus(); await p.keyboard.press('Home'); for (let i = 0; i < 9; i++) await p.keyboard.press('ArrowRight'); for (let i = 0; i < 4; i++) await p.keyboard.press('Shift+ArrowRight'); await middle(); for (let i = 0; i < 4; i++) await p.keyboard.press('Shift+ArrowRight'); await p.keyboard.press('Enter'); }
           await p.clock.runFor(100); await until(async () => /zoomed/.test(await t.range()), way + ' zoom');
           assert.match(await t.text('#drill'), /this selection/); zooms.push(hm(await t.range()));
-          if (refresh) { const before = await t.range(), href = await p.getAttribute('#drill', 'href'); await t.pass(1); await t.settled(); assert.equal(await t.range(), before, 'zoom survives'); assert.equal(await p.getAttribute('#drill', 'href'), href); }
+          if (refresh) { const before = await t.range(), href = await p.getAttribute('#drill', 'href'); await advance(2, /zoomed/); await t.settled(); assert.equal(await t.range(), before, 'zoom survives'); assert.equal(await p.getAttribute('#drill', 'href'), href); }
         }
         // The start is held by its time. A pointer picks the other end on the chart as it is now, one minute on.
         const [[from, to], [from2, to2]] = zooms; assert.ok(to > from, way); assert.equal(from2, from, way); assert.equal(to2, way === 'keys' ? to : to + 1, way);
