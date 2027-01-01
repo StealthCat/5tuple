@@ -13,6 +13,7 @@ const until = async (test, ms = 10000) => {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 50))) if (await test().catch(() => false)) return true;
   return false;
 };
+const must = async (what, test) => { if (!await until(test)) throw new Error('never confirmed: ' + what); }; // the steps after it would prove nothing
 
 (async () => {
   const browser = await chromium.launch(), errors = [], outside = [];
@@ -71,9 +72,9 @@ const until = async (test, ms = 10000) => {
     t.private = async () => v.shows(await p.innerText('body')) || v.shows(await p.content()); // rendered, or only in the document
     p.on('request', r => { if (r.url().endsWith('/api/session/activity')) t.active = true; });
     p.on('response', r => { if (DATA.test(r.url()) && r.status() === 200) t.data.push(r.request()); if (r.url().endsWith('/api/session') && r.status() === 200) t.looks++; });
-    p.on('requestfailed', r => { const h = t.held.find(x => x.request === r); if (h) h.end = r.failure().errorText; });
+    p.on('requestfailed', r => { const h = t.held.find(x => x.request === r); if (h) Object.assign(h, { end: r.failure().errorText, at: Date.now() }); });
     p.on('requestfinished', r => { const h = t.held.find(x => x.request === r); if (h) h.end = 'finished'; });
-    if (account) { await p.goto(login); await until(async () => await p.innerText('#title') === 'Signed in'); }
+    if (account) { await p.goto(login); await must(`${t.name}: signed-in account page`, async () => await p.innerText('#title') === 'Signed in' && await p.isVisible('#account')); }
     if (kind === 'late') await p.addInitScript(ask => {
       const ours = window.fetch;
       window.got = [];
@@ -110,7 +111,7 @@ const until = async (test, ms = 10000) => {
     const answer = await p[way]();
     await until(async () => equal(await state(p), want));
     await settle(1000); // not until the network is idle: the browser counts an unread 401 as open for 15 s
-    return [p.url() !== from, answer?.status() ?? null, !await p.evaluate(() => window.before), await state(p), await t.private()];
+    return [p.url() !== from, answer?.status() ?? null, !await p.evaluate(() => window.before), await state(p), await t.private(), t.active];
   };
 
   for (const v of views) {
@@ -141,7 +142,7 @@ const until = async (test, ms = 10000) => {
     if (t.kind === 'late') await t.page.route(shell, r => { t.reloads++; return r.fulfill({ status: 204 }); }); // no new page, so the old one stays
   }
   execFileSync('docker', ['restart', '-t', '2', api]);
-  await until(async () => (await context.request.get(origin + '/api/v1/status')).status() === 401);
+  await must('401 after the session ended', async () => (await context.request.get(origin + '/api/v1/status')).status() === 401);
   const ended = Date.now(), of = kind => tabs.filter(t => t.kind === kind), old = t => t.page.evaluate(() => !!window.before);
 
   for (const t of of('early')) t.gate.open();
@@ -150,12 +151,13 @@ const until = async (test, ms = 10000) => {
     same(`${t.name}: the answer arrives before the tab notices, and is shown`, [t.held.every(h => h.end === 'finished' && !h.refused), t.shows(await t.page.innerText('main')), await old(t)], [true, true, true]);
   }
   // A tab looks at its session every 30 s and when it comes back into view. The second keeps this within the page's 15 s for a request.
-  for (const t of of('cancelled')) t.open = t.held.every(h => !h.end);
+  for (const t of of('cancelled')) Object.assign(t, { open: t.held.every(h => !h.end), back: Date.now() });
   for (const t of [...of('cancelled'), ...of('late')]) await t.page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); });
   for (const t of of('cancelled')) {
     await until(async () => t.held.every(h => h.end));
-    const age = Math.max(...t.held.map(h => Date.now() - h.since));
-    same(`${t.name}: clearing cancels the request, not its time limit`, [t.open, [...new Set(t.held.map(h => h.end))], age < 15000], [true, ['net::ERR_ABORTED'], true]);
+    // The browser gives the same reason for both, so the age at the moment it ended decides: well below the page's 15 s limit.
+    const wrong = t.held.filter(h => !(h.at >= t.back && h.at - h.since < 10000)).map(h => h.at ? `${h.at - h.since} ms old` : 'still open');
+    same(`${t.name}: clearing cancels the request, not its time limit`, [t.open, [...new Set(t.held.map(h => h.end))], wrong], [true, ['net::ERR_ABORTED'], []]);
     t.gate.open();
   }
   for (const t of of('late')) {
@@ -180,13 +182,15 @@ const until = async (test, ms = 10000) => {
 
   const walks = await Promise.all(mine.map(async t => {
     const paused = t.kind === 'paused', walk = []; // pausing added an entry of its own
-    const go = async (where, way, want, fresh) => walk.push([`${way === 'goBack' ? 'Back' : 'Forward'} to ${where}`, await step(t, way, want), [true, fresh ? 200 : null, fresh, want, false]]);
+    const go = async (where, way, want, fresh) => walk.push([`${way === 'goBack' ? 'Back' : 'Forward'} to ${where}`, await step(t, way, want), [true, fresh ? 200 : null, fresh, want, false, false]]);
     if (paused) await go('the entry before the pause', 'goBack', SHELL, false);
     await go('the account page', 'goBack', ACCOUNT, true);
     await go('the shell', 'goForward', SHELL, true);
     if (paused) await go('the paused entry', 'goForward', SHELL, false);
-    return [...walk, ['no other data answer since the session ended', t.data.filter(r => !t.held.some(h => h.request === r)).length, 0]];
+    return walk;
   }));
+  // Data and activity are judged last, after every tab has finished its walk
+  walks.forEach((walk, i) => walk.push(['no other data answer since the session ended', [mine[i].data.filter(r => !mine[i].held.some(h => h.request === r)).length, mine[i].active], [0, false]]));
   walks.forEach((walk, i) => walk.forEach(([what, got, want]) => same(`${mine[i].name}: ${what}`, got, want)));
   await stray.page.goBack();
   same('control: without the account page Back leads nowhere, which the steps above refuse', [stray.page.url(), equal(await state(stray.page), ACCOUNT)], ['about:blank', false]);
