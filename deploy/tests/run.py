@@ -650,10 +650,11 @@ def writer(c, number):
         c.true("records are missing at most, never twice", 2500 < records <= s.sent and total <= sum(range(1, s.sent + 1)), f"{records} of {s.sent}")
         s.expect_stored("summaries miss nothing", s.sent)
         # Stop while a write to the writer is blocked: the collector must still end by itself and give its last counts.
+        # The write gives up after 2 s, so this stops right after a short burst and without Compose, which is slower.
         sh("docker", "pause", s.name("writer"))
         try:
-            s.send(3000)
-            s.dc("stop", "-t", "10", "collector")
+            s.send(1500)
+            sh("docker", "stop", "-t", "10", s.name("collector"))
         finally:
             sh("docker", "unpause", s.name("writer"))
         last = [x for x in s.logs("collector").splitlines() if x.startswith("flow output: sink=")][-1]
