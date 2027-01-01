@@ -250,7 +250,7 @@ const FlowDevices = (() => {
         const body = el('tbody', '', ...rows.map(x => {
           const open = button(x.address, () => { back = x.address; expanded = null; change({ device: x.address }); focusTop(null); }, 'fw-button--quiet dv-name'), who = el('div', 'dv-who', el('span', '', 'IPv' + x.family)), proof = el('div', 'dv-proof');
           open.dataset.address = x.address;
-          if (s.names === 'available') { const more = button('', () => toggle(x.address), 'fw-button--quiet dv-more'); more.setAttribute('aria-label', 'Name of ' + x.address); who.append(more); }
+          if (s.names === 'available') { const more = button('', () => toggle(x.address), 'fw-button--quiet dv-more'); who.append(more); }
           const th = el('th', '', open, who, proof); th.scope = 'row';
           const cell = (label, value, num = true) => { const td = el('td', num ? 'fw-num' : '', el('span', value === 'Not reported' ? 'fw-muted' : '', value)); td.dataset.label = label; return td; };
           return el('tr', '', th, cell('Records', F.count(x.records)), cell('Bytes', exact(x.bytes)), cell('Packets', exact(x.packets)), cell('Peers', F.count(x.peers)), cell('Last activity', stamp(x.last), false));
@@ -270,7 +270,7 @@ const FlowDevices = (() => {
     function drawNames(stamp) {
       for (const open of wrap.querySelectorAll('.dv-name')) {
         const more = open.nextSibling.querySelector('.dv-more'), proof = open.parentNode.querySelector('.dv-proof'), on = !!more && open.dataset.address === expanded;
-        if (more) { more.textContent = on ? 'Hide name' : 'Show name'; more.setAttribute('aria-expanded', String(on)); }
+        if (more) { more.textContent = on ? 'Hide name' : 'Show name'; more.setAttribute('aria-label', more.textContent + ' of ' + open.dataset.address); more.setAttribute('aria-expanded', String(on)); }
         const got = on && found?.address === expanded ? found.answer ? found : found.old : null;
         if (!on) proof.replaceChildren();
         else if (!got) proof.replaceChildren(el('p', 'fw-muted', notBefore > ticks() ? 'The service asked this page to wait.' : 'Looking up the name'));

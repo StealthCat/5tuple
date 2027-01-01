@@ -45,7 +45,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     const t = { page, api, text: (s = '#page') => page.innerText(s), count: op => api.calls.filter(c => c.op.startsWith(op)).length,
       row: a => page.innerText(`tr:has([data-address="${a}"])`),
       settled: () => until(async () => await page.getAttribute('#page > .fw-stack', 'aria-busy') === 'false' && !await page.locator('.fw-loading').count() && !/Looking up the name/.test(await t.text()) && !await page.isDisabled('#toggle'), 'page to load'),
-      look: async a => { await page.getByRole('button', { name: 'Name of ' + a, exact: true }).click(); await t.settled(); return t.row(a); },
+      look: async a => { await page.getByRole('button', { name: new RegExp('name of ' + a + '$') }).click(); await t.settled(); return t.row(a); },
       open: async a => { await page.click(`[data-address="${a}"]`); await t.settled(); },
       pass: async m => { api.minutes += m; await page.clock.runFor(m * MIN + 1000); },
       clean: async () => assert.doesNotMatch(await page.evaluate(() => JSON.stringify([location.href, history.state, document.title, { ...localStorage }, { ...sessionStorage }])), PRIVATE) };
@@ -83,7 +83,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       for (const [a, re] of [['192.0.2.14', /DHCP lease covers this range.*studio-mac\.invalid.*High confidence/s], ['2001:db8::14', /Called “studio-mac\.invalid” now.*name of today/s], ['192.0.2.32', /Names disagree/], ['192.0.2.61', /Changed hands.*tablet-a\.invalid.*tablet-b\.invalid/s], ['192.0.2.98', /Part of the time “living-room-tv\.invalid”/]]) {
         const row = await t.look(a); assert.match(row, re, a); assert.ok(row.startsWith(a)); assert.equal(t.count('entities'), ++n); assert.equal(await t.page.locator('.dv-proof:not(:empty)').count(), 1);
       }
-      await t.page.getByRole('button', { name: 'Name of 192.0.2.98' }).click(); assert.equal(await t.page.locator('.dv-proof:not(:empty)').count(), 0); assert.equal(t.count('entities'), n);
+      await t.page.getByRole('button', { name: /name of 192\.0\.2\.98$/ }).click(); assert.equal(await t.page.locator('.dv-proof:not(:empty)').count(), 0); assert.equal(t.count('entities'), n);
     }],
     ['undated, stale, failed, hostile and missing names', async open => {
       const t = await open(), net = async x => { await t.page.fill('#dv-net', x); await t.page.keyboard.press('Enter'); await t.settled(); }; await net('192.0.2.128/26');
@@ -101,14 +101,14 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const t = await open({ scenario: 'error' }); assert.match(await t.text(), /not available right now/); assert.equal(t.count('rankings'), 0);
     }],
     ['expanding and opening an address share one question', async open => {
-      const g = gate(op => op.startsWith('entities')), t = await open({ edit: g.edit }), more = a => t.page.getByRole('button', { name: 'Name of ' + a, exact: true });
+      const g = gate(op => op.startsWith('entities')), t = await open({ edit: g.edit }), more = a => t.page.getByRole('button', { name: new RegExp('name of ' + a + '$') });
       await more('192.0.2.14').click(); await until(() => g.held.length === 1, 'question'); assert.match(await t.row('192.0.2.14'), /Looking up the name/);
       await t.page.click('[data-address="192.0.2.14"]'); await until(() => t.count('rankings') === 3, 'detail'); g.held[0](); await t.settled();
       assert.equal(t.count('entities'), 1); assert.equal(await t.page.innerText('.dv-title'), 'studio-mac.invalid');
       await t.page.getByRole('button', { name: 'All addresses' }).click(); await t.settled(); assert.equal(t.count('entities'), 1);
     }],
     ['another row, another range or closing the row cancels the question', async open => {
-      const g = gate(op => op.startsWith('entities')), t = await open({ edit: g.edit }), gone = [], more = a => t.page.getByRole('button', { name: 'Name of ' + a, exact: true });
+      const g = gate(op => op.startsWith('entities')), t = await open({ edit: g.edit }), gone = [], more = a => t.page.getByRole('button', { name: new RegExp('name of ' + a + '$') });
       t.page.on('requestfailed', r => { if (/entities/.test(r.url())) gone.push(r.postDataJSON().entity.value); });
       await more('192.0.2.14').click(); await until(() => g.held.length === 1, 'first'); await more('192.0.2.32').click(); await until(() => g.held.length === 2 && gone.length === 1, 'second');
       await more('192.0.2.32').click(); await until(() => gone.length === 2, 'closing'); await new Promise(r => setTimeout(r, 50)); assert.equal(await t.page.textContent('#page p.fw-sr'), '', 'a cancelled question is not a failed one'); await more('192.0.2.61').click(); await until(() => g.held.length === 3, 'third');
@@ -194,7 +194,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['a busy service is asked again, and is not taken for a failed lookup', async open => {
       const busy = { status: 429, data: { error: 'too_many_requests' }, retry: '1' }, seen = new Set();
       const t = await open(); t.api.edit = async (op, body, ask) => { const k = op + JSON.stringify(body?.entity ?? ''); if (op === 'status' || seen.has(k)) return ask(); seen.add(k); return busy; };
-      await t.page.getByRole('button', { name: 'Name of 192.0.2.14' }).click();
+      await t.page.getByRole('button', { name: /name of 192\.0\.2\.14$/ }).click();
       for (let i = 0; i < 20; i++) { await t.page.clock.runFor(1100); await new Promise(r => setTimeout(r, 20)); } await t.settled();
       assert.match(await t.row('192.0.2.14'), /studio-mac\.invalid/); assert.doesNotMatch(await t.text(), /Name unknown|Too many/); assert.ok(seen.size > 1);
     }],

@@ -47,7 +47,7 @@ module.exports = async browser => {
 
     // Leaving cancels a name on its way. Pausing and time controls are the shell's.
     const cancelled = []; page.on('requestfailed', r => cancelled.push(new URL(r.url()).pathname));
-    held = []; await page.getByRole('button', { name: 'Name of 192.0.2.14', exact: true }).click(); await page.waitForTimeout(100); assert.equal(held.length, 1);
+    held = []; await page.getByRole('button', { name: /name of 192\.0\.2\.14$/ }).click(); await page.waitForTimeout(100); assert.equal(held.length, 1);
     await go('overview'); await page.waitForTimeout(100); assert.ok(cancelled.includes('/api/v1/entities/query'), 'leaving cancels'); held.forEach(r => r()); held = null; await page.waitForTimeout(100); assert.doesNotMatch(await page.innerHTML('#devices'), /studio-mac|data-address/);
     await page.goBack(); await ready(); await page.click('#toggle'); await ready(); assert.match(page.url(), /page=devices.*end=\d+/); await clean();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'sideways scrolling');
