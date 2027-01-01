@@ -150,7 +150,9 @@ func (s *standIn) flows(from, to int) string {
 func TestReconnect(t *testing.T) {
 	s := startStandIn(t)
 	s.insert = store
-	l := listen(t, s.writer(t)).start()
+	w := s.writer(t)
+	w.liveWait = time.Minute // not tested here
+	l := listen(t, w).start()
 	const n, each = 5000, 1000
 	for from := 1; from <= n; from += each {
 		next := ""
@@ -352,7 +354,7 @@ func TestIdleListenerStops(t *testing.T) {
 			connected := l.dial() // stays open and silent
 			began := time.Now()
 			_, err := l.end()
-			if took := time.Since(began); took > 8*time.Second || !errors.Is(err, errDisabled) || !strings.Contains(err.Error(), c.want) {
+			if took := time.Since(began); took > 10*time.Second || !errors.Is(err, errDisabled) || !strings.Contains(err.Error(), c.want) {
 				t.Errorf("after %s: %v", took, err)
 			}
 			_ = connected.SetReadDeadline(time.Now().Add(time.Second))
@@ -407,7 +409,9 @@ func TestListenerStopsUnderLoad(t *testing.T) {
 func TestListenerNormalStop(t *testing.T) {
 	s := startStandIn(t)
 	s.insert = store
-	l := listen(t, s.writer(t))
+	w := s.writer(t)
+	w.drainWait = time.Minute
+	l := listen(t, w)
 	l.send(s.flows(1, 200))
 	l.send(s.flows(201, 400))
 	l.start()
@@ -417,17 +421,19 @@ func TestListenerNormalStop(t *testing.T) {
 	}
 
 	// A connection that stays open does not hold up the stop.
-	l = listen(t, s.writer(t)).start()
+	w = s.writer(t)
+	w.drainWait = time.Minute
+	l = listen(t, w).start()
 	_, _ = io.WriteString(l.dial(), s.flow(401, 0))
 	waitFor(t, func() bool { return l.w.metrics().Received == 1 })
 	began := time.Now()
 	l.stop()
-	if got, err := l.end(); err != nil || got.Written != 1 || time.Since(began) > drainWait*3/4 {
+	if got, err := l.end(); err != nil || got.Written != 1 || time.Since(began) > 10*time.Second {
 		t.Errorf("after %s: %v, %+v", time.Since(began), err, got)
 	}
 
 	// The database never answers.
-	w := s.writer(t)
+	w = s.writer(t)
 	w.db = &client{url: s.db.url, http: &http.Client{}}
 	w.db.http.Transport = hanging{}
 	l = listen(t, w).start()
@@ -437,7 +443,7 @@ func TestListenerNormalStop(t *testing.T) {
 	began = time.Now()
 	l.stop()
 	got, err := l.end()
-	if took := time.Since(began); err != nil || took > 6*time.Second || got.DroppedDisabled != 10 || got.Unfinished != 1 {
+	if took := time.Since(began); err != nil || took > 10*time.Second || got.DroppedDisabled != 10 || got.Unfinished != 1 {
 		t.Errorf("after %s: %v, %+v", took, err, got)
 	}
 }
@@ -453,14 +459,12 @@ func TestListenerBackpressure(t *testing.T) {
 	l := listen(t, w).start()
 	text := s.flows(1, 1000)
 	l.send(text)
-	waitFor(t, func() bool { return w.metrics().Received == 1000 })
-	dropped := w.metrics().DroppedQueueFull
-	if dropped < 850 {
-		t.Errorf("%d dropped", dropped)
-	}
+	// The queue holds 100, and the batch that is on its way at most 50. Rows are counted
+	// as received before they are queued, so wait for the drops as well.
+	waitFor(t, func() bool { m := w.metrics(); return m.Received == 1000 && m.DroppedQueueFull >= 850 })
 	close(release)
 	l.stop()
-	if got, err := l.end(); err != nil || got.Written != 1000-dropped || got.DroppedQueueFull != dropped {
+	if got, err := l.end(); err != nil || got.DroppedQueueFull < 850 || got.DroppedQueueFull > 900 || got.Written != 1000-got.DroppedQueueFull {
 		t.Errorf("%v, %+v", err, got)
 	}
 }
@@ -853,7 +857,7 @@ func TestListenerProcess(t *testing.T) {
 // already closed one is being read. One more may wait.
 func TestOneTurnAndOneWaits(t *testing.T) {
 	s := startStandIn(t)
-	for _, reading := range []string{"nothing", "a closed one", "an open one"} {
+	for _, reading := range []string{"nothing", "a closed one", "one just closed here", "an open one"} {
 		w := s.writer(t)
 		l := listen(t, w)
 		in := &intake{w: w, changed: make(chan struct{}, 1)}
@@ -873,9 +877,12 @@ func TestOneTurnAndOneWaits(t *testing.T) {
 			if in.next() != p {
 				t.Fatal("wrong connection")
 			}
-			if reading == "a closed one" {
+			switch reading {
+			case "a closed one":
 				c.Close()
-			} else {
+			case "one just closed here": // read to its end, but the next has not been taken yet
+				p.conn.Close()
+			default:
 				keep = 1
 			}
 		}

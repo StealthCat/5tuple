@@ -135,13 +135,13 @@ func (s *socket) close() {
 }
 
 // peerClosed reports whether the other end will send nothing more. Data it sent before
-// can still be read.
+// can still be read. It is also true once this end is closed: reading is over then.
 func peerClosed(conn *net.UnixConn) (closed bool) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
-		return false
+		return true
 	}
-	_ = raw.Control(func(fd uintptr) {
+	err = raw.Control(func(fd uintptr) {
 		poll, err := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
 		if err != nil {
 			return
@@ -154,5 +154,5 @@ func peerClosed(conn *net.UnixConn) (closed bool) {
 		n, _ := syscall.EpollWait(poll, events, 0)
 		closed = n == 1 && events[0].Events&(syscall.EPOLLRDHUP|syscall.EPOLLHUP) != 0
 	})
-	return closed
+	return closed || err != nil
 }

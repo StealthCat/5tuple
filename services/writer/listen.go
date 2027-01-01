@@ -152,8 +152,8 @@ func (w *writer) serve(ctx context.Context, s *socket) error {
 	s.remove()
 	hard := err != nil || context.Cause(ctx) == errCut
 	if !hard { // nobody can connect any more, so this ends
-		until := time.Now().Add(drainWait)
-		time.AfterFunc(drainWait, cut)
+		until := time.Now().Add(w.drainWait)
+		time.AfterFunc(w.drainWait, cut)
 		err = in.accept(reading, s, until)
 	}
 	s.listener.Close()

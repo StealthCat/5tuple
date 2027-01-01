@@ -95,6 +95,7 @@ type writer struct {
 
 	rowWait    time.Duration // for the rest of an unfinished row
 	liveWait   time.Duration // for a second open connection
+	drainWait  time.Duration // for closed connections on a normal stop
 	checkEvery time.Duration // for the policy, also without traffic
 
 	queue *queue
@@ -114,7 +115,7 @@ func newWriter(db *client) (*writer, error) {
 	}
 	start := time.Now()
 	return &writer{db: db, schema: schema, now: time.Now, mono: func() time.Duration { return time.Since(start) }, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
-		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, rowWait: 5 * time.Second, liveWait: liveWait, checkEvery: 3 * time.Second, queue: newQueue(50000), stop: make(chan struct{})}, nil
+		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, rowWait: 5 * time.Second, liveWait: liveWait, drainWait: drainWait, checkEvery: 3 * time.Second, queue: newQueue(50000), stop: make(chan struct{})}, nil
 }
 
 func (w *writer) count(update func(*metrics)) {
