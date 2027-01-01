@@ -8,6 +8,7 @@ Exit code: 1 if a check failed, 2 if the only trouble is unsafe results that hav
 """
 import argparse
 import base64
+import copy
 import json
 import os
 import shutil
@@ -20,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
 sys.path.insert(0, os.path.join(ROOT, "deploy", "tests"))
+import evidence  # noqa: E402
 import run as base  # noqa: E402
 from run import sh, until  # noqa: E402
 
@@ -65,18 +67,19 @@ class Stack(base.Stack):
             raise RuntimeError("no first account")
         return self.sign("admin")
 
+    def request(self, cookie, method, path, body=None):
+        """As one of several signed-in people, who may ask at the same time. So each request has its own copy of the cookie."""
+        one = copy.copy(self)
+        one.cookie = cookie
+        return one.call(method, path, body, raw=True)
+
     def ask(self, cookie, method, path, body=None):
-        """Status and body, as one of several signed-in people."""
-        before, self.cookie = self.cookie, cookie
-        try:
-            return self.call(method, path, body, raw=True)[:2]
-        finally:
-            self.cookie = before
+        return self.request(cookie, method, path, body)[:2]
 
     def sign(self, name, password=None):
         """A session cookie, or the status of the refusal. Waits when the sign-in limit is reached."""
         for _ in range(8):
-            status, _, headers = self.call("POST", "/api/session", {"name": name, "password": password or self.passwords[name]}, {"Cookie": ""}, raw=True)
+            status, _, headers = self.request(None, "POST", "/api/session", {"name": name, "password": password or self.passwords[name]})
             if status != 429:
                 return headers["Set-Cookie"].split(";")[0] if status == 200 else status
             time.sleep(min(int(headers["Retry-After"]), 20))
@@ -96,34 +99,25 @@ class Stack(base.Stack):
         return {"range": span} | extra[op] | more
 
     def read(self, cookie, op, body=None):
-        """The status, and apart from it what the answer holds: data, empty, refused or unreadable."""
-        status, data = self.ask(cookie, "POST", f"/api/v1/{op}/query", body or self.body(op))
-        if any(x.encode() in (data or b"") for x in base.PRIVATE[:2]):
-            return status, "data"
-        if status != 200:
-            return status, "refused"
-        try:
-            answer = json.loads(data)
-            found = int(answer["totals"]["counts"]["records"]) if op == "windows" else len(answer["flows"])
-        except (TypeError, ValueError, KeyError):
-            return status, "unreadable"
-        return status, "data" if found else "empty"
+        """The status and what the answer holds, see evidence.judge."""
+        return evidence.judge(op, *self.ask(cookie, "POST", f"/api/v1/{op}/query", body or self.body(op)))
+
+    def found(self, cookie, op, body, value):
+        """A value from an answer with data, otherwise the status and what is wrong."""
+        status, data = self.ask(cookie, "POST", f"/api/v1/{op}/query", body)
+        verdict = evidence.judge(op, status, data)
+        return value(json.loads(data)) if verdict == (200, "data") else verdict
 
     def total(self, cookie, back):
-        status, data = self.ask(cookie, "POST", "/api/v1/windows/query", self.body("windows", back))
-        return int(json.loads(data)["totals"]["counts"]["records"]) if status == 200 else status
+        return self.found(cookie, "windows", self.body("windows", back), lambda x: int(x["totals"]["counts"]["records"]))
 
     def withdrawn(self, cookie):
         """Which of the two seeded windows the summaries hold."""
-        status, data = self.ask(cookie, "POST", "/api/v1/windows/query", self.body("windows", 400))
-        if status != 200:
-            return status, "refused"
-        n = int(json.loads(data)["totals"]["counts"]["records"])
-        return status, {0: "neither", KEPT: "kept", OLD: "withdrawn", OLD + KEPT: "kept and withdrawn"}.get(n, "something else")
+        n = self.total(cookie, 400)
+        return n if isinstance(n, tuple) else (200, {KEPT: "kept", OLD: "withdrawn", OLD + KEPT: "kept and withdrawn"}.get(n, "something else"))
 
     def protocols(self, cookie):
-        status, data = self.ask(cookie, "POST", "/api/v1/rankings/query", self.body("rankings", 420))
-        return sorted(i["key"] for i in json.loads(data)["items"]) if status == 200 else status
+        return self.found(cookie, "rankings", self.body("rankings", 420), lambda x: sorted(i["key"] for i in x["items"]))
 
     def path(self, volume, *names):
         return os.path.join(sh("docker", "volume", "inspect", "-f", "{{.Mountpoint}}", f"{self.project}_{volume}").stdout.strip(), *names)
@@ -170,28 +164,22 @@ def forms(value):
 
 def markers(c, s, sent):
     """Searches logs and volumes for made-up input. Planted copies show that the search can find it."""
-    def volumes():
-        for name in ("history", "accounts") + (("events",) if s.detail else ()):
-            for at, _, files in os.walk(s.path(name)):
-                for file in files:
-                    try:
-                        with open(os.path.join(at, file), "rb") as f:
-                            yield f.read().decode("latin1")
-                    except FileNotFoundError:  # the database merged it away
-                        pass
+    volumes = ("history", "accounts") + (("events",) if s.detail else ())
     hits = lambda texts: sorted({k for text in texts for k, v in sent.items() if any(x in text for x in forms(v))})
     c.same("made-up input in logs", hits([s.logs()]), [])
-    c.same("made-up input in volumes", hits(volumes()), [])
+    search = lambda: {v: hits(evidence.texts(s.path(v), vanishing=v == "events")) for v in volumes}
+    c.same("made-up input in volumes", search(), dict.fromkeys(volumes, []))
     secret = [*s.passwords.values(), CHANGED, *base.PRIVATE, s.source]
     c.same("passwords, addresses or the source alias in logs", sum(x in s.logs() for x in secret), 0)
-    first, second = list(sent)[:2]
+    first, plant = list(sent)[0], dict(zip(volumes, list(sent)[1:]))  # another one in each volume
     sh("docker", "exec", s.name("proxy"), "sh", "-c", f"echo {sent[first]} > /proc/1/fd/2")
-    planted = s.path("history", "planted")
-    with open(planted, "w") as f:
-        f.write(base64.b64encode(sent[second].encode()).decode())
+    for volume, key in plant.items():
+        with open(s.path(volume, "planted"), "w") as f:
+            f.write(base64.b64encode(sent[key].encode()).decode())
     until(lambda: hits([s.logs()]), 5)
-    c.same("control: planted copies are found", (hits([s.logs()]), hits(volumes())), ([first], [second]))
-    os.unlink(planted)
+    c.same("control: planted copies are found in the logs and in every volume", (hits([s.logs()]), search()), ([first], {v: [k] for v, k in plant.items()}))
+    for volume in volumes:
+        os.unlink(s.path(volume, "planted"))
 
 
 def access(c, number, detail):
@@ -243,13 +231,13 @@ def access(c, number, detail):
         ended, viewer, late = people["deleted"][1], people["viewer"][1], people["late"][1]
 
         if detail:
-            s.dc("stop", "-t", "10", "clickhouse")
+            refused = lambda status: (status, "refused")
             everyone = (None, ended, viewer, admin)
-            c.same("database away: details for nobody, an ended session, a viewer, an admin", [s.read(x, "flows")[0] for x in everyone], [401, 401, 403, 503])
-            c.same("database away: summaries", [s.read(x, "windows")[0] for x in everyone], [401, 401, 200, 200])
+            s.dc("stop", "-t", "10", "clickhouse")
+            c.same("database away: details for nobody, an ended session, a viewer, an admin", [s.read(x, "flows") for x in everyone], [*map(refused, (401, 401, 403, 503))])
+            c.same("database away: summaries", [s.read(x, "windows") for x in everyone], [refused(401), refused(401), (200, "data"), (200, "data")])
             for address in (sent["address"], sent["label"] + ".invalid"):
                 s.read(admin, "flows", s.body("flows", filter={"address": [address]}))
-            c.true("database away: disable fails and says so", s.dc("run", "--rm", "-T", "--no-deps", "disable", ok=False).returncode != 0)
             seen, stop = {"nobody": [], "ended": [], "viewer": [], "late": []}, threading.Event()
 
             def poll():
@@ -270,17 +258,37 @@ def access(c, number, detail):
                 stop.set()
                 t.join()
             kinds = lambda name, since=0: {x[1:] for x in seen[name] if x[0] > since}
-            c.same("database coming back: nobody, ended, viewer", [kinds(x) for x in ("nobody", "ended", "viewer")], [{(401, "refused")}, {(401, "refused")}, {(403, "refused")}])
-            c.same("database coming back: an admin has data, and none once disabled", (done, (200, "data") in kinds("late"), kinds("late", cut)), (True, True, {(401, "refused")}))
-            c.unsafe(171, "details after the database returns, when disable failed while it was away", s.read(admin, "flows"), (200, "data"), (200, "empty"), (503, "refused"))
+            c.same("database coming back: nobody, ended, viewer", [kinds(x) for x in ("nobody", "ended", "viewer")], [{refused(401)}, {refused(401)}, {refused(403)}])
+            c.same("database coming back: an admin has data, and none once disabled", (done, (200, "data") in kinds("late"), kinds("late", cut)), (True, True, {refused(401)}))
+
             page = s.body("flows")
             link = json.loads(s.ask(admin, "POST", "/api/v1/flows/query", page)[1])["next_cursor"]
             c.same("control: the next page", s.read(admin, "flows", page | {"cursor": link}), (200, "data"))
-            c.same("disable again works", s.disable().returncode, 0)
-            c.same("then the next page, and a new query", (s.read(admin, "flows", page | {"cursor": link}), s.read(admin, "flows")), ((410, "refused"), (200, "empty")))
-            s.enable()
-            s.send(50)
-            until(lambda: s.read(admin, "flows")[1] == "data", 40, .5)
+            c.same("disable works while the database is there", s.disable().returncode, 0)
+            c.same("then the next page, and a new query", (s.read(admin, "flows", page | {"cursor": link}), s.read(admin, "flows")), (refused(410), (200, "empty")))
+
+            def again():
+                s.enable()
+                s.send(50)
+                until(lambda: s.read(admin, "flows")[1] == "data", 40, .5)
+                return s.read(admin, "flows")
+            c.same("details are enabled again", again(), (200, "data"))
+
+            # Nothing here waits for an answer with data, so that a fix shows as such.
+            s.dc("stop", "-t", "10", "clickhouse")
+            c.true("database away: disable fails and says so", s.dc("run", "--rm", "-T", "--no-deps", "disable", ok=False).returncode != 0)
+            s.dc("start", "clickhouse")
+            ready = until(lambda: s.sql("fw_read_flows", "store_read_flows", "SELECT 1", ok=False).stdout.strip() == "1", 60, .2)
+            c.true("the database answers the API's own account again", ready)
+            answers, end = [], time.monotonic() + 8  # the API reconnected within 2 s in the outage above
+            while time.monotonic() < end:
+                answers.append(s.read(admin, "flows"))
+                time.sleep(.1)
+            worst = [x for x in answers if x not in ((200, "empty"), refused(503))]
+            c.unsafe(171, "details after the database returns, when disable failed while it was away", (worst or answers)[-1], (200, "data"), (200, "empty"), refused(503))
+            c.same("disable once more", s.disable().returncode, 0)
+            c.same("and the details are gone", s.read(admin, "flows"), (200, "empty"))
+            c.same("control: the API does reach the database, once details are enabled", again(), (200, "data"))
         else:
             c.same("another admin is disabled", change("late", disabled=True), True)
 
@@ -296,7 +304,7 @@ def access(c, number, detail):
             os.chown(file + ".new", owner.st_uid, owner.st_gid)
             os.chmod(file + ".new", mode)
             os.rename(file + ".new", file)
-        look = lambda: {s.read(admin, op), s.read(viewer, "windows"), (s.ask(admin, "GET", "/api/accounts")[0], "refused")}
+        look = lambda: {s.read(admin, op), s.read(viewer, "windows"), evidence.judge(None, *s.ask(admin, "GET", "/api/accounts"))}
         for how, data, mode, want in (("cut off", good[:len(good) // 2], 0o600, 503), ("empty", b"", 0o600, 503), ("readable by others", good, 0o644, 503), ("without accounts", b'{"version":1,"accounts":[]}', 0o600, 401)):
             put(data, mode)
             c.same(f"accounts file {how}", look(), {(want, "refused")})
@@ -336,7 +344,7 @@ def access(c, number, detail):
             stop.set()
             t.join()
         first = next(i for i, x in enumerate(seen) if x[0] != 200)
-        c.same("API killed: data before, none after, and it ends signed out", (any(x[1] == "data" for x in seen[:first]), any(x[1] == "data" or x[0] == 200 for x in seen[first:]), seen[-1][0]), (True, False, 401))
+        c.same("API killed: data before, none after, and it ends signed out", ({*seen[:first]}, {*seen[first:]} - {(502, "proxy page"), (504, "proxy page"), (503, "refused")}, seen[-1]), ({(200, "data")}, {(401, "refused")}, (401, "refused")))
 
         s.ask(None, "POST", "/api/session", {"name": sent["name"], "password": sent["label"]})
         s.ask(None, "POST", "/api/session", {"name": sent["name"], "password": sent["label"], sent["field"]: 1})
@@ -390,6 +398,11 @@ def summary(c, number):
         s.close()
 
 
+def boundary(c, seen, early, late):
+    before, after, under_way = evidence.around(seen)
+    c.same(f"readable until it expires and never afterwards, {len(before)} answers before, {len(after)} after, {len(under_way)} under way", evidence.expiry(seen, early, late), [])
+
+
 def second(c, number):
     """One summary window around the second in which it expires, while cleanup is stopped."""
     s = Stack(number, False, c)
@@ -407,8 +420,8 @@ def second(c, number):
                 asked = left()
                 seen.append((asked, s.total(admin, 70), left()))
                 time.sleep(.02)
-            c.true("readable until it expires", {KEPT + EDGE} == {x[1] for x in seen if x[2] > 0}, f"last {min(x[0] for x in seen if x[1] == KEPT + EDGE):.2f} s before")
-            c.same("never afterwards, although cleanup is stopped and the row is stored", ({x[1] for x in seen if x[0] <= 0}, EDGE in s.rows()), ({KEPT}, True))
+            boundary(c, seen, KEPT + EDGE, KEPT)
+            c.same("although cleanup is stopped and the row is stored", EDGE in s.rows(), True)
             c.same("the program's own check reports it", s.history("check", ok=False).returncode, 1)
         finally:
             sh("docker", "unpause", s.name("history"))
@@ -467,10 +480,9 @@ def detail(c, number):
             asked = left()
             seen.append((asked, s.protocols(admin), left()))
             time.sleep(.02)
-        before = [x for x in seen if x[2] > 0]
-        c.true("records are readable until their hour expires", before and all(x[1] == [1, 6] for x in before), f"last {min(x[0] for x in before):.2f} s before")
         # The database compares whole seconds of its own clock.
-        c.same("never afterwards, although cleanup is stopped", ([x for x in seen if x[0] <= 0 and x[1] != [6]], stored()), ([], "[1,6]"))
+        boundary(c, seen, [1, 6], [6])
+        c.same("although cleanup is stopped and the rows are stored", stored(), "[1,6]")
     finally:
         s.close()
 

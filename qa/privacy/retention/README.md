@@ -15,6 +15,16 @@ It needs the same programs as [`deploy/tests/run.py`](../../../deploy/tests/run.
 | `second` | One summary window in the second it expires, while cleanup is stopped |
 | `detail` | A shorter and then longer retention of flow records, also after a database restart, while cleanup is stopped. With `--hour` also the end of an hour, when records really expire |
 
+`evidence.py` judges what an answer, a series of answers or a search really shows. Its own tests plant bad evidence next to good evidence. They need no root and no Docker:
+
+```bash
+python3 -m unittest discover qa/privacy/retention
+```
+
+- **Refusals:** the status and the whole body count. Anything besides the exact, known error is a failure, and so is an "empty" answer with totals or a next page.
+- **Expiry:** at least ten answers are needed on each side, and every answer is judged.
+- **Searches:** a file or directory that cannot be read stops the search. Only the running database may remove files meanwhile.
+
 **Exit code 1** means that a check failed. **2** means that no check failed, but unsafe results with a ticket are still there. 0 means neither. Code 2 is not a pass.
 
 ## Unsafe results that are still open
