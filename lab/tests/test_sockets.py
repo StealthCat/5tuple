@@ -1,5 +1,6 @@
 """Does the lab judge sockets correctly? Generated tables for what this host cannot or must not open,
 real loopback sockets for what a local process does."""
+import io
 import os
 import socket
 import sys
@@ -20,7 +21,7 @@ BIND, LISTENER = "runtime: binds only the configured address on UDP 2055", "runt
 
 
 def row(inode, addr=LOOPBACK, port=2055, state="07", uid=65532):
-    return f"  10: {addr}:{port:04X} 00000000:0000 {state} 00000000:00000000 00:00000000 00000000 {uid:5} 0 {inode} 2 0 0\n"
+    return f"  10: {addr}:{port:04X} {'0' * len(addr)}:0000 {state} 00000000:00000000 00:00000000 00000000 {uid:5} 0 {inode} 2 0 0\n"
 
 
 def udp(inode, addr=LOOPBACK, port=2055, family=4, uid="65532", holders=0):
@@ -49,6 +50,36 @@ class Tables(unittest.TestCase):
                                    ("no identity", HEADER + row(0), 4), ("wrong family", good, 6), ("no inode", HEADER + row("x"), 4)):
             with self.subTest(name), self.assertRaises(Unverified):
                 parse_table(text, "udp", family)
+
+    def test_one_identity_in_two_places_is_refused(self):
+        """In either order, and also between a listener and a connection or between two tables."""
+        here, wild = row(1), row(1, "00000000")
+        for name, text, proto in (("configured first", here + wild, "udp"), ("wildcard first", wild + here, "udp"),
+                                  ("other user", here + row(1, uid=0), "udp"), ("listener and connection", row(1, state="0A") + row(1, port=9, state="01"), "tcp")):
+            with self.subTest(name), self.assertRaisesRegex(Unverified, "two places"):
+                parse_table(HEADER + text, proto, 4)
+        self.assertEqual(len(parse_table(HEADER + here + here, "udp", 4)), 1, "the same row read twice is one socket")
+        with patch.object(checks, "parse_table", side_effect=lambda text, proto, family: [Sock(proto, family, "", 1, "0", "1")] if family == 4 else []), \
+                patch.object(checks, "open", lambda *a: open(os.devnull), create=True), self.assertRaisesRegex(Unverified, "two places"):
+            checks.sockets(7)
+
+    def test_malformed_fields_are_refused(self):
+        good = row(1, state="0A")
+        for name, old, new in (("state", " 0A ", " 0? "), ("unknown state", " 0A ", " 0E "), ("short state", " 0A ", " A "), ("state case", " 0A ", " 0a "),
+                               ("address", "0100007F:", "010000ZF:"), ("address sign", "0100007F:", "+100007F:"), ("address length", "0100007F:", "0100007:"),
+                               ("port", ":0807", ":08G7"), ("port sign", ":0807", ":+807"), ("port length", ":0807", ":00807"), ("port prefix", ":0807", ":0x07"),
+                               ("remote end", "00000000:0000 0A", "00000000 0A"), ("user", "65532", "-5532"), ("number", "  10:", "  x:")):
+            for proto in ("udp", "tcp"):
+                with self.subTest(name, proto=proto):
+                    self.assertIn(old, good)
+                    with self.assertRaises(Unverified) as e:
+                        parse_table(HEADER + good.replace(old, new, 1), proto, 4)
+                    self.assertEqual(str(e.exception), f"the {proto} table for IPv4 has an unreadable line")
+
+    def test_closing_connections_have_no_identity(self):
+        self.assertEqual(parse_table(HEADER + row(0, state="06") + row(0, port=9, state="06"), "tcp", 4), [])
+        with self.assertRaises(Unverified):
+            parse_table(HEADER + row(0, state="0A"), "tcp", 4)
 
     def test_only_ipv6_may_be_absent(self):
         for absent, ok in ({"udp6", "tcp6"}, True), ({"udp"}, False), ({"tcp"}, False), ({"udp", "tcp", "udp6", "tcp6"}, False):
@@ -113,13 +144,17 @@ class Container:
         return True
 
 
-def judge(new, before=(), mode="host", start_times=("5", "5"), uids=("65532",)):
+def status(uids):
+    return "Name:\tx\nUid:\t" + "\t".join(uids) + "\n"
+
+
+def judge(new, before=(), mode="host", start_times=("5", "5"), users=(("65532",) * 4,) * 2):
     """(UDP problems, TCP problems) of a container with these sockets in the host's namespace."""
     lab = Lab(Container(mode), 2, say=lambda _: None)
     split = [[[s for s in items if s.proto == p] for p in ("udp", "tcp")] for items in (before, [*before, *new])]
     lab.base = split[0]
     with patch.object(checks, "sockets", return_value=split[1]), patch.object(checks, "started", side_effect=start_times), \
-            patch.object(lab, "uids", return_value=list(uids)):
+            patch.object(checks, "open", side_effect=[io.StringIO(status(u)) for u in users], create=True):
         return lab.socket_problems()
 
 
@@ -153,7 +188,8 @@ class ContainerSockets(unittest.TestCase):
 
     def test_changed_or_unknown_target_is_unverified(self):
         for name, kw in ("restarted meanwhile", {"start_times": ("5", "6")}), ("other network", {"mode": "bridge"}), \
-                ("gone", {"start_times": FileNotFoundError()}):
+                ("gone", {"start_times": FileNotFoundError()}), ("other user meanwhile", {"users": (("65532",) * 4, ("0",) * 4)}), \
+                ("user unreadable", {"users": ((), ())}):
             with self.subTest(name):
                 for problems in judge([udp(1)], **kw):
                     self.assertRegex(problems[0], "^unverified: ")
@@ -161,7 +197,7 @@ class ContainerSockets(unittest.TestCase):
     def test_unreadable_evidence_is_not_an_empty_list(self):
         lab = Lab(Container(), 2, say=lambda _: None)
         lab.base = [[], []]
-        with patch.object(checks, "started", return_value="5"), patch.object(checks, "sockets", side_effect=Unverified("cut off")) as look:
+        with patch.object(lab, "identity", return_value=("c", 7, "1", "5", ("65532",) * 4)), patch.object(checks, "sockets", side_effect=Unverified("cut off")) as look:
             self.assertEqual(lab.socket_problems(), (["unverified: cut off"],) * 2)
             self.assertEqual(look.call_count, 1)
             self.assertEqual(lab.await_socket(), "unverified: cut off")

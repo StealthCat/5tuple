@@ -38,26 +38,37 @@ class Sock(NamedTuple):
         return self[:6]
 
 
+def unique(items):
+    """Every socket once. One identity in two places is a contradiction, whichever was read first."""
+    found = {}
+    for s in items:
+        if found.setdefault(s.inode, s) != s:
+            raise Unverified("one socket was seen in two places")
+    return list(found.values())
+
+
 def parse_table(text, proto, family):
     """UDP sockets or TCP listeners from the text of a /proc/net file. Anything unexpected is an error."""
     lines = text.split("\n")
     if "local_address" not in lines[0] or lines[-1]:
         raise Unverified(f"the {proto} table for IPv{family} is cut off")
-    found = {}
+    end = r"([0-9A-F]{%d}):([0-9A-F]{4})" % (8 if family == 4 else 32)
+    # number, local and remote end, one of the kernel's states 01 to 0D, queues, timer, retransmits, user, timeout, inode
+    line_format = re.compile(rf"\s*\d+: {end} {end} (0[1-9A-D]) \S+ \S+ \S+\s+(\d+)\s+\d+ (\d+)(?: .*)?", re.ASCII)
+    everything, wanted = [], set()
     for line in lines[1:-1]:
-        cols = line.split()
-        try:
-            addr, port = cols[1].split(":")
-            s = Sock(proto, family, addr, int(port, 16), cols[7], cols[9])
-            if len(addr) != (8 if family == 4 else 32) or not (s.uid + s.inode).isdigit():
-                raise ValueError
-        except (IndexError, ValueError):
-            raise Unverified(f"the {proto} table for IPv{family} has an unreadable line") from None
-        if proto == "udp" or cols[3] == "0A":
-            if s.inode == "0":
-                raise Unverified(f"a {proto} socket for IPv{family} has no identity")
-            found[s.inode] = s
-    return list(found.values())
+        m = line_format.fullmatch(line)
+        if not m:
+            raise Unverified(f"the {proto} table for IPv{family} has an unreadable line")
+        addr, port, _, _, state, uid, inode = m.groups()
+        listed = proto == "udp" or state == "0A"
+        if inode != "0":  # closing TCP connections have none
+            everything.append(Sock(proto, family, addr, int(port, 16), uid, inode))
+            if listed:
+                wanted.add(inode)
+        elif listed:
+            raise Unverified(f"a {proto} socket for IPv{family} has no identity")
+    return [s for s in unique(everything) if s.inode in wanted]
 
 
 def sockets(pid="self"):
@@ -75,6 +86,7 @@ def sockets(pid="self"):
             except OSError as e:
                 raise Unverified(f"the {proto} table cannot be read: {e.strerror}") from None
         found.append(items)
+    unique(found[0] + found[1])
     return found
 
 
@@ -196,7 +208,7 @@ class Lab:
         return self.check(name, not diff, diff)
 
     def target_sockets(self):
-        """(udp, tcp-listen) sockets that the collector must answer for.
+        """(udp, tcp-listen) sockets that the collector must answer for, and its user IDs if it is a container.
 
         A local process and its children: every socket they hold now, whoever opened it.
 
@@ -212,31 +224,32 @@ class Lab:
             if held(pid) != before:
                 raise Changed("the sockets of the target changed meanwhile")
             holders = Counter(i for inodes in before.values() for i in inodes)
-            return [[s._replace(holders=holders[s.inode]) for s in items if s.inode in holders] for items in found]
+            return [[s._replace(holders=holders[s.inode]) for s in items if s.inode in holders] for items in found] + [None]
         before = self.identity()
         found = sockets(before[1])
         if self.identity() != before:
             raise Unverified("the container changed meanwhile")
         known = {s.same() for items in self.base for s in items}
-        return [[s for s in items if s.same() not in known] for items in found]
+        return [[s for s in items if s.same() not in known] for items in found] + [before[-1]]
 
     def identity(self):
-        """Which start of which container this is."""
+        """Which start of which container this is, and the user IDs of its main process.
+
+        Those are only used to refuse a socket, never to accept one.
+        """
         info = self.t.inspect()
         if info["HostConfig"]["NetworkMode"] != "host":
             raise Unverified("the container is not in the host network")
         pid = info["State"]["Pid"]
         try:
-            return info["Id"], pid, info["State"]["StartedAt"], started(pid)
+            start = started(pid)
+            with open(f"/proc/{pid}/status") as f:
+                uids = re.search(r"^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$", f.read(), re.M)
         except OSError:
             raise Unverified("the container has no running process") from None
-
-    def uids(self):
-        """Users of the container's main process. Only used to refuse a socket, never to accept one."""
-        if self.t.kind == "process":
-            return None
-        with open(f"/proc/{self.t.pid()}/status") as f:
-            return re.search(r"^Uid:\s+(.*)$", f.read(), re.M).group(1).split()
+        if not uids:
+            raise Unverified("the user of the container cannot be read")
+        return info["Id"], pid, info["State"]["StartedAt"], start, uids.groups()
 
     def await_socket(self):
         """Why the collector is not listening on UDP 2055 after 15 s, or None if it is.
@@ -261,8 +274,8 @@ class Lab:
     def socket_problems(self):
         """(UDP, TCP) problems of one look at the sockets."""
         try:
-            udp, tcp = self.target_sockets()
-            return bind_problems(udp, hex_addr(self.bind), self.uids()), [count(tcp)] if tcp else []
+            udp, tcp, uids = self.target_sockets()
+            return bind_problems(udp, hex_addr(self.bind), uids), [count(tcp)] if tcp else []
         except (Unverified, OSError) as e:
             why = f"unverified: {e if isinstance(e, Unverified) else e.strerror}"
             return [why], [why]
@@ -326,7 +339,10 @@ class Lab:
                    "; ".join(tcp + [f"{len(ports)} published ports"] * bool(ports)))
 
         if self.t.kind == "compose":
-            uids = self.uids()
+            try:
+                uids = self.identity()[-1]
+            except Unverified:
+                uids = "0"  # unknown, so not shown to be unprivileged
             host = info["HostConfig"]
             self.check("runtime: non-root and unprivileged",
                        "0" not in uids and not host["Privileged"], f"uids {uids}, privileged {host['Privileged']}")

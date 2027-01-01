@@ -155,7 +155,7 @@ class BindSafety(unittest.TestCase):
             found = Sock("udp", 4 if len(address) == 8 else 6, address, 2055, "0", "1", 1)
             with self.subTest(address=address):
                 lab = Lab(target, 2, say=lambda _: None)
-                with patch.object(lab, "target_sockets", return_value=([found], [])), \
+                with patch.object(lab, "target_sockets", return_value=([found], [], None)), \
                         patch.object(lab, "exchange"):
                     lab.runtime()
                 self.assertEqual([r["status"] for r in lab.results
