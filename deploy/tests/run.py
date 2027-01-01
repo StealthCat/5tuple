@@ -275,12 +275,14 @@ def merged(stack, detail):
     return json.loads(stack.dc("--profile", "tools", "config", "--format", "json", detail=detail).stdout)
 
 
-def helper(name):
-    """A program for the stand-in below, which has no path to look it up. Quoted for the shell."""
-    path = shutil.which(name)
-    if not path or not os.path.isabs(path):
-        raise RuntimeError(f"{name} is not in an absolute directory of PATH")
-    return shlex.quote(path)
+def helpers():
+    """cat and sleep for the stand-in below, which has no path to look them up. Quoted for the shell."""
+    if os.pathsep in tempfile.gettempdir():
+        raise RuntimeError(f"the temporary directory has a {os.pathsep} in its name, which would split the stand-in's PATH")
+    found = [shutil.which(x) for x in ("cat", "sleep")]
+    if not all(x and os.path.isabs(x) for x in found):
+        raise RuntimeError("cat and sleep must be in absolute directories of PATH")
+    return [shlex.quote(x) for x in found]
 
 
 def intercepted(c):
@@ -288,7 +290,7 @@ def intercepted(c):
 
     Runs before other scenarios start processes, which could hold the new script open for a moment. Linux then refuses to run it.
     The path holds nothing else, so that no real docker can take its place."""
-    cat, sleep = helper("cat"), helper("sleep")
+    cat, sleep = helpers()
     for end, want in (("exit 3", "database query: exit 3"), (f"exec {sleep} 9", "database query: not done after 1 s")):
         with tempfile.TemporaryDirectory(prefix="fwtest-") as d:
             marker, out, s = os.urandom(16).hex(), io.StringIO(), Stack.__new__(Stack)
@@ -870,7 +872,7 @@ def main():
         p.error("a scenario is named twice")  # both would use the same project
     if "settings" in chosen:
         try:
-            helper("cat"), helper("sleep")
+            helpers()
         except RuntimeError as e:
             p.error(str(e))
     TAG, BROWSER = os.environ.get("FLOWWATCH_TAG", "local"), a.browser
