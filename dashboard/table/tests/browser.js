@@ -101,6 +101,75 @@ const url = pathToFileURL(path.join(root, 'index.html')).href;
     assert.match(await status(), /No matching/);
     assert.ok(await page.isDisabled('#next'));
     assert.ok(await page.isDisabled('#prev'));
+    // Tab and Shift+Tab through the column buttons: each one, with its outline, is clear of the pinned column and of the edges.
+    const focusedHeader = () => page.evaluate(() => {
+      const button = document.activeElement, cell = button.closest('th'), wrap = document.querySelector('.fw-table-wrap');
+      const pin = document.querySelector('thead th'), name = document.querySelector('.name');
+      const r = button.getBoundingClientRect(), edge = wrap.getBoundingClientRect(), style = getComputedStyle(button);
+      const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset), pinned = cell === pin;
+      const points = (x0, x1, y0, y1) => [0, .25, .5, .75, 1].flatMap(x => [0, .5, 1].map(y => document.elementFromPoint(x0 + (x1 - x0) * x, y0 + (y1 - y0) * y)));
+      const y = (r.top + r.bottom) / 2;
+      return {
+        label: button.textContent, top: wrap.scrollTop, left: wrap.scrollLeft, device: name.getBoundingClientRect().x,
+        outlined: style.outlineStyle !== 'none' && ring > 2,
+        clear: (pinned || r.left - ring >= pin.getBoundingClientRect().right) && r.left - ring >= edge.left && r.right + ring <= edge.left + wrap.clientWidth,
+        reached: points(r.left + 4, r.right - 4, r.top + 4, r.bottom - 4).every(n => n === button),
+        // The outline itself is no element. Its cell has to be on top there.
+        uncovered: [r.left - ring + 1, r.right + ring - 1].every(x => document.elementFromPoint(x, y)?.closest('th') === cell)
+      };
+    });
+    const long = () => page.evaluate(() => {
+      const labels = { network: 'Network segment by policy', peers: 'P' };
+      const fields = columns.map(col => ({ ...col, label: labels[col.key] ?? col.label }));
+      const named = rows.slice(0, 300).map((row, i) => i % 9 ? row : { ...row, device: 'A very long synthetic device name that has to wrap ' + i });
+      return investigationTable(document.querySelector('.investigation'), fields, localPages(named, fields, 100));
+    });
+    const hidden = [];
+    for (const [width, text, labels] of [[768, '', ''], [640, '', ''], [1000, '', ''], [768, '', 'long'], [640, '', 'long'], [640, '200%', '']]) {
+      for (const forcedColors of ['none', 'active']) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.emulateMedia({ forcedColors });
+        await page.reload();
+        await first.waitFor();
+        if (labels) await long();
+        await page.evaluate(size => { document.documentElement.style.fontSize = size; }, text);
+        const heads = await page.locator('thead button').allTextContents();
+        await page.locator('thead button').first().focus();
+        const start = await focusedHeader();
+        assert.ok(start.outlined && start.clear && start.reached && start.uncovered);
+        const back = heads.slice(0, -1).reverse();
+        for (const [key, label] of [...heads.slice(1).map(x => ['Tab', x]), ...back.map(x => ['Shift+Tab', x])]) {
+          await page.keyboard.press(key);
+          const now = await focusedHeader();
+          const wrong = Object.keys(start).filter(k => k !== 'left' && now[k] !== (k === 'label' ? label : start[k]));
+          if (wrong.length) hidden.push([width, text, labels, forcedColors, key, label, wrong].filter(String).join(' '));
+        }
+      }
+    }
+    assert.deepEqual(hidden, []);
+    await page.emulateMedia({ forcedColors: 'none' });
+    // The rest keeps its sideways position: names, sorting by key, and a click on a column that is partly in view.
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.reload();
+    await first.waitFor();
+    const sideways = async () => (await scroll())[1];
+    await page.locator('thead button').last().focus();
+    const far = await sideways();
+    assert.ok(far > 0);
+    await page.keyboard.press('Enter');
+    assert.equal(await active(), 'Last seen (UTC)');
+    assert.equal(await sideways(), far);
+    assert.ok((await focusedHeader()).clear);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await active(), (await names())[1]);
+    assert.equal(await sideways(), far);
+    await page.locator('.fw-table-wrap').evaluate(el => { el.scrollLeft = 120; });
+    const partly = await page.getByRole('button', { name: 'Address', exact: true }).boundingBox();
+    await page.mouse.click(partly.x + partly.width - 8, partly.y + partly.height / 2);
+    assert.equal(await active(), 'Address');
+    assert.equal(await sideways(), 120);
     await page.reload();
     await first.waitFor();
     const results = await page.evaluate(async () => {
