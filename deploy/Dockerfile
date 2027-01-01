@@ -67,6 +67,8 @@ ENTRYPOINT ["/flowwatch-api", "-contracts", "/contracts/api"]
 FROM scratch AS store
 COPY --from=store-build /out/flowwatch-store /flowwatch-store
 COPY --from=relay-build /out/flowwatch-relay /flowwatch-relay
+# Docker gives the new volume for the detail record this owner. Everyone may read it, only this user may change it.
+COPY --from=go --chown=65533:65533 --chmod=0755 /out/data /var/lib/flowwatch-detail
 USER 65533:65533
 ENTRYPOINT ["/flowwatch-store"]
 

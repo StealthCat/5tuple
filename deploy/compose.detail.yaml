@@ -21,6 +21,8 @@ x-clickhouse: &clickhouse
 x-database: &database
   FLOWWATCH_CLICKHOUSE_URL: https://clickhouse:8443
   SSL_CERT_FILE: /run/secrets/store_ca
+x-record: &record # only enable and disable may write it, everything else mounts it read-only
+  FLOWWATCH_DETAIL_RECORD: /var/lib/flowwatch-detail
 x-switches: &switches
   FLOWWATCH_FLOW_OUTPUT: ${FLOWWATCH_FLOW_OUTPUT:?Detail needs this switch set to on}
   FLOWWATCH_DETAIL_STORAGE: ${FLOWWATCH_DETAIL_STORAGE:?Detail needs this switch set to on}
@@ -47,7 +49,7 @@ services:
   api:
     networks: {store: {}}
     environment:
-      <<: *switches
+      <<: [*switches, *record]
       FLOWWATCH_READ_USER: fw_read_flows
       FLOWWATCH_READ_PASSWORD_FILE: /run/secrets/store_read_flows
     command: # the same as in compose.yaml, and the last three
@@ -63,6 +65,7 @@ services:
       - -detail-url=https://clickhouse:8443
       - -detail-ca=/run/secrets/store_ca
       - -detail-retention=${FLOWWATCH_RAW_HOURS:?}h
+    volumes: ["detail-record:/var/lib/flowwatch-detail:ro"]
     secrets: [store_ca, store_read_flows]
 
   clickhouse:
@@ -105,8 +108,9 @@ services:
   maintain: # deletes expired records; keep it running after `disable`
     <<: [*store, *safe]
     command: [maintain]
-    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_maintenance, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_maintenance}
+    environment: {<<: [*database, *record], FLOWWATCH_CLICKHOUSE_USER: fw_maintenance, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_maintenance}
     secrets: [store_ca, store_maintenance]
+    volumes: ["detail-record:/var/lib/flowwatch-detail:ro"]
     healthcheck: # not restarting; the writer itself refuses to run without recent maintenance
       test: [CMD, /flowwatch-relay, check-running, "3"]
       interval: 15s
@@ -118,9 +122,9 @@ services:
     <<: [*store, *safe]
     group_add: ["65540"]
     command: [write, -socket, /run/flow/writer.sock]
-    environment: {<<: [*database, *switches], FLOWWATCH_CLICKHOUSE_USER: fw_writer, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_writer}
+    environment: {<<: [*database, *switches, *record], FLOWWATCH_CLICKHOUSE_USER: fw_writer, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_writer}
     secrets: [store_ca, store_writer]
-    volumes: ["flow-socket:/run/flow"]
+    volumes: ["flow-socket:/run/flow", "detail-record:/var/lib/flowwatch-detail:ro"]
     healthcheck: # never connects, because that would take the collector's place
       test: [CMD, /flowwatch-relay, check-socket, /run/flow/writer.sock]
       interval: 15s
@@ -133,7 +137,8 @@ services:
     profiles: [tools]
     restart: "no"
     entrypoint: [/flowwatch-relay, opted-in, /flowwatch-store, enable, -raw-hours, "${FLOWWATCH_RAW_HOURS:?}", -hourly-days, "${FLOWWATCH_HOURLY_DAYS:?}", -daily-days, "${FLOWWATCH_DAILY_DAYS:?}"]
-    environment: {<<: [*database, *switches], FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    environment: {<<: [*database, *switches, *record], FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    volumes: ["detail-record:/var/lib/flowwatch-detail"]
     secrets: [store_ca, store_policy]
     depends_on:
       preflight: {condition: service_completed_successfully}
@@ -144,7 +149,8 @@ services:
     profiles: [tools]
     restart: "no"
     entrypoint: [/flowwatch-store, disable]
-    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    environment: {<<: [*database, *record], FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    volumes: ["detail-record:/var/lib/flowwatch-detail"]
     secrets: [store_ca, store_policy]
 
   verify-gateway: # docker compose ... run --rm verify-gateway; see README.md before you do, never run automatically
@@ -171,6 +177,7 @@ networks:
 
 volumes:
   events: {} # never back up or snapshot this volume: a copy brings deleted records back
+  detail-record: {} # never back up or restore it: an old copy could permit what was withdrawn
   flow-socket: {driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=65533,gid=65540,mode=0750"}}
 
 secrets:
