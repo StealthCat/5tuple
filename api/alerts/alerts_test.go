@@ -745,3 +745,39 @@ func TestStateReplacedAfterTheRename(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The same through the real history: a deletion and the window that would complete the hold, in one step.
+func TestDeletionAndNewWindowInOneStep(t *testing.T) {
+	l := newFeed(t)
+	must(t, os.WriteFile(l.opts.Rules, []byte(strings.Replace(rulesText, `"hold_seconds":0`, `"hold_seconds":600`, 1)), 0o600))
+	l.unit.Close()
+	must(t, os.Remove(l.opts.State))
+	must(t, Create(l.opts.State))
+	l.base = l.base.Add(-9 * time.Hour)
+	l.now = l.base
+	l.start()
+	l.at(1)
+	for m := 1; m <= 9; m++ {
+		l.add(m, m, 50)
+		l.at(m + 1)
+	}
+	lead := l.base.Add(2*time.Minute + 30*time.Second).Sub(time.Now().Add(-24 * time.Hour)) // the first two
+	_, err := l.store.Clean(context.Background(), lead)
+	must(t, err)
+	if st, err := l.store.Status(context.Background(), id(1)); err != nil || st.Windows != 7 {
+		t.Fatal(st.Windows, err)
+	}
+	for m := 10; m <= 18; m++ {
+		l.add(m, m, 50)
+		l.at(m + 1)
+		l.restart()
+		if v := l.saved(); len(v.Rules[0].Incidents) != 0 {
+			t.Fatal("deleted time counted at", m)
+		}
+	}
+	l.add(19, 19, 50)
+	l.at(20)
+	if v := l.saved(); len(v.Rules[0].Incidents) != 1 || v.Rules[0].Incidents[0].Phase != alerts.Active {
+		t.Fatalf("%+v", v)
+	}
+}

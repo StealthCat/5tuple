@@ -533,3 +533,34 @@ func TestWithdrawalReachesEverything(t *testing.T) {
 		t.Fatal("kept a withdrawn baseline")
 	}
 }
+
+// Withdrawn time must not count towards the hold, even if the next window completes it in the same step.
+func TestWithdrawalBeforeTheWindowThatCompletesTheHold(t *testing.T) {
+	slow := decode
+	slow.Hold = 10 * time.Minute
+	d := onDisk(t, at(12, 0), slow)
+	for m := 1; m <= 9; m++ {
+		d.set(at(12, m))
+		d.feed(1, []alerts.Window{window(at(12, m), 50)}, time.Time{})
+	}
+	if r := d.s.rules[0]; len(r.incidents) != 0 || r.eval.Evidence.Sustained != 9*time.Minute {
+		t.Fatalf("%+v", r.eval)
+	}
+	d.set(at(12, 10))
+	d.s.Withdraw(at(12, 2))
+	d.feed(1, []alerts.Window{window(at(12, 10), 50)}, at(12, 2))
+	d.restart()
+	if r := d.s.rules[0]; len(d.list().Incidents) != 0 || r.eval.Phase != alerts.Pending || r.eval.Evidence.Sustained != time.Minute {
+		t.Fatalf("%+v", r.eval)
+	}
+	for m := 11; m <= 19; m++ {
+		if len(d.list().Incidents) != 0 {
+			t.Fatal("too early at", m)
+		}
+		d.set(at(12, m))
+		d.feed(1, []alerts.Window{window(at(12, m), 50)}, at(12, 2))
+	}
+	if i := d.list().Incidents; len(i) != 1 || i[0].Phase != alerts.Active {
+		t.Fatalf("%+v", i)
+	}
+}

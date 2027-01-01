@@ -4,6 +4,8 @@ Connects the [alert inbox](../../features/alerts/README.md) to [local sign-in](.
 
 It sends no notifications and never reads flow details. The dashboard shell does not link to the page yet.
 
+**Supported on Linux only**, where CI runs it. On other Unix systems the same checks are built in but untested. On Windows neither access rights nor links are checked, and a rename is not confirmed by the disk, so use it there for development only.
+
 ## Turn it on
 
 1. Write a rules file. Every `source_id` must be the API's `-source`.
@@ -52,7 +54,7 @@ The API keeps running. The page and `GET /api/alerts` give the reason, and nothi
 - **Reads** use their own history handle, one at a time. Four previews may wait and more get 429, so alerts and the overview cannot use up each other's places.
 - **Two more names are reserved** next to the state: `PATH.lock`, which stays, and `PATH.staging`, which exists during a save. A leftover from a crash is removed at the next start. No other file is touched.
 - **Changing the file by hand** is safe only while the API is stopped. A change in the instant between the last check and the save cannot be seen. Only the same user or root could make it.
-- Access rights are checked on Unix only.
+- 
 - **Withdrawing data** from the history, in part or completely, also takes the matching measurements out of alerts and out of the evaluators, within about a minute. Alerts stay open and keep their times, because missing data is no recovery. A history that cannot be read withdraws nothing. If the state cannot be saved, the page still loses them at once, and the file with the next save that works. To delete everything, stop the API and delete the state file.
 
 ## Checks
