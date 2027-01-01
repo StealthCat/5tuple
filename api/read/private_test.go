@@ -62,7 +62,7 @@ func TestStorageTrust(t *testing.T) {
 			t.Fatal("TLS validation disabled")
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
-		_, err = c.read(ctx, source, request{Range: span{time.Now().Add(-time.Hour), time.Now()}})
+		_, err = c.read(ctx, source, request{Range: span{time.Now().Add(-time.Hour), time.Now()}}, 1)
 		cancel()
 		tr.CloseIdleConnections()
 		if err != unavailable {

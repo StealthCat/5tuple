@@ -32,7 +32,7 @@ type detailPolicy struct {
 }
 
 func (c *ClickHouse) policy(ctx context.Context) (detailPolicy, error) {
-	res, err := c.post(ctx, selectPolicy, nil)
+	res, err := c.post(ctx, selectPolicy, nil, 0)
 	if err != nil {
 		return detailPolicy{}, err
 	}

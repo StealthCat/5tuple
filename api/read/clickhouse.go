@@ -186,7 +186,10 @@ const listColumns = `, toUnixTimestamp64Nano(received_at) AS received_ns, observ
  sampling_legacy_algorithm, sampling_selector_algorithm, sampling_packet_interval, sampling_packet_space,
  unknown_fields, unsupported_fields`
 
-func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow, error) {
+func (c *ClickHouse) read(ctx context.Context, source string, q request, revision uint64) ([]flow, error) {
+	if revision == 0 {
+		return nil, unavailable
+	}
 	if q.Entity.Value != "" {
 		q.Filter.Address = []string{q.Entity.Value}
 	}
@@ -198,7 +201,7 @@ func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow
 	if q.Dimension == "" && q.Entity.Value == "" {
 		extra = listColumns
 	}
-	res, err := c.post(ctx, fmt.Sprintf(selectFlows, q.Filter.predicate(params), extra, maxEvents+1), params)
+	res, err := c.post(ctx, fmt.Sprintf(selectFlows, q.Filter.predicate(params), extra, maxEvents+1), params, revision)
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +209,7 @@ func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow
 	return decodeRows(ctx, res, source, q, extra)
 }
 
-func (c *ClickHouse) post(ctx context.Context, sql string, params map[string]string) (*http.Response, error) {
+func (c *ClickHouse) post(ctx context.Context, sql string, params map[string]string, expected uint64) (*http.Response, error) {
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	form.WriteField("query", sql)
@@ -220,7 +223,7 @@ func (c *ClickHouse) post(ctx context.Context, sql string, params map[string]str
 	}
 	req.SetBasicAuth(c.user, c.password)
 	req.Header.Set("Content-Type", form.FormDataContentType())
-	if !c.verified(ctx, 0) {
+	if !c.verified(ctx, expected) {
 		return nil, unavailable
 	}
 	res, err := c.client.Do(req)

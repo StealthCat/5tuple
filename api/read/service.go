@@ -330,7 +330,7 @@ func (s *service) query(ctx context.Context, op string, perm auth.Permission, ro
 	if err = s.Auth.Allowed(ctx, auth.ReadDetail); err != nil {
 		return nil, err
 	}
-	rows, err := s.Detail.read(ctx, s.Source, q)
+	rows, err := s.Detail.read(ctx, s.Source, q, policy.revision)
 	if err != nil {
 		return nil, err
 	}

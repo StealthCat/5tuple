@@ -47,6 +47,20 @@ func TestDetailRevision(t *testing.T) {
 	if probes.Load() != 0 || reads.Load() != 0 {
 		t.Fatal("contacted backend before local clearance")
 	}
+	// Permit the initial policy transport and its result, then rotate
+	// the local grant immediately before the data SELECT.
+	var checks atomic.Int32
+	c.Revision = func(context.Context) (uint64, error) {
+		if checks.Add(1) > 2 {
+			return 2, nil
+		}
+		return 1, nil
+	}
+	l.query(l.admin, "queryFlows", l.body(), 503)
+	if probes.Load() != 1 || reads.Load() != 0 {
+		t.Fatal("data sent under a changed grant")
+	}
+	probes.Store(0)
 	c.Revision = func(context.Context) (uint64, error) { return revision.Load(), nil }
 	change.Store(true)
 	l.query(l.admin, "queryFlows", l.body(), 503)
