@@ -34,9 +34,11 @@ type change struct {
 	Verified bool    `json:"verified,omitempty"`
 }
 
-// checkpoint says where the record must end. It is kept apart from the record.
+// checkpoint says where the record must end. One copy comes with the record. Another, the
+// current one, comes from a place that nothing restored or rolled back can replace.
 type checkpoint struct {
 	Source string
+	Backup string // the archive that this recovery is for
 	Seq    uint64
 	SHA256 string
 }
@@ -44,11 +46,20 @@ type checkpoint struct {
 // manifest describes one archive.
 type manifest struct {
 	Source        string
+	Backup        string
 	Seq           uint64 // the last change before the backup began
-	TakenMilli    int64
+	StartedMilli  int64
 	SHA256        string
-	Schema        string
+	Schema        map[string]string
 	Hourly, Daily string // row counts and digests
+}
+
+// omissions says what a successful recovery leaves out.
+type omissions struct {
+	IncompleteFrom time.Time // the hour of the backup: this and later hours are left out
+	OmittedDay     time.Time // the day of the backup has no daily total
+	LateFrom       time.Time // flows for hours since then may have arrived after the backup
+	AcceptFrom     time.Time // nothing observed earlier may be stored
 }
 
 const archivedTables = "TABLE flowwatch.hourly, TABLE flowwatch.daily"
@@ -59,9 +70,43 @@ func digestOf(database, table string) string {
 	return "SELECT toString((count(), sum(cityHash64(* EXCEPT expires_at, toUnixTimestamp(expires_at))))) FROM " + database + "." + table
 }
 
-const describeSchema = "SELECT name, create_table_query FROM system.tables WHERE database = 'flowwatch' ORDER BY name FORMAT JSONEachRow"
-const describeGrants = `SELECT user_name, role_name, access_type, table FROM system.grants
-	WHERE startsWith(ifNull(role_name, user_name), 'flowwatch') ORDER BY ALL FORMAT JSONEachRow`
+func schemaOf(db *client) (map[string]string, error) {
+	type object struct {
+		Name string `json:"name"`
+		SQL  string `json:"sql"`
+	}
+	objects, err := query[object](context.Background(), db, "SELECT name, create_table_query AS sql FROM system.tables WHERE database = 'flowwatch'", nil)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, o := range objects {
+		out[o.Name] = sum([]byte(o.SQL))
+	}
+	grants, err := ask(db, `SELECT user_name, role_name, access_type, table FROM system.grants
+		WHERE startsWith(ifNull(role_name, user_name), 'flowwatch') ORDER BY ALL FORMAT JSONEachRow`, nil)
+	out["permissions"] = sum([]byte(grants))
+	return out, err
+}
+
+// schemaProblems names every object that is missing, different or not expected.
+func schemaProblems(got, want map[string]string) []string {
+	var out []string
+	for name, digest := range want {
+		if other, ok := got[name]; !ok {
+			out = append(out, name+" is missing")
+		} else if other != digest {
+			out = append(out, name+" differs")
+		}
+	}
+	for name := range got {
+		if _, ok := want[name]; !ok {
+			out = append(out, name+" is not expected")
+		}
+	}
+	slices.Sort(out)
+	return out
+}
 
 func sum(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
@@ -70,20 +115,19 @@ func ask(db *client, sql string, p params) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func schemaOf(db *client) (string, error) {
-	tables, err := ask(db, describeSchema, nil)
-	if err != nil {
-		return "", err
-	}
-	grants, err := ask(db, describeGrants, nil)
-	return sum([]byte(tables + grants)), err
-}
+var errOld = errors.New("the record's checkpoint is not the current one")
 
 // readChanges returns the whole record, or an error if it is not exactly the one that the
-// checkpoint and the archive belong to.
-func readChanges(record []byte, c checkpoint, m manifest) ([]change, error) {
-	if c.Source == "" || c.Source != m.Source {
-		return nil, errors.New("the checkpoint belongs to another database")
+// current checkpoint and the archive belong to.
+func readChanges(record []byte, c, current checkpoint, m manifest) ([]change, error) {
+	if current.Seq == 0 || current.SHA256 == "" {
+		return nil, errors.New("there is no evidence that the record is current")
+	}
+	if c != current {
+		return nil, errOld
+	}
+	if c.Source == "" || c.Source != m.Source || c.Backup != m.Backup {
+		return nil, errors.New("the checkpoint belongs to another database or backup")
 	}
 	if c.Seq < m.Seq || m.Seq == 0 {
 		return nil, errors.New("the checkpoint is older than the backup")
@@ -154,9 +198,11 @@ type recovery struct {
 	name       string // the same archive in the database's backup folder
 	manifest   manifest
 	record     []byte
-	checkpoint checkpoint
+	checkpoint checkpoint // that came with the record
+	current    checkpoint // from elsewhere
 	now        time.Time
 
+	report   omissions
 	changes  []change
 	policy   policy
 	gateways []string
@@ -167,8 +213,11 @@ type step struct {
 	run  func() error
 }
 
-// reconcile prepares a freshly migrated, offline database. It never opens access: without a
-// policy the views show nothing. After any error the database must be thrown away.
+// attempted marks a database that a recovery has touched. Every attempt needs a fresh one.
+const attempted = "recovery_attempted"
+
+// reconcile prepares a freshly migrated, offline database. It never opens access and writes
+// no policy or gateway: without them the views show nothing.
 func (r *recovery) reconcile() []step {
 	ctx := context.Background()
 	exec := func(statements ...string) error {
@@ -194,20 +243,35 @@ func (r *recovery) reconcile() []step {
 				days = append(days, fmt.Sprint(d.Unix()))
 			}
 		}
-		return fmt.Sprintf(" WHERE has([%s]::Array(UUID), exporter_id) AND has([%s]::Array(UInt32), toUnixTimestamp(day))",
-			strings.Join(r.gateways, ","), strings.Join(days, ","))
+		// The hour of the backup is incomplete, and so is its day. Nothing in the tables
+		// could say so, so neither comes back.
+		complete := fmt.Sprintf("hour < toDateTime(%d, 'UTC')", r.report.IncompleteFrom.Unix())
+		if t == daily {
+			complete = fmt.Sprintf("day < toDateTime(%d, 'UTC')", r.report.OmittedDay.Unix())
+		}
+		return fmt.Sprintf(" WHERE has([%s]::Array(UUID), exporter_id) AND has([%s]::Array(UInt32), toUnixTimestamp(day)) AND %s",
+			strings.Join(r.gateways, ","), strings.Join(days, ","), complete)
 	}
 	return []step{
 		{"read the record", func() (err error) {
-			if r.changes, err = readChanges(r.record, r.checkpoint, r.manifest); err != nil {
+			if r.changes, err = readChanges(r.record, r.checkpoint, r.current, r.manifest); err != nil {
 				return err
 			}
-			// Otherwise the first accepted hour, see open, could be one of the restored hours.
-			if at := r.now.UnixMilli(); at < r.manifest.TakenMilli || at < r.changes[len(r.changes)-1].AtMilli {
+			// Otherwise the first accepted day, see omissions, could be one of the restored days.
+			if at := r.now.UnixMilli(); at < r.manifest.StartedMilli || at < r.changes[len(r.changes)-1].AtMilli {
 				return errors.New("this host's clock is behind the backup or the record")
 			}
-			r.policy, r.gateways, err = allowed(r.changes, r.manifest.Seq)
-			return err
+			if r.policy, r.gateways, err = allowed(r.changes, r.manifest.Seq); err != nil {
+				return err
+			}
+			started := time.UnixMilli(r.manifest.StartedMilli).UTC()
+			r.report = omissions{
+				IncompleteFrom: started.Truncate(time.Hour),
+				OmittedDay:     started.Truncate(day),
+				LateFrom:       started.Add(-r.policy.limit(events)).Truncate(time.Hour),
+				AcceptFrom:     r.now.Truncate(day).Add(day),
+			}
+			return nil
 		}},
 		{"check the archive", func() error {
 			b, err := os.ReadFile(r.archive)
@@ -217,10 +281,16 @@ func (r *recovery) reconcile() []step {
 			return err
 		}},
 		{"check that the database is complete and empty", func() error {
-			if schema, err := schemaOf(r.db); err != nil {
+			if n, err := ask(r.db, "SELECT count() FROM system.databases WHERE name = '"+attempted+"'", nil); err != nil || n != "0" {
+				return errors.Join(err, errors.New("the database was used for an earlier attempt"))
+			}
+			// Even if migrate reported success.
+			schema, err := schemaOf(r.db)
+			if err != nil {
 				return err
-			} else if schema != r.manifest.Schema {
-				return errors.New("tables, views or permissions differ from the backed up database")
+			}
+			if problems := schemaProblems(schema, r.manifest.Schema); len(problems) > 0 {
+				return errors.New(strings.Join(problems, ", "))
 			}
 			rows, err := ask(r.db, `SELECT sum(rows) FROM system.parts WHERE active AND database = 'flowwatch' AND table != 'migrations'`, nil)
 			if err == nil && rows != "0" {
@@ -229,7 +299,7 @@ func (r *recovery) reconcile() []step {
 			return err
 		}},
 		{"restore beside the real tables", func() error {
-			return exec("CREATE DATABASE restored", "RESTORE TABLE flowwatch.hourly AS restored.hourly, TABLE flowwatch.daily AS restored.daily FROM File('"+r.name+"')")
+			return exec("CREATE DATABASE "+attempted, "CREATE DATABASE restored", "RESTORE TABLE flowwatch.hourly AS restored.hourly, TABLE flowwatch.daily AS restored.daily FROM File('"+r.name+"')")
 		}},
 		{"check what was restored", func() error {
 			for table, want := range map[string]string{"hourly": r.manifest.Hourly, "daily": r.manifest.Daily} {
@@ -272,29 +342,29 @@ func (r *recovery) run() error {
 	return nil
 }
 
-// open is the separate, deliberate last step. Gateways come first and the policies, in one
-// insert, last: until then nothing is readable.
+// open stands for whatever later opens access. It is no part of reconcile, and the tests use it
+// only on a disposable database, to see what readers would get. Gateways come first and the
+// policies, in one insert, last: until then nothing is readable.
 //
-// Nothing observed before the next full hour is accepted. Maintenance recalculates an hour
-// from its events, which are not in the backup, so an event for a restored hour would replace
-// its total. This also refuses a replay of events that had expired.
-func (r *recovery) open(ctx context.Context) (from time.Time, err error) {
+// Nothing observed before the next UTC day is accepted. Maintenance recalculates an hour and its
+// day from what is stored, so an earlier event could replace a restored total or bring back an
+// incomplete day. This also refuses a replay of events that had expired.
+func (r *recovery) open(ctx context.Context) error {
 	for _, e := range r.changes {
 		if e.Action == "gateway" {
 			if err := setGateway(ctx, r.db, e.Gateway, e.Verified, time.UnixMilli(e.AtMilli)); err != nil {
-				return from, err
+				return err
 			}
 		}
 	}
-	from = r.now.Truncate(time.Hour).Add(time.Hour)
 	last := r.policy
-	last.Changed, last.SinceMilli, last.Revision = r.now.UnixMilli(), from.UnixMilli(), last.Revision+1
+	last.Changed, last.SinceMilli, last.Revision = r.now.UnixMilli(), r.report.AcceptFrom.UnixMilli(), last.Revision+1
 	var rows []string
 	for _, p := range append(slices.Clone(r.policy.history), last) {
 		rows = append(rows, fmt.Sprintf("(%d, %t, fromUnixTimestamp64Milli(%d, 'UTC'), fromUnixTimestamp64Milli(%d, 'UTC'), %d, %d, %d)",
 			p.Revision, p.Enabled, p.SinceMilli, p.Changed, p.RawHours, p.HourlyDays, p.DailyDays))
 	}
-	return from, r.db.exec(ctx, "INSERT INTO flowwatch.policy VALUES "+strings.Join(rows, ", "), nil)
+	return r.db.exec(ctx, "INSERT INTO flowwatch.policy VALUES "+strings.Join(rows, ", "), nil)
 }
 
 // operator makes changes in the database and keeps the record of them.
@@ -346,7 +416,7 @@ func (o *operator) verify(id string, verified bool) {
 }
 
 func (o *operator) checkpoint() checkpoint {
-	return checkpoint{o.source, o.seq, sum(o.record)}
+	return checkpoint{o.source, "backup-1", o.seq, sum(o.record)}
 }
 
 // seedTotals adds made-up totals of whole past days for two gateways.
@@ -421,15 +491,25 @@ func TestRestore(t *testing.T) {
 	s.maintain(m)
 	s.seedTotals(days)
 	const marker = "203.0.113.77"
-	s.store(now, flowSpec{sequence: 1, at: now.Add(-time.Second), bytes: `"1000"`, src: marker}.line()+
-		flowSpec{sequence: 2, at: now.Add(-time.Second), bytes: `"500"`, src: marker}.line())
+	previous := now.Add(-time.Hour)
+	s.store(now, flowSpec{sequence: 1, at: now, bytes: `"1000"`, src: marker}.line()+
+		flowSpec{sequence: 2, at: now, bytes: `"500"`, src: marker}.line()+
+		flowSpec{sequence: 3, at: previous, bytes: `"40"`, src: marker}.line())
 	s.maintain(m)
 	s.reconcile(m, days)
-	backupHour := fmt.Sprintf("SELECT sum(flows), sum(bytes) FROM flowwatch.live_hourly WHERE hour = toDateTime(%d, 'UTC')", now.Add(-time.Second).Truncate(time.Hour).Unix())
-	s.expect("test_read_totals", backupHour, "2\t1500")
+	hourOf := func(at time.Time) string {
+		return fmt.Sprintf("SELECT sum(flows), sum(bytes) FROM flowwatch.live_hourly WHERE direction = 'absent' AND hour = toDateTime(%d, 'UTC')", at.Truncate(time.Hour).Unix())
+	}
+	s.expect("test_read_totals", hourOf(now), "2\t1500")
+	s.expect("test_read_totals", hourOf(previous), "1\t40")
+	complete := func(id string) string { // totals of complete hours and days only
+		return fmt.Sprintf(`SELECT (SELECT (uniqExact(hour), sum(flows), sum(bytes)) FROM flowwatch.live_hourly WHERE exporter_id = '%[1]s' AND hour < toDateTime(%[2]d, 'UTC')),
+			(SELECT (uniqExact(day), sum(flows), sum(bytes)) FROM flowwatch.live_daily WHERE exporter_id = '%[1]s' AND day < toDateTime(%[3]d, 'UTC'))`,
+			uuid(id), now.Truncate(time.Hour).Unix(), now.Truncate(day).Unix())
+	}
 
 	// The number of the last change is read before the backup begins.
-	backup := manifest{Source: source.source, Seq: source.seq, Hourly: s.value("test_admin", digestOf("flowwatch", "hourly")), Daily: s.value("test_admin", digestOf("flowwatch", "daily"))}
+	backup := manifest{Source: source.source, Backup: "backup-1", Seq: source.seq, StartedMilli: now.UnixMilli(), Hourly: s.value("test_admin", digestOf("flowwatch", "hourly")), Daily: s.value("test_admin", digestOf("flowwatch", "daily"))}
 	take := func(tables, name string) []byte {
 		t.Helper()
 		s.exec("BACKUP " + tables + " TO File('" + name + "')")
@@ -441,8 +521,9 @@ func TestRestore(t *testing.T) {
 		}
 		return b
 	}
+	completeHourly := s.value("test_admin", digestOf("flowwatch", "hourly")+fmt.Sprintf(" WHERE hour < toDateTime(%d, 'UTC')", now.Truncate(time.Hour).Unix()))
+	completeDaily := s.value("test_admin", digestOf("flowwatch", "daily")+fmt.Sprintf(" WHERE day < toDateTime(%d, 'UTC')", now.Truncate(day).Unix()))
 	archive := take(archivedTables, "totals.zip")
-	backup.TakenMilli = time.Now().UnixMilli()
 	backup.SHA256 = sum(archive)
 	var err error
 	if backup.Schema, err = schemaOf(s.admin); err != nil {
@@ -451,9 +532,13 @@ func TestRestore(t *testing.T) {
 	if got := s.value("test_admin", "SELECT count() FROM system.tables WHERE database = 'system' AND name LIKE '%\\_log'"); got != "0" {
 		t.Errorf("the backup created %s log tables", got)
 	}
-	withMigrations := take("TABLE flowwatch.migrations", "migrations.zip") // what must not be done, see below
-	atBackup, expected := source.checkpoint(), map[string]string{gatewayID: s.value("test_read_totals", totalsOf(gatewayID)), otherID: s.value("test_read_totals", totalsOf(otherID))}
+	atBackup, expected := source.checkpoint(), map[string]string{gatewayID: s.value("test_read_totals", complete(gatewayID)), otherID: s.value("test_read_totals", complete(otherID))}
 	recordAtBackup := slices.Clone(source.record)
+
+	// A flow for a complete hour arrives after the backup, so the backup does not have it.
+	s.store(now, flowSpec{sequence: 4, at: previous, bytes: `"60"`}.line())
+	s.maintain(m)
+	s.expect("test_read_totals", hourOf(previous), "2\t100")
 
 	// later returns the record after further changes, which are made in the source.
 	later := func(changes func(*operator)) ([]byte, checkpoint) {
@@ -494,8 +579,18 @@ func TestRestore(t *testing.T) {
 	}
 	plan := func(d *server, h history) *recovery {
 		d.t.Helper()
-		return &recovery{db: d.admin, archive: d.putArchive("totals.zip", archive), name: "totals.zip", manifest: backup, record: h.record, checkpoint: h.checkpoint, now: time.Now().UTC()}
+		return &recovery{db: d.admin, archive: d.putArchive("totals.zip", archive), name: "totals.zip", manifest: backup, record: h.record, checkpoint: h.checkpoint, current: h.checkpoint, now: time.Now().UTC()}
 	}
+	// again makes a used database look fresh. A real recovery starts with a new one.
+	again := func(d *server) {
+		d.t.Helper()
+		for _, name := range []string{"restored", attempted} {
+			d.exec("DROP DATABASE IF EXISTS " + name + " SYNC")
+		}
+		d.exec("TRUNCATE TABLE flowwatch.hourly")
+		d.exec("TRUNCATE TABLE flowwatch.daily")
+	}
+	const unopened = "SELECT (SELECT count() FROM flowwatch.policy) + (SELECT count() FROM flowwatch.gateways)"
 	const empty = "SELECT (SELECT count() FROM flowwatch.hourly) + (SELECT count() FROM flowwatch.daily) + (SELECT count() FROM flowwatch.policy) + (SELECT count() FROM flowwatch.gateways)"
 
 	// What may come back does, exactly, and nothing else, also after a restart and maintenance.
@@ -515,7 +610,11 @@ func TestRestore(t *testing.T) {
 				t.Fatal(err)
 			}
 			d.closed()
-			if _, err := r.open(ctx); err != nil {
+			d.expect("test_admin", unopened, "0")
+			if err := plan(d, histories[name]).run(); err == nil {
+				t.Error("used the same database twice")
+			}
+			if err := r.open(ctx); err != nil {
 				t.Fatal(err)
 			}
 			check := func() {
@@ -539,8 +638,8 @@ func TestRestore(t *testing.T) {
 			d.maintain(d.maintainer(time.Now()))
 			check()
 			schema, err := schemaOf(d.admin)
-			if err != nil || schema != backup.Schema {
-				t.Errorf("schema or permissions differ: %v", err)
+			if problems := schemaProblems(schema, backup.Schema); err != nil || len(problems) > 0 {
+				t.Errorf("%v, %v", problems, err)
 			}
 			d.maintain(d.maintainer(time.Now().Add(32 * day)))
 			d.expect("test_admin", "SELECT (SELECT count() FROM flowwatch.hourly) + (SELECT count() FROM flowwatch.daily)", "0")
@@ -553,7 +652,7 @@ func TestRestore(t *testing.T) {
 		lines := bytes.SplitAfter(good.record, []byte("\n"))
 		lines = lines[:len(lines)-1]
 		resign := func(record []byte) history { // whoever keeps the checkpoint made a mistake
-			return history{record, checkpoint{good.Source, good.Seq, sum(record)}}
+			return history{record, checkpoint{good.Source, good.Backup, good.Seq, sum(record)}}
 		}
 		n := len(lines)
 		swapped := slices.Clone(lines)
@@ -576,13 +675,16 @@ func TestRestore(t *testing.T) {
 			{name: "repeated", history: resign(append(bytes.Join(lines[:n-2], nil), append(slices.Clone(lines[n-1]), lines[n-1]...)...))},
 			{name: "out of order", history: resign(bytes.Join(swapped, nil))},
 			{name: "another database", history: good, edit: func(r *recovery) { r.manifest.Source = "another" }},
+			{name: "another backup", history: good, edit: func(r *recovery) { r.manifest.Backup = "backup-2" }},
+			{name: "old record and its checkpoint", history: histories["none"], edit: func(r *recovery) { r.current = good.checkpoint }},
+			{name: "nothing shows that the record is current", history: good, edit: func(r *recovery) { r.current = checkpoint{} }},
 			{name: "checkpoint older than the backup", history: histories["none"], edit: func(r *recovery) { r.manifest.Seq++ }},
 			{name: "turned off", history: histories["turned off"]},
 			{name: "turned off and on again", history: histories["turned off and on again"]},
 			{name: "another archive", history: good, edit: func(r *recovery) { r.manifest.SHA256 = sum(nil) }, step: "check the archive"},
 			{name: "intact archive with other rows", history: good, edit: func(r *recovery) { r.manifest.Hourly = r.manifest.Daily }, step: "check what was restored"},
-			{name: "clock behind the backup", history: histories["none"], edit: func(r *recovery) { r.manifest.TakenMilli = r.now.Add(time.Minute).UnixMilli() }},
-			{name: "clock behind the record", history: histories["none"], edit: func(r *recovery) { r.now, r.manifest.TakenMilli = r.now.Add(-time.Hour), 0 }},
+			{name: "clock behind the backup", history: histories["none"], edit: func(r *recovery) { r.manifest.StartedMilli = r.now.Add(time.Minute).UnixMilli() }},
+			{name: "clock behind the record", history: histories["none"], edit: func(r *recovery) { r.now, r.manifest.StartedMilli = r.now.Add(-time.Hour), 0 }},
 		} {
 			r := plan(d, c.history)
 			if c.edit != nil {
@@ -598,12 +700,15 @@ func TestRestore(t *testing.T) {
 			if err != nil && !strings.HasPrefix(err.Error(), c.step+": ") {
 				t.Errorf("%s: refused for another reason: %v", c.name, err)
 			}
+			if c.name == "old record and its checkpoint" && !errors.Is(err, errOld) {
+				t.Errorf("%s: %v", c.name, err)
+			}
 			if off := strings.HasPrefix(c.name, "turned off"); off != errors.Is(err, errWithdrawn) {
 				t.Errorf("%s: %v", c.name, err)
 			}
 			d.closed()
 			d.expect("test_admin", empty, "0")
-			d.exec("DROP DATABASE IF EXISTS restored SYNC")
+			again(d)
 		}
 	})
 
@@ -625,58 +730,52 @@ func TestRestore(t *testing.T) {
 			d.closed()
 			d.maintain(d.maintainer(time.Now()))
 			d.closed()
-			d.exec("DROP DATABASE IF EXISTS restored SYNC")
+			d.expect("test_admin", unopened, "0")
+			if i >= 3 { // it has written, even if maintenance has emptied the tables since
+				if err := plan(d, histories["none"]).run(); err == nil || !strings.Contains(err.Error(), "earlier attempt") {
+					t.Errorf("another attempt on the same database: %v", err)
+				}
+			}
+			again(d)
 		}
 	})
 
-	// Restoring the record of migrations first hides that tables, views and permissions are missing.
-	t.Run("migrations restored first", func(t *testing.T) {
-		d := startServer(t)
-		d.putArchive("migrations.zip", withMigrations)
-		r := plan(d, histories["none"])
-		d.exec("CREATE DATABASE flowwatch")
-		d.exec("RESTORE TABLE flowwatch.migrations FROM File('migrations.zip')")
-		d.exec("RESTORE " + archivedTables + " FROM File('totals.zip')")
-		d.exec("TRUNCATE TABLE flowwatch.hourly")
-		d.exec("TRUNCATE TABLE flowwatch.daily")
-		migrations, err := readMigrations(clickhouse.Migrations)
-		if err != nil {
-			t.Fatal(err)
-		}
-		applied, err := migrate(ctx, d.admin, migrations)
-		t.Logf("migrate applied %d and reported %v, with %s tables and views", len(applied), err, d.value("test_admin", "SELECT count() FROM system.tables WHERE database = 'flowwatch'"))
-		// Safe if migrate refuses or repairs this, or if recovery refuses the result.
-		if schema, serr := schemaOf(d.admin); err == nil && (serr != nil || schema != backup.Schema) && r.run() == nil {
-			t.Error("restored into an incomplete database")
-		}
-	})
-
-	// Events for restored hours are refused, so the totals stay. New hours add up.
-	t.Run("same hour", func(t *testing.T) {
+	// The hour and day of the backup stay out, whatever arrives later. Complete hours stay as they
+	// were at the backup, and the next day counts again.
+	t.Run("backup hour", func(t *testing.T) {
 		d := fresh(t)
 		r := plan(d, histories["none"])
 		if err := r.run(); err != nil {
 			t.Fatal(err)
 		}
-		from, err := r.open(ctx)
-		if err != nil {
+		if want := (omissions{now.Truncate(time.Hour), now.Truncate(day), now.Add(-24 * time.Hour).Truncate(time.Hour), r.now.Truncate(day).Add(day)}); r.report != want {
+			t.Errorf("reported %+v, want %+v", r.report, want)
+		}
+		if err := r.open(ctx); err != nil {
 			t.Fatal(err)
 		}
-		d.expect("test_read_totals", backupHour, "2\t1500")
-		before := d.value("test_read_totals", hourlyTotals)
+		from := r.report.AcceptFrom
+		gap := fmt.Sprintf(`SELECT (SELECT count() FROM flowwatch.live_hourly WHERE hour >= toDateTime(%d, 'UTC') AND hour < toDateTime(%[2]d, 'UTC')),
+			(SELECT count() FROM flowwatch.live_daily WHERE day >= toDateTime(%d, 'UTC') AND day < toDateTime(%[2]d, 'UTC'))`, r.report.IncompleteFrom.Unix(), from.Unix(), r.report.OmittedDay.Unix())
+		check := func() {
+			t.Helper()
+			d.expect("test_read_totals", gap, "0\t0")
+			d.expect("test_read_totals", hourOf(previous), "1\t40")
+			d.expect("test_read_totals", complete(gatewayID), expected[gatewayID])
+		}
+		check()
 
-		// Late, repeated and new events just before the first full hour.
+		// Late, repeated and new events before the next day.
 		early := from.Add(-time.Second)
 		d.maintain(d.maintainer(early))
-		got := d.store(early, flowSpec{sequence: 1, at: now.Add(-time.Second), bytes: `"1000"`}.line()+flowSpec{sequence: 9, at: early, bytes: `"10"`}.line())
+		got := d.store(early, flowSpec{sequence: 1, at: now, bytes: `"1000"`}.line()+flowSpec{sequence: 4, at: previous, bytes: `"60"`}.line()+
+			flowSpec{sequence: 9, at: early, bytes: `"10"`}.line())
 		if got.Written != 0 {
-			t.Errorf("stored events for a restored hour: %+v", got)
+			t.Errorf("stored events from before the next day: %+v", got)
 		}
 		d.maintain(d.maintainer(early))
-		d.expect("test_read_totals", backupHour, "2\t1500")
-		d.expect("test_read_totals", hourlyTotals, before)
+		check()
 
-		// From then on everything counts again, and the day is the sum of both.
 		next := from.Add(10 * time.Minute)
 		m := d.maintainer(next)
 		d.maintain(m)
@@ -685,10 +784,10 @@ func TestRestore(t *testing.T) {
 			t.Errorf("%+v", got)
 		}
 		d.maintain(m)
-		d.expect("test_read_totals", backupHour, "2\t1500")
-		d.expect("test_read_totals", fmt.Sprintf("SELECT sum(flows), sum(bytes) FROM flowwatch.live_hourly WHERE hour = toDateTime(%d, 'UTC')", from.Unix()), "1\t7")
+		check()
+		d.expect("test_read_totals", hourOf(from), "1\t7")
 		d.reconcile(m, days)
-		t.Logf("not counted: everything observed between the backup and %s later", from.Sub(now).Round(time.Minute))
+		t.Logf("lost: 2 flows and 1500 bytes of the backup hour, and 1 flow of 60 bytes that arrived late for the hour before; %s without data", from.Sub(r.report.IncompleteFrom))
 	})
 
 	// Whoever wrote the archive also wrote its digest, so only the later checks are left.
@@ -706,17 +805,65 @@ func TestRestore(t *testing.T) {
 			err := r.run()
 			d.closed()
 			if err == nil {
-				d.expect("test_admin", digestOf("flowwatch", "hourly"), backup.Hourly)
-				d.expect("test_admin", digestOf("flowwatch", "daily"), backup.Daily)
+				d.expect("test_admin", digestOf("flowwatch", "hourly"), completeHourly)
+				d.expect("test_admin", digestOf("flowwatch", "daily"), completeDaily)
 				exact++
 			} else {
 				refused[strings.SplitN(err.Error(), ":", 2)[0]]++
 				d.expect("test_admin", empty, "0")
 			}
-			d.exec("DROP DATABASE IF EXISTS restored SYNC")
-			d.exec("TRUNCATE TABLE flowwatch.hourly")
-			d.exec("TRUNCATE TABLE flowwatch.daily")
+			again(d)
 		}
 		t.Logf("%d damaged archives: %d restored exactly, refused at %v", places, exact, refused)
 	})
+}
+
+// Restoring the record of migrations first hides that tables, views and permissions are missing.
+func TestRestoreMigrationsFirst(t *testing.T) {
+	s := startServer(t)
+	s.migrateAll()
+	want, err := schemaOf(s.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.exec("BACKUP TABLE flowwatch.migrations, " + archivedTables + " TO File('wrong.zip')")
+	s.exec("DROP DATABASE flowwatch SYNC")
+	s.exec("DROP ROLE flowwatch_writer, flowwatch_maintenance, flowwatch_policy, flowwatch_read_totals, flowwatch_read_flows")
+	s.exec("REVOKE ALL ON *.* FROM flowwatch_view_owner") // ClickHouse 25.8 refuses to drop it
+	s.exec("CREATE DATABASE flowwatch")
+	s.exec("RESTORE TABLE flowwatch.migrations, " + archivedTables + " FROM File('wrong.zip')")
+
+	migrations, err := readMigrations(clickhouse.Migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := migrate(context.Background(), s.admin, migrations)
+	if err != nil {
+		t.Logf("migrate refuses this: %v", err)
+		return
+	}
+	got, err := schemaOf(s.admin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems := schemaProblems(got, want)
+	t.Logf("migrate succeeded and applied %d; %d problems: %s", len(applied), len(problems), strings.Join(problems, ", "))
+	if len(problems) == 0 {
+		return // migrate has repaired it
+	}
+	var expected []string
+	for name := range want {
+		if !slices.Contains([]string{"migrations", "hourly", "daily", "permissions"}, name) {
+			expected = append(expected, name+" is missing")
+		}
+	}
+	expected = append(expected, "permissions differs")
+	slices.Sort(expected)
+	if !slices.Equal(problems, expected) {
+		t.Errorf("got %v\nwant %v", problems, expected)
+	}
+	r := recovery{db: s.admin, manifest: manifest{Schema: want}}
+	if err := r.reconcile()[2].run(); err == nil {
+		t.Error("recovery accepted an incomplete database")
+	}
 }
