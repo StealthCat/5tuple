@@ -51,10 +51,12 @@ The writer prints its totals to standard error every minute and at exit, with fi
 
 **Set-up**
 - Create the directory first: owned by the writer's user, mode `0750`, without symbolic links in its path. Its parent directories must not be writable by others.
-- Give the directory the group that writer and collector share, 65532 for the collector's image. The socket gets that group and mode `0660`.
+- Give the directory a group made only for this, and add both users to it. The socket gets that group and mode `0660`, and is checked before anyone can connect.
 - **Use one collector per socket.** A second one loses rows without knowing it.
 
 Both switches, the policy and recent maintenance are checked before the socket appears. A lock file next to it, `PATH.lock`, keeps a second writer out and stays there. A socket left by a crash is replaced. Anything else at that path is left alone, and the program exits.
+
+**Health checks:** the socket file alone proves nothing, because a killed writer leaves it behind. Check that the process is running too. Do not connect to test it: that takes the place of a waiting collector and counts as a connection.
 
 **Connections** are read one at a time, in the order in which they were made.
 - If the writer was paused, the collector may have reconnected several times. What it sent on connections it has since closed is still read.

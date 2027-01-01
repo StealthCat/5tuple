@@ -22,6 +22,13 @@ func owned(info os.FileInfo) bool {
 	return ok && int(st.Uid) == os.Geteuid()
 }
 
+// private reports whether the socket is still the one created, with mode 0660, this
+// user as its owner and the directory's group.
+func private(now, created, dir os.FileInfo) bool {
+	return os.SameFile(now, created) && now.Mode() == os.ModeSocket|0o660 && owned(now) &&
+		now.Sys().(*syscall.Stat_t).Gid == dir.Sys().(*syscall.Stat_t).Gid
+}
+
 // openSocket creates the socket. It replaces a leftover of its own, and nothing else.
 // Errors never contain the path.
 func openSocket(path string) (_ *socket, err error) {
@@ -94,6 +101,10 @@ func openSocket(path string) (_ *socket, err error) {
 	}
 	if os.Lchown(path, -1, int(info.Sys().(*syscall.Stat_t).Gid)) != nil {
 		return nil, errors.New("cannot give the socket to its directory's group")
+	}
+	// An ACL of the directory, for example, could have given others access.
+	if now, err := os.Lstat(path); err != nil || !private(now, s.file, info) {
+		return nil, errors.New("the socket did not get the expected owner, group and mode")
 	}
 	if syscall.Listen(fd, backlog) != nil {
 		return nil, failed

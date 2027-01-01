@@ -563,6 +563,41 @@ func TestSocketPath(t *testing.T) {
 			c.Close()
 		}
 	})
+	t.Run("verified before serving", func(t *testing.T) {
+		path := socketDir(t)
+		s, err := openSocket(path)
+		must(err)
+		defer s.close()
+		look := func(path string) os.FileInfo {
+			info, err := os.Lstat(path)
+			must(err)
+			return info
+		}
+		dir := look(filepath.Dir(path))
+		if !private(look(path), s.file, dir) {
+			t.Error("the real one is refused")
+		}
+		for _, mode := range []os.FileMode{0o666, 0o664, 0o600, 0o770} {
+			must(os.Chmod(path, mode))
+			if private(look(path), s.file, dir) {
+				t.Errorf("mode %o", mode)
+			}
+		}
+		must(os.Chmod(path, 0o660))
+		if root {
+			must(os.Chown(path, 0, 12345))
+			if private(look(path), s.file, dir) {
+				t.Error("another group")
+			}
+			must(os.Chown(path, 12345, 0))
+			if private(look(path), s.file, dir) {
+				t.Error("another owner")
+			}
+		}
+		if private(dir, s.file, dir) {
+			t.Error("another file")
+		}
+	})
 	t.Run("lock file", func(t *testing.T) {
 		path := socketDir(t)
 		must(os.Symlink("/dev/null", path+".lock"))
