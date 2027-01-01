@@ -25,7 +25,7 @@ Each check runs at 1280 and 390 px. Statuses, messages and private content are s
 
 ## Known gaps
 
-The last line counts them apart from passed and failed checks. Each prints `GAP` with its issue. It turns into a passed check once fixed, and into a failure if it changes into anything else.
+The last line counts them apart from passed and failed checks. The exit code is 1 if anything failed, 2 if nothing failed but known gaps remain, and 0 only if all is clean. So today a good run ends with 2. Each prints `GAP` with its issue. It turns into a passed check once fixed, and into a failure if it changes into anything else.
 
 | Gap | Issue |
 |---|---|

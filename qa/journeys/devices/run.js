@@ -4,6 +4,8 @@ const { chromium } = require('playwright'), assert = require('node:assert/strict
 const arg = n => process.argv.includes(n) ? process.argv[process.argv.indexOf(n) + 1] : null, DASHBOARD = path.resolve(arg('--dashboard') ?? path.join(ROOT, 'dashboard')), shots = process.argv.includes('--update') && path.join(__dirname, 'screenshots');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' }, DETAIL = /\/api\/v1\/(rankings|entities|flows)\/query$/, PRIVATE = /192\.0\.2\.|198\.51\.|203\.0\.113|2001:db8/;
 const n = x => x.toLocaleString('en-US'), results = { ok: 0, fail: 0, gap: 0 };
+// 1: something failed. 2: nothing failed, but known gaps remain. 0: all clean.
+const outcome = r => r.fail ? 1 : r.gap ? 2 : 0;
 const until = async (test, what, ms = 12000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(40)) if (await Promise.resolve().then(test).catch(() => false)) return; throw new Error('never happened: ' + what); };
 async function check(name, run) {
   try { await run(); results.ok++; console.log('ok   ' + name); } catch (e) { results.fail++; console.log('FAIL ' + name + '\n     ' + String(e.message).split('\n').slice(0, 12).join('\n     ')); }
@@ -206,6 +208,6 @@ async function steps(s, browser, views, problems) {
   });
   await check('no address in the service log, and no page error or foreign request', () => { assert.doesNotMatch(s.log(), PRIVATE); assert.deepEqual(problems, []); });
 }
-module.exports = { journey, guard, backTo, traffic, lines };
+module.exports = { results, outcome, check, expected, journey, guard, backTo, traffic, lines };
 if (require.main === module) journey().catch(e => { results.fail++; console.error('stopped: ' + String(e.message).split('\n')[0]); })
-  .then(() => { console.log(`${results.ok} passed, ${results.fail} failed, ${results.gap} known gaps`); process.exitCode = results.fail ? 1 : 0; });
+  .then(() => { console.log(`${results.ok} passed, ${results.fail} failed, ${results.gap} known gaps`); process.exitCode = outcome(results); });

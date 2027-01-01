@@ -1,7 +1,7 @@
 'use strict';
 // Shows that the journey fails when it should, and cleans up when something breaks. Uses stand-ins: no Docker, no services. usage: node qa/journeys/devices/controls.js
 const { chromium } = require('playwright'), assert = require('node:assert/strict'), fs = require('node:fs'), http = require('node:http'), os = require('node:os'), path = require('node:path');
-const { journey, guard, backTo } = require('./run.js'), { start, teardown } = require('./stack.js');
+const { results, outcome, check: real, expected, journey, guard, backTo } = require('./run.js'), { start, teardown } = require('./stack.js');
 let bad = 0; const check = async (name, run) => { try { await run(); console.log('ok   ' + name); } catch (e) { bad++; console.log('FAIL ' + name + '\n     ' + e.message); } };
 
 (async () => {
@@ -10,6 +10,14 @@ let bad = 0; const check = async (name, run) => { try { await run(); console.log
   await check('the browser does not close: the services are stopped, and both errors are reported', async () => { const f = fake({ close: true }); await assert.rejects(journey({ start: f.start, launch: async () => f.browser }), /journey; teardown failed: browser: close/); assert.deepEqual(f.did, ['browser', 'services']); });
   await check('the services do not stop: reported', async () => { const f = fake({ stop: true }); await assert.rejects(journey({ start: f.start, launch: async () => f.browser }), /journey; teardown failed: services: stop/); });
   await check('a failed teardown after a good run is an error', () => assert.rejects(teardown([['a', () => { throw new Error('x'); }], ['b', () => {}]]), /^Error: teardown failed: a: x$/));
+
+  // The journey's own counting and exit code, for each way a run can end.
+  const good = () => real('good', () => {}), broken = () => real('broken', () => { throw new Error('x'); }), known = () => expected('known', '#0', { right: () => false, known: () => true }), fixed = () => expected('fixed', '#0', { right: () => true, known: () => false }), changed = () => expected('other', '#0', { right: () => false, known: () => false });
+  for (const [name, run, want, counts] of [['all clean', [good, fixed], 0, [2, 0, 0]], ['only known gaps', [known], 2, [0, 0, 1]], ['passed checks and known gaps', [good, known], 2, [1, 0, 1]], ['a failure', [good, broken], 1, [1, 1, 0]], ['a failure and a known gap', [broken, known], 1, [0, 1, 1]], ['a gap that became something else', [changed], 1, [0, 1, 0]]])
+    await check(`exit code ${want}: ${name}`, async () => {
+      const say = console.log; Object.assign(results, { ok: 0, fail: 0, gap: 0 }); console.log = () => {}; try { for (const x of run) await x(); } finally { console.log = say; }
+      assert.deepEqual([results.ok, results.fail, results.gap], counts); assert.equal(outcome(results), want);
+    });
 
   // A stand-in for the docker command, and a temporary directory of its own.
   const box = fs.mkdtempSync(path.join(os.tmpdir(), '5tuple-controls-')), log = path.join(box, 'log'), tmp = path.join(box, 'tmp'), ID = 'ab'.repeat(32), { PATH, TMPDIR } = process.env;
