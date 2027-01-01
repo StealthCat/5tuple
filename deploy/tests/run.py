@@ -622,10 +622,11 @@ def detail(c, number):
         old = s.sent
         s.send(300)
         s.expect_flows("only new details", span(range(old + 1, s.sent + 1)))
-        freeze_from = s.sent
         s.disable()
         s.enable()
-        s.sent = freeze_from
+        old = s.sent
+        s.send(100)
+        s.expect_flows("and again, which the browser will look for", span(range(old + 1, s.sent + 1)))
         browser(c, s)
 
         # Back to summaries only
