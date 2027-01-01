@@ -264,12 +264,25 @@ class Stack:
         self.dc("up", "-d", "--wait", *args)
 
     def close(self):
-        try:
-            code = self.dc("--profile", "tools", "down", "-v", "--remove-orphans", "-t", "3", detail=self.made, ok=False, phase="teardown").returncode
-        except RuntimeError as e:
-            code = str(e)  # must not hide what stopped the scenario
-        self.checks.same("teardown leaves no container, volume or network", (code, self.services() | self.volumes() | self.networks()), (0, set()))
-        shutil.rmtree(self.dir)
+        """One verdict and no exception, which would hide what stopped the scenario. What cannot be listed does not count as gone."""
+        wrong = []
+
+        def attempt(what, work):
+            try:
+                return work()
+            except Exception as e:
+                wrong.append(f"{what} unverified: {type(e).__name__}: {str(e).partition(chr(10))[0]}")
+
+        down = ("--profile", "tools", "down", "-v", "--remove-orphans", "-t", "3")
+        code = attempt("down", lambda: self.dc(*down, detail=self.made, ok=False, phase="teardown").returncode)
+        if code:
+            wrong.append(f"down: exit {code}")
+        for what, work in (("containers", self.services), ("volumes", self.volumes), ("networks", self.networks)):
+            left = attempt(what, work)
+            if left:
+                wrong.append(f"{what} left: {' '.join(sorted(left))}")
+        attempt("temporary directory", lambda: shutil.rmtree(self.dir))
+        self.checks.same("teardown leaves no container, volume or network", wrong, [])
 
 
 def span(rows):
