@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Network geography · Offline preview</title>
+    <link rel="stylesheet" href="../../ui/tokens.css" />
+    <link rel="stylesheet" href="geography.css" />
+    <script defer src="model.js"></script>
+    <script defer src="geography.js"></script>
+    <script defer src="tests/sample.js"></script>
+    <script defer src="tests/preview.js"></script>
+  </head>
+  <body class="geo-demo">
+    <header>
+      <img src="../../ui/mark.svg" alt="" width="32" height="32" />Synthetic preview
+      <label
+        >Mode
+        <select id="provider">
+          <option value="current">Current data</option>
+          <option value="absent">No provider</option>
+          <option value="stale">Stale data</option>
+          <option value="list">List only</option>
+        </select></label
+      >
+    </header>
+    <main></main>
+    <div id="pivot" tabindex="-1" role="status"></div>
+  </body>
+</html>
