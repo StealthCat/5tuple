@@ -1,0 +1,115 @@
+'use strict';
+// Drives the live account page in Chromium with a made-up service. No network. --update also refreshes ../screenshots.
+const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), { pathToFileURL } = require('node:url'), { chromium } = require('playwright');
+const root = path.join(__dirname, '../../..'), shots = path.join(__dirname, '../screenshots'), update = process.argv.includes('--update');
+const ORIGIN = 'https://flowwatch.test', PAGE = ORIGIN + '/account/live/index.html', TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
+const NAME = 'synthetic-admin', SECRET = 'synthetic password one', T0 = Date.parse('2026-12-01T14:00:00Z');
+const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error('Timed out: ' + what); };
+
+(async () => {
+  const browser = await chromium.launch(), failures = [];
+  async function visit({ signedIn = false, edit, url = PAGE, role = 'admin', ...options } = {}) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options }), service = { signedIn, edit, role, calls: [], problems: [], idle: T0 + 1800000 };
+    await context.route('**/*', async route => {
+      const q = route.request(), u = new URL(q.url());
+      if (u.protocol === 'file:') return route.continue();
+      if (u.origin !== ORIGIN && u.origin !== 'http://flowwatch.test') { service.problems.push('request to ' + u.origin); return route.abort(); }
+      if (!u.pathname.startsWith('/api/')) {
+        if (u.pathname === '/shell/live.html') return route.fulfill({ contentType: 'text/html', body: '<title>Overview</title><h1>Overview stand-in</h1>' });
+        if (u.pathname === '/frame.html') return route.fulfill({ contentType: 'text/html', body: '<iframe src="/account/live/index.html"></iframe>' });
+        const f = path.join(root, u.pathname); return fs.existsSync(f) ? route.fulfill({ contentType: TYPES[path.extname(f)], body: fs.readFileSync(f) }) : route.fulfill({ status: 404 });
+      }
+      const method = q.method(), body = q.postDataJSON(); service.calls.push({ method, path: u.pathname + u.search, body });
+      const view = () => ({ name: NAME, role: service.role, permissions: service.role === 'admin' ? ['manage_accounts', 'read_detail', 'read_summary'] : ['read_summary'], idle_ends_utc: new Date(service.idle).toISOString(), ends_utc: '2026-12-02T02:00:00Z' });
+      let a = await service.edit?.(method, u.pathname, body);
+      if (a === 'down') return route.abort('connectionrefused');
+      if (!a) {
+        if (u.pathname.endsWith('/activity') && service.signedIn) service.idle += 600000;
+        if (method === 'DELETE') { service.signedIn = false; a = [204]; }
+        else if (method === 'POST' && u.pathname === '/api/session') { service.signedIn = body.password === SECRET; a = service.signedIn ? [200, view()] : [401, { error: 'sign_in_failed' }]; }
+        else a = service.signedIn ? [200, view()] : [401, { error: 'sign_in_required' }];
+      }
+      await route.fulfill({ status: a[0], contentType: 'application/json', headers: a[2] ? { 'Retry-After': String(a[2]) } : {}, body: a[1] ? JSON.stringify(a[1]) : '' }).catch(() => {});
+    });
+    const open = async to => {
+      const page = await context.newPage();
+      page.on('pageerror', e => service.problems.push(e.message)); page.on('console', m => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && service.problems.push(m.text()));
+      await page.goto(to); return page;
+    };
+    const page = await open(url);
+    const t = { page, service, context, open, text: () => page.innerText('#card'), title: s => until(async () => await page.innerText('#title') === s, 'title ' + s),
+      says: re => until(async () => re.test(await page.innerText('#message') + await page.innerText('#news')), String(re)),
+      async signIn(password = SECRET, name = NAME) { await page.fill('#username', name); await page.fill('#password', password); await page.press('#password', 'Enter'); }, focus: () => page.evaluate(() => document.activeElement.id) };
+    return t;
+  }
+  const tests = {
+    'sign-in leads to one fixed place and leaves nothing behind': async open => {
+      const t = await open({ url: PAGE + '?next=https://evil.test/&username=x&return=//evil.test#page=collector' }); await t.title('Sign in');
+      assert.equal(t.page.url(), PAGE); assert.equal(await t.focus(), 'username'); assert.match(await t.text(), /FlowWatch service at flowwatch\.test/); assert.match(await t.page.innerText('header'), /Live service/); assert.doesNotMatch(await t.page.innerText('body'), /demo|synthetic/i);
+      const before = await t.page.evaluate(() => history.length); await t.signIn(); await t.page.waitForURL(ORIGIN + '/shell/live.html'); assert.equal(await t.page.evaluate(() => history.length), before); // replaced, so Back skips the form
+      assert.deepEqual(t.service.calls.map(c => c.method + ' ' + c.path), ['GET /api/session', 'POST /api/session']); assert.deepEqual(t.service.calls[1].body, { name: NAME, password: SECRET });
+      assert.deepEqual(await t.page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie, history.state]), [0, 0, '', null]);
+    },
+    'wrong details: accessible error, cleared password, focus': async open => {
+      const t = await open(); await t.title('Sign in'); await t.page.press('#username', 'Enter'); await t.says(/Enter your username and password/); assert.equal(t.service.calls.length, 1);
+      await t.page.click('#reveal'); await t.signIn('not the password'); await t.says(/not right/); assert.equal(await t.page.inputValue('#password'), ''); assert.equal(await t.page.getAttribute('#password', 'type'), 'password'); assert.equal(await t.page.inputValue('#username'), NAME); assert.equal(await t.focus(), 'password');
+      assert.equal(await t.page.getAttribute('#message', 'role'), 'alert'); assert.doesNotMatch(await t.page.content(), /not the password/);
+      await t.signIn(); await t.page.waitForURL(/shell\/live/);
+    },
+    'throttled: waits as long as told': async open => {
+      const t = await open(); await t.title('Sign in'); await t.page.clock.install(); t.service.edit = m => m === 'POST' ? [429, { error: 'too_many_attempts' }, 60] : undefined; await t.signIn(); await t.says(/Too many attempts\. Try again in 1 min\./);
+      const sent = t.service.calls.length; await t.signIn(); assert.equal(t.service.calls.length, sent); assert.ok(await t.page.isDisabled('#submit')); await t.page.clock.runFor(61000); await t.says(/try again now/); t.service.edit = null; await t.signIn(); await t.page.waitForURL(/shell\/live/);
+    },
+    'unavailable, refused, broken and offline never look signed in or out': async open => {
+      for (const [a, re] of [[[503, { error: 'unavailable' }], /not available/], [[504], /in time/], [[200, { hello: 1 }], /unexpected/], [[404], /unexpected/], ['down', /cannot be reached/], [[403, { error: 'forbidden' }], /usual address/]]) {
+        const t = await open({ edit: () => a }); await t.title('Account'); await t.says(re); assert.ok(await t.page.isHidden('#login') && await t.page.isHidden('#account')); t.service.edit = null; await t.page.click('#again'); await t.title('Sign in');
+        t.service.edit = m => m === 'POST' ? a : undefined; await t.signIn(); await t.says(re); assert.equal(await t.page.inputValue('#password'), ''); assert.equal(t.page.url(), PAGE);
+      }
+    },
+    'signed in: role, detail, extending only on request': async open => {
+      const t = await open({ signedIn: true }); await t.title('Signed in'); assert.match(await t.text(), /synthetic-admin[\s\S]*Administrator[\s\S]*Available[\s\S]*2026-12-01 14:30:00 UTC[\s\S]*2026-12-02 02:00:00 UTC/); assert.equal(await t.focus(), 'title');
+      await t.page.clock.install(); await t.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true }))); await until(() => t.service.calls.length === 2, 'check'); await new Promise(r => setTimeout(r, 50)); await t.page.clock.runFor(31000); await until(() => t.service.calls.length === 3, 'repeat'); assert.ok(t.service.calls.every(c => c.method === 'GET')); // looking never extends
+      await t.page.click('#stay'); await t.says(/extended/); assert.match(await t.text(), /14:40:00 UTC/); assert.equal(t.service.calls.at(-1).path, '/api/session/activity');
+      const v = await open({ signedIn: true, role: 'viewer' }); await v.title('Signed in'); assert.match(await v.text(), /Viewer[\s\S]*Not available/); await v.page.click('#open'); await v.page.waitForURL(ORIGIN + '/shell/live.html');
+    },
+    'an ended session clears the page': async open => {
+      for (const act of ['poll', 'stay']) { const t = await open({ signedIn: true }); await t.title('Signed in'); t.service.signedIn = false;
+        if (act === 'stay') await t.page.click('#stay'); else await t.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })));
+        await t.title('Sign in'); await t.says(/session has ended/); assert.doesNotMatch(await t.page.content(), /synthetic-admin|14:30/); }
+    },
+    'sign-out clears first, also when the service does not answer': async open => {
+      const t = await open({ signedIn: true }); await t.title('Signed in'); let answer; t.service.edit = m => m === 'DELETE' ? new Promise(r => { answer = r; }) : undefined;
+      await t.page.click('#leave'); await until(() => answer, 'request'); assert.doesNotMatch(await t.page.content(), /synthetic-admin/); answer('down'); await t.says(/not confirmed.*still be signed in/); assert.equal(await t.focus(), 'again');
+      t.service.edit = null; await t.page.click('#again'); await t.title('Signed in'); await t.page.click('#leave'); await t.says(/You are signed out/); await t.title('Sign in'); assert.equal(t.service.signedIn, false);
+    },
+    'other tabs follow, and typing is never cleared': async open => {
+      const t = await open({ signedIn: true }); await t.title('Signed in'); const other = await t.open(PAGE); await until(async () => await other.innerText('#title') === 'Signed in', 'second tab'); await other.click('#leave'); await t.title('Sign in'); assert.doesNotMatch(await t.page.content(), /synthetic-admin/);
+      await t.page.fill('#username', 'half'); const n = t.service.calls.length; await other.evaluate(() => new BroadcastChannel('flowwatch-session').postMessage(0)); await until(() => t.service.calls.length > n, 'look again'); await new Promise(r => setTimeout(r, 100)); assert.equal(await t.page.inputValue('#username'), 'half');
+      await other.fill('#username', NAME); await other.fill('#password', SECRET); await other.press('#password', 'Enter'); await t.title('Signed in');
+    },
+    'Back never shows an old account or a typed password': async open => {
+      const t = await open({ signedIn: true }); await t.title('Signed in'); await t.page.click('#open'); await t.page.waitForURL(/shell/); t.service.signedIn = false; await t.page.goBack(); await t.title('Sign in'); assert.doesNotMatch(await t.page.content(), /synthetic-admin/);
+      await t.page.fill('#password', SECRET); await t.page.goto(ORIGIN + '/shell/live.html'); await t.page.goBack(); await t.title('Sign in'); assert.equal(await t.page.inputValue('#password'), '');
+    },
+    'no password without HTTPS, in a frame or from disk': async open => {
+      for (const url of ['http://flowwatch.test/account/live/index.html', ORIGIN + '/frame.html', pathToFileURL(path.join(root, 'account/live/index.html')).href]) {
+        const t = await open({ url }), frame = url.includes('frame') ? t.page.frames()[1] : t.page; await until(async () => /https:\/\/ address|inside another page/.test(await frame.innerText('#message')), 'refusal at ' + url); assert.ok(await frame.isHidden('#login')); assert.equal(t.service.calls.length, 0);
+      }
+    },
+    'keyboard, 320 px and every theme': async open => {
+      for (const [width, colorScheme, shot] of [[1280, 'light', '1280'], [1280, 'dark', 'dark-1280'], [390, 'light', '390'], [320, 'dark']]) {
+        const t = await open({ viewport: { width, height: 800 }, colorScheme, deviceScaleFactor: shot && update ? 2 : 1 }), fits = async () => assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' overflows'), snap = async n => { await fits(); if (update && shot) { fs.mkdirSync(shots, { recursive: true }); await t.page.screenshot({ path: path.join(shots, n + '-' + shot + '.png') }); } };
+        await t.title('Sign in'); await snap('sign-in'); for (const id of ['password', 'reveal', 'submit']) { await t.page.keyboard.press('Tab'); assert.equal(await t.focus(), id); }
+        await t.signIn('wrong'); await t.says(/not right/); await snap('error'); t.service.signedIn = true; await t.page.reload(); await t.title('Signed in'); await snap('account');
+      }
+      const f = await open({ forcedColors: 'active', signedIn: true }); await f.title('Signed in');
+    }
+  };
+  let passed = 0;
+  await Promise.all(Object.entries(tests).filter(([k]) => !process.env.ONLY || k.includes(process.env.ONLY)).map(async ([name, run]) => {
+    const all = [];
+    try { await run(async o => { const t = await visit(o); all.push(t); return t; }); for (const t of all) assert.deepEqual(t.service.problems, []); passed++; } catch (e) { failures.push(name + ': ' + all.flatMap(t => t.service.problems).join(' | ') + ' ' + e.stack.split('\n').slice(0, 9).join('\n')); }
+    for (const t of all) await t.context.close();
+  }));
+  await browser.close(); console.log(passed + ' live account checks passed, ' + failures.length + ' failed'); failures.forEach(f => console.log(f)); process.exitCode = failures.length ? 1 : 0;
+})();

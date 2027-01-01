@@ -1,0 +1,15 @@
+/* Live account page. Colors come only from ui/tokens.css. */
+.fw-header__tools { font-size: var(--fw-size-small); font-weight: 600; }
+#card, footer { width: min(100%, 480px); margin-inline: auto; box-sizing: border-box; }
+#card { margin-top: clamp(0px, 6vh, 72px); }
+#card h1 { font-size: var(--fw-size-page); }
+#title:focus { outline: none; }
+#message:empty, #news:empty { display: none; }
+#host, #name { overflow-wrap: anywhere; }
+.secret { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+summary { width: fit-content; min-height: 24px; color: var(--fw-action); font-size: var(--fw-size-body); font-weight: 600; cursor: pointer; }
+details p { margin-top: 10px; font-size: var(--fw-size-body); }
+footer { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; font-size: var(--fw-size-small); }
+footer .fw-input { width: auto; margin-left: 6px; }
+@media (max-width: 660px) { .fw-input { font-size: 1rem; } /* a phone would zoom into smaller fields */ }
