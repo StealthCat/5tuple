@@ -667,7 +667,10 @@ func (p *pipeline) extraClients() {
 	for i := range closed {
 		closed[i] = make(chan time.Duration, 1)
 		conn, start := p.dial(), time.Now()
-		p.write(conn, p.clientLines(clientRows+i))
+		// The second one may be refused before it can write.
+		if _, err := conn.Write(p.clientLines(clientRows + i)); err != nil && (i == 0 || !errors.Is(err, syscall.EPIPE)) {
+			p.Fatal(err)
+		}
 		go func() {
 			conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 			_, err := conn.Read(make([]byte, 1))
