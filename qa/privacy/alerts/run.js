@@ -118,7 +118,8 @@ async function main() {
     assert.equal((await ask(admin, 'PATCH', '/api/accounts/' + second, { disabled: true })).status, 200); assert.equal((await ask(c, 'GET', '/api/alerts')).status, 401); assert.equal(await frozen(), before);
   });
   await check('P2', 'alerts open no way to details, and every answer forbids caching', async () => {
-    const q = { range: { from_utc: until24(-1), to_utc: until24(0) }, dimension: 'protocol' }; for (const c of [viewer, admin]) assert.notEqual((await ask(c, 'POST', '/api/v1/rankings/query', q)).status, 200);
+    const minute = t => new Date(t).toISOString().replace('.000', ''), q = { range: { from_utc: minute(now - 60 * MINUTE), to_utc: minute(now) }, dimension: 'protocol' };
+    for (const c of [viewer, admin]) { const r = await ask(c, 'POST', '/api/v1/rankings/query', q); assert.deepEqual([r.status, r.body.trim()], [403, '{"error":"forbidden"}']); }
     assert.ok(answers.length > 40); assert.ok(answers.every(a => a.headers['cache-control'] === 'no-store'));
   });
   await check('P3', 'rejected input is neither repeated nor kept', async () => {
@@ -140,7 +141,7 @@ async function main() {
     await p.goto(SHELL + '#page=alerts&minutes=1440&zone=UTC'); await p.waitForSelector('.al-row'); return p;
   }
   const clean = async p => found(await p.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state, location.href, document.title, document.cookie]))), row = (p, kind) => p.locator('.al-row', { hasText: kind });
-  let phone, desk;
+  let phone, desk, pivoted, total;
   for (const [what, viewport] of [['desktop', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]]) await check('#43', 'sign in, alert, evidence, collection for that period and back: ' + what, async () => {
     const p = await visit(MARK.name, MARK.password, viewport); if (what === 'phone') phone = p; else desk = p;
     await row(p, 'Decoding problems').click(); await says(p, '.al-detail', /Measured\s+25%[\s\S]*Accepted datagrams\s+200[\s\S]*Invalid\s+50/); const before = p.url(), from = answers.length;
@@ -149,7 +150,9 @@ async function main() {
     const end = m[2] * MINUTE, start = end - m[1] * MINUTE, started = Date.parse((await open()).started_utc); assert.equal(start, started - 5 * MINUTE); assert.ok(end <= Date.now() && end > Date.now() - 2 * MINUTE); // an open alert: from five minutes before it until now
     const expected = [...seed].filter(([t]) => t > start && t <= end).reduce((n, [, w]) => n + w.datagrams, 0); let read;
     await until(() => (read = answers.slice(from).filter(a => a.path === '/api/v1/windows/query' && a.status === 200).map(a => ({ range: JSON.parse(a.sent).range, data: JSON.parse(a.body) })).find(a => Date.parse(a.range.from_utc) === start && Date.parse(a.range.to_utc) === end)), 'the read for that period');
-    await says(p, '#health', new RegExp(expected.toLocaleString('en-US')));
+    assert.deepEqual([Date.parse(read.data.range.from_utc), Date.parse(read.data.range.to_utc), String(read.data.totals.counts.datagrams)], [start, end, String(expected)], 'the answer');
+    const figure = () => p.locator('#health dl > div').evaluateAll(rows => rows.filter(x => x.querySelector('dt')?.textContent === 'Datagrams received').map(x => x.querySelector('dd').textContent));
+    await until(async () => JSON.stringify(await figure()) === JSON.stringify([expected.toLocaleString('en-US')]), 'the exact figure'); if (p === desk) { pivoted = p.url(); total = expected.toLocaleString('en-US'); } // the phone may be a minute later
     await p.goBack(); await p.waitForSelector('.al-detail'); assert.equal(p.url(), before); await says(p, '.al-detail', /Decoding problems[\s\S]*25%/); assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth)); assert.deepEqual(await clean(p), []);
   });
   await check('#43', 'a viewer sees the same evidence and no controls', async () => {
@@ -159,9 +162,12 @@ async function main() {
     await desk.click('[data-key=acknowledge]'); await says(desk, '#alerts', /stays open until it recovers/); await phone.click('[data-key=back]'); await phone.click('[data-key=refresh]'); await says(phone, '.al-list', /Acknowledged/);
     assert.ok(JSON.stringify(JSON.parse(fs.readFileSync(at('alerts.json')))).includes('acknowledged')); assert.match(logs(), /action=acknowledge result=ok/);
   });
-  await check('P3', 'sign-out in one tab empties the other, Back brings nothing back and nothing is stored', async () => {
+  await check('P3', 'sign-out in one tab empties the other, Forward and Back bring nothing back and nothing is stored', async () => {
     const p = desk, other = await p.context().newPage(); await other.goto(ORIGIN + '/account/live/index.html'); await other.click('#leave'); await p.locator('main').getByRole('link', { name: 'Sign in' }).waitFor();
-    const empty = async () => { assert.doesNotMatch(await p.content(), /Source 0|Decoding|Input stopped/); assert.deepEqual(found(await p.content()), []); assert.deepEqual(await clean(p), []); }; await empty(); await p.goBack().catch(() => {}); await pause(500); await empty();
+    const empty = async () => { assert.doesNotMatch(await p.content(), /Source 0|Decoding|Input stopped/); assert.ok(!(await p.content()).includes(total)); assert.deepEqual(found(await p.content()), []); assert.deepEqual(await clean(p), []); }; await empty();
+    // Both pages that had shown data, over the browser's own history. Each step must really arrive there.
+    const alerts = p.url(); assert.notEqual(alerts, pivoted); assert.match(alerts, /#page=alerts&/);
+    for (const [go, url] of [['goForward', pivoted], ['goBack', alerts]]) { await p[go](); await p.waitForURL(url); await p.locator('main').getByRole('link', { name: 'Sign in' }).first().waitFor(); await pause(300); await empty(); }
     assert.deepEqual(await p.evaluate(async () => [localStorage.length, sessionStorage.length, (await caches.keys()).length, (await indexedDB.databases()).length, (await navigator.serviceWorker.getRegistrations()).length]), [0, 0, 0, 0, 0]); assert.equal((await p.context().cookies()).filter(c => c.value).length, 0);
   });
 
@@ -170,11 +176,14 @@ async function main() {
     await stop(); await start(); await phone.click('[data-key=refresh]'); await phone.locator('main').getByRole('link', { name: 'Sign in' }).waitFor(); assert.doesNotMatch(await phone.content(), /Source 0|Decoding/); assert.equal((await ask(admin, 'GET', '/api/alerts')).status, 401);
   });
   const again = await signIn(MARK.name, MARK.password);
-  await check('P6', 'early deletion takes the measurements out of the page and the state file, and a restart does not bring them back', async () => {
+  await check('P6', 'early deletion takes the measurements off the open page and out of the answers and the state file, and a restart does not bring them back', async () => {
     const held = () => fs.readFileSync(at('alerts.json'), 'utf8').includes('73316'), shown = async () => JSON.stringify(await list(again)).includes('73316'); await until(shown, 'the alerts', 40); assert.ok(held());
+    const look = async () => { const p = await visit(MARK.name, MARK.password, { width: 1280, height: 900 }); await p.selectOption('[data-key=show]', 'resolved'); await row(p, 'Decoding problems').click(); await p.waitForSelector('.al-detail'); return p; };
+    const seen = await look(); await says(seen, '.al-detail', /73,316/);
     const one = (await list(again)).incidents.filter(x => x.rule_id === DECODE).length; execFileSync(at('history'), ['expire', '-db', at('history.db'), '-lead', '12h'], { stdio: 'ignore' });
     await until(async () => !await shown() && !held(), 'the withdrawal', 75); assert.equal((await list(again)).incidents.filter(x => x.rule_id === DECODE).length, one); assert.ok(!fs.existsSync(at('alerts.json.staging')));
-    await stop(); await start(); const c = await signIn(MARK.name, MARK.password); await pause(1000); assert.ok(!JSON.stringify(await list(c)).includes('73316') && !held()); assert.ok((await list(c)).incidents.some(x => x.phase === 'acknowledged'));
+    await seen.click('[data-key=refresh]'); await until(async () => !/73,?316/.test(await seen.content()), 'the open page'); await says(seen, '.al-detail', /Decoding problems/); await seen.context().close();
+    await stop(); await start(); const later = await look(); assert.doesNotMatch(await later.content(), /73,?316/); await later.context().close(); const c = await signIn(MARK.name, MARK.password); assert.ok(!JSON.stringify(await list(c)).includes('73316') && !held()); assert.ok((await list(c)).incidents.some(x => x.phase === 'acknowledged'));
   });
   await check('P3', 'no marker in the service log, the alert state or the history, and the log names nobody', async () => {
     const log = logs(); assert.match(log, /result=ok/); assert.match(log, /result=denied/); assert.match(log, /result=refused/);
