@@ -203,6 +203,51 @@ test('a refresh keeps focus, and outside text is never markup', async p => {
   await edit(p, () => { preview.mock.data.incidents.find(x => x.phase === 'active').source_id = '<img src=x onerror=alert(1)>'; return preview.inbox.refresh(); });
   assert.equal(await p.locator('#inbox img').count(), 0);
 });
+// Sends all keys at once, so that Tab normally comes before the page hears that the dialog closed. Says if it did, and where focus went after it.
+const TAB = ['Tab', 9], BACK_TAB = ['Tab', 9, 8];
+const dismiss = async (p, key) => {
+  await p.evaluate(() => {
+    let closed = false, early = false; const moves = [], stop = new AbortController(), name = n => n.dataset.key ?? n.id, note = { signal: stop.signal, capture: true };
+    addEventListener('focusin', e => moves.push(name(e.target)), note);
+    addEventListener('keydown', e => { if (e.key === 'Tab') { moves.length = 0; early = !closed; } }, note);
+    addEventListener('close', () => { closed = true; }, note);
+    window.dismissed = new Promise((done, fail) => {
+      document.querySelector('dialog[open]').addEventListener('close', () => requestAnimationFrame(() => requestAnimationFrame(() => { stop.abort(); done({ at: name(document.activeElement), shown: document.activeElement.checkVisibility(), moves, early }); })), { once: true });
+      setTimeout(() => fail(new Error('The dialog never closed')), 3000);
+    });
+    window.dismissed.catch(() => {});
+  });
+  const keys = await p.context().newCDPSession(p);
+  await Promise.all([['Escape', 27], ...(key ? [key] : [])].flatMap(([key, code, modifiers = 0]) => ['rawKeyDown', 'keyUp'].map(type => keys.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers }))));
+  const end = await p.evaluate(() => window.dismissed); await keys.detach();
+  return end;
+};
+const RULE = 'rule-' + list.rules[0].id, NEXT_RULE = 'rule-' + list.rules[1].id, LAST_RULE = 'rule-' + list.rules.at(-1).id;
+for (const [width, media] of [[1280, { reducedMotion: 'reduce' }], [1280, { reducedMotion: 'no-preference' }], [360, { reducedMotion: 'reduce' }], [360, { reducedMotion: 'reduce', forcedColors: 'active' }]]) test('a dialog closed after a refresh replaced its opener moves focus once, ' + [width, ...Object.values(media)].join(' '), async p => {
+  await p.setViewportSize({ width, height: 800 }); await p.emulateMedia(media);
+  // A control after the page, for a Tab that goes on from the closed dialog.
+  await p.evaluate(() => { const b = document.createElement('button'); b.id = 'after'; b.textContent = 'After'; document.querySelector('main').append(b); });
+  for (const refresh of [false, true]) for (const [opener, next, previous] of [['maintenance', RULE, STALL], [RULE, NEXT_RULE, 'maintenance']]) for (const key of [null, TAB, BACK_TAB]) {
+    const step = [opener, refresh ? 'replaced' : 'kept', key ? (key[2] ? 'Shift+Tab' : 'Tab') : 'Escape only'].join(', ');
+    await p.focus(row(opener)); await p.keyboard.press('Enter'); await p.waitForSelector('#al-dialog[open]');
+    const replaced = await p.evaluate(async ([key, refresh]) => { const old = document.querySelector(`[data-key="${key}"]`); if (refresh) await preview.inbox.refresh(); return !old.isConnected; }, [opener, refresh]);
+    assert.equal(replaced, refresh, step);
+    const end = await dismiss(p, key);
+    assert.deepEqual(end.moves, [end.at], step + ' moves focus once'); assert.ok(end.shown, step);
+    // With the opener gone, an early Tab goes on from where the dialog stands, at the end of the page.
+    const want = !key ? opener : refresh && end.early ? (key === TAB ? 'after' : LAST_RULE) : key === TAB ? next : previous;
+    assert.equal(end.at, want, step);
+  }
+});
+test('a dialog whose opener is gone for good, or whose session ended, gives focus to the main part', async p => {
+  const show = async key => { await p.focus(row(key)); await p.keyboard.press('Enter'); await p.waitForSelector('#al-dialog[open]'); };
+  await show(RULE); await edit(p, () => { preview.mock.data.rules.shift(); return preview.inbox.refresh(); });
+  assert.equal((await dismiss(p)).at, 'main');
+  await show(NEXT_RULE); await edit(p, () => { preview.mock.state.role = null; return preview.inbox.refresh(); });
+  await p.waitForFunction(() => document.activeElement.id === 'main');
+  assert.equal(await p.locator('dialog[open], .al-row, [data-key^=rule-], [data-key=maintenance]').count(), 0);
+  assert.equal(await p.evaluate(() => document.querySelector('#al-dialog').textContent), ''); assert.doesNotMatch(await text(p, '#inbox'), /Source \d/);
+});
 test('reflow, targets, names and text size from 320 px', async p => {
   for (const width of [320, 360, 768, 801, 1440]) {
     await p.setViewportSize({ width, height: 800 }); await fit(p);
