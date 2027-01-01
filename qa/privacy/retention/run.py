@@ -1,0 +1,497 @@
+#!/usr/bin/env python3
+"""Expiry, and losing access while the private stack recovers. Synthetic data on loopback. See README.md.
+
+sudo python3 qa/privacy/retention/run.py [--build] [--hour] [access-summary access-detail summary second detail]
+
+Uses the stack helper of deploy/tests/run.py. Every scenario has its own project, volumes, accounts and secrets, and removes them.
+Exit code: 1 if a check failed, 2 if only known gaps were seen, 0 if neither.
+"""
+import argparse
+import base64
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..")
+sys.path.insert(0, os.path.join(ROOT, "deploy", "tests"))
+import run as base  # noqa: E402
+from run import sh, until  # noqa: E402
+
+UTC = timezone.utc
+OLD, KEPT, EDGE = 7000000000000001, 90000000000000007, 300000000000000003  # record counts that are easy to recognize
+CHANGED = "synthetic-changed-0001"
+
+
+class Checks(base.Checks):
+    def __init__(self, name):
+        super().__init__(name)
+        self.gaps = []
+
+    def gap(self, what, got, safe):
+        """A known gap. It never counts as passed, and says so when it has been closed."""
+        if got == safe:
+            return self.true(f"{what}: closed, so turn this into a normal check", False, got)
+        self.gaps.append(what)
+        print(f"GAP  {self.name} {time.monotonic() - self.start:5.1f}s {what}: {got}, safe would be {safe}", flush=True)
+
+
+class Stack(base.Stack):
+    passwords = {"admin": base.PASSWORD}
+
+    def begin(self):
+        if self.detail:
+            self.up("maintain")
+            self.up("history", "collector", "api", "proxy")
+            self.dc("up", "-d")
+            self.enable()
+        else:
+            self.up()
+        if self.bootstrap().returncode:
+            raise RuntimeError("no first account")
+        return self.sign("admin")
+
+    def ask(self, cookie, method, path, body=None):
+        """Status and body, as one of several signed-in people."""
+        before, self.cookie = self.cookie, cookie
+        try:
+            return self.call(method, path, body, raw=True)[:2]
+        finally:
+            self.cookie = before
+
+    def sign(self, name, password=None):
+        """A session cookie, or the status of the refusal. Waits when the sign-in limit is reached."""
+        for _ in range(8):
+            status, _, headers = self.call("POST", "/api/session", {"name": name, "password": password or self.passwords[name]}, {"Cookie": ""}, raw=True)
+            if status != 429:
+                return headers["Set-Cookie"].split(";")[0] if status == 200 else status
+            time.sleep(min(int(headers["Retry-After"]), 20))
+        raise RuntimeError("sign-in stays limited")
+
+    def account(self, admin, name, role):
+        self.passwords[name] = f"synthetic-{name}-password"
+        status, body = self.ask(admin, "POST", "/api/accounts", {"name": name, "password": self.passwords[name], "role": role})
+        if status != 201:
+            raise RuntimeError(f"account: {status}")
+        return json.loads(body)["id"], self.sign(name)
+
+    def body(self, op, back=50, **more):
+        now = datetime.now(UTC)
+        span = {k: (now + timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:00Z") for k, m in (("from_utc", -back), ("to_utc", 2))}
+        extra = {"windows": {}, "flows": {"limit": 5}, "rankings": {"dimension": "protocol", "order_by": "bytes", "limit": 20}}
+        return {"range": span} | extra[op] | more
+
+    def read(self, cookie, op, body=None):
+        """Status, and whether the answer holds data."""
+        status, data = self.ask(cookie, "POST", f"/api/v1/{op}/query", body or self.body(op))
+        return status, self.reveals(data)
+
+    def reveals(self, data):
+        if any(x.encode() in (data or b"") for x in base.PRIVATE[:2]):
+            return True
+        try:
+            return int(json.loads(data)["totals"]["counts"]["records"]) > 0
+        except (TypeError, ValueError, KeyError):
+            return False
+
+    def total(self, cookie, back):
+        status, data = self.ask(cookie, "POST", "/api/v1/windows/query", self.body("windows", back))
+        return int(json.loads(data)["totals"]["counts"]["records"]) if status == 200 else status
+
+    def protocols(self, cookie):
+        status, data = self.ask(cookie, "POST", "/api/v1/rankings/query", self.body("rankings", 420))
+        return sorted(i["key"] for i in json.loads(data)["items"]) if status == 200 else status
+
+    def path(self, volume, *names):
+        return os.path.join(sh("docker", "volume", "inspect", "-f", "{{.Mountpoint}}", f"{self.project}_{volume}").stdout.strip(), *names)
+
+    def history(self, *args, **kw):
+        """The history program on the real volume, next to the running one."""
+        return sh("docker", "run", "--rm", "-i", "--network", "none", "--cap-drop", "ALL", "--user", "65531:65532", "-v", f"{self.project}_history:/var/lib/flowwatch",
+                  "--entrypoint", "/flowwatch-history", "flowwatch-private/history:" + base.TAG, *args[:1], "-db", base.HISTORY, *args[1:], **kw)
+
+    def seed(self, *windows):
+        names = ("datagrams", "rejected", "invalid", "missing_template", "templates", "options", "records", "ipv4", "ipv6", "vlan", "interfaces", "sampling", "octets")
+        lines = [json.dumps({"schema": 1, "end_utc": end.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "seconds": 1} | dict.fromkeys(names, 0) | {"datagrams": 1, "records": n}) for end, n in windows]
+        r = self.history("ingest", "-source", self.source, "-retain", self.env["FLOWWATCH_SUMMARY_RETENTION"], input="\n".join(lines) + "\n")
+        return dict(x.split("=") for x in r.stderr.split()[-4:] if "=" in x)
+
+    def rows(self):
+        """Seeded windows that are in the file, also those that reads hide."""
+        db = sqlite3.connect(f"file:{self.path('history', 'history.db')}?mode=ro", uri=True, timeout=10)
+        try:
+            return {int(x.split()[6]) for (x,) in db.execute("SELECT counts FROM windows")} & {OLD, KEPT, EDGE}
+        finally:
+            db.close()
+
+    def retain(self, value):
+        self.env["FLOWWATCH_SUMMARY_RETENTION"] = value
+        self.up()
+        return self.sign("admin")
+
+    def archive(self, file, restore=False):
+        """As in deploy/README.md."""
+        side, flag = ("/to", "-x") if restore else ("/from", "-c")
+        cmd = ["docker", "run", "--rm", "-i", "--network", "none", "--read-only", "--cap-drop", "ALL", "--user", "65531:65532", "--entrypoint", "tar",
+               "-v", f"{self.project}_history:{side}" + ("" if restore else ":ro"), "flowwatch-private/preflight:" + base.TAG, flag, "-C", side]
+        with open(file, "rb" if restore else "wb") as f:
+            subprocess.run(cmd if restore else [*cmd, "."], check=True, timeout=60, **{"stdin" if restore else "stdout": f})
+
+    def admin_sql(self, query):
+        return self.sql("admin", "store_admin", query).stdout.strip()
+
+
+def forms(value):
+    return {value, base64.b64encode(value.encode()).decode().rstrip("=")[:-1], value.encode().hex()}
+
+
+def markers(c, s, sent):
+    """Searches logs and volumes for made-up input. Planted copies show that the search can find it."""
+    def volumes():
+        for name in ("history", "accounts") + (("events",) if s.detail else ()):
+            for at, _, files in os.walk(s.path(name)):
+                for file in files:
+                    try:
+                        with open(os.path.join(at, file), "rb") as f:
+                            yield f.read().decode("latin1")
+                    except FileNotFoundError:  # the database merged it away
+                        pass
+    hits = lambda texts: sorted({k for text in texts for k, v in sent.items() if any(x in text for x in forms(v))})
+    c.same("made-up input in logs", hits([s.logs()]), [])
+    c.same("made-up input in volumes", hits(volumes()), [])
+    secret = [*s.passwords.values(), CHANGED, *base.PRIVATE, s.source]
+    c.same("passwords, addresses or the source alias in logs", sum(x in s.logs() for x in secret), 0)
+    first, second = list(sent)[:2]
+    sh("docker", "exec", s.name("proxy"), "sh", "-c", f"echo {sent[first]} > /proc/1/fd/2")
+    planted = s.path("history", "planted")
+    with open(planted, "w") as f:
+        f.write(base64.b64encode(sent[second].encode()).decode())
+    until(lambda: hits([s.logs()]), 5)
+    c.same("control: planted copies are found", (hits([s.logs()]), hits(volumes())), ([first], [second]))
+    os.unlink(planted)
+
+
+def access(c, number, detail):
+    """Access ends while storage, the API or the accounts file is away or coming back."""
+    s = Stack(number, detail, c)
+    try:
+        admin = s.begin()
+        s.send(400)
+        s.expect_stored("summaries", 400)
+        people = {n: s.account(admin, n, r) for n, r in (("viewer", "viewer"), ("out", "admin"), ("disabled", "admin"), ("demoted", "admin"), ("reset", "admin"), ("deleted", "admin"), ("late", "admin"), ("gone", "viewer"))}
+        change = lambda name, **body: s.ask(admin, "PATCH", "/api/accounts/" + people[name][0], body)[0] == 200
+        delete = lambda name: s.ask(admin, "DELETE", "/api/accounts/" + people[name][0])[0] == 204
+        if detail:
+            until(lambda: s.read(admin, "flows")[1], 40, .5)
+        sent = {k: f"zq{k}{os.urandom(5).hex()}" for k in ("label", "field", "name")} | {"address": "198.51.100.177"}
+
+        def waiting(cookie, op, hold, free, act):
+            """(the answer waited and came after the change, its status, whether it holds data)"""
+            box = {}
+            hold()
+            try:
+                t = threading.Thread(target=lambda: box.update(r=s.read(cookie, op), at=time.monotonic()))
+                t.start()
+                time.sleep(.7)
+                blocked, done, at = t.is_alive(), act(), time.monotonic()
+            finally:
+                free()
+            t.join(20)
+            return blocked and done and box["at"] > at, *box["r"]
+
+        def lock():
+            s.lock = sqlite3.connect(s.path("history", "history.db"), isolation_level=None, check_same_thread=False, timeout=10)
+            s.lock.execute("BEGIN EXCLUSIVE")
+
+        def unlock():
+            s.lock.execute("ROLLBACK")
+            s.lock.close()
+        if detail:
+            stall = "flows", lambda: sh("docker", "pause", s.name("clickhouse")), lambda: sh("docker", "unpause", s.name("clickhouse"))
+        else:
+            stall = "windows", lock, unlock
+        what = "database stalled" if detail else "history locked"
+        c.same(f"{what}, control: the late answer has data", waiting(admin, *stall, lambda: True), (True, 200, True))
+        for name, act in (("out", lambda: s.ask(people["out"][1], "DELETE", "/api/session")[0] == 204), ("disabled", lambda: change("disabled", disabled=True)),
+                          ("demoted", lambda: change("demoted", role="viewer")), ("reset", lambda: change("reset", password=CHANGED)), ("deleted", lambda: delete("deleted"))):
+            c.same(f"{what}, {name} meanwhile: the late answer", waiting(people[name][1], *stall, act), (True, 401, False))
+        if detail:
+            c.same("history locked, viewer deleted meanwhile: the late answer", waiting(people["gone"][1], "windows", lock, unlock, lambda: delete("gone")), (True, 401, False))
+        ended, viewer, late = people["deleted"][1], people["viewer"][1], people["late"][1]
+
+        if detail:
+            s.dc("stop", "-t", "10", "clickhouse")
+            everyone = (None, ended, viewer, admin)
+            c.same("database away: details for nobody, an ended session, a viewer, an admin", [s.read(x, "flows")[0] for x in everyone], [401, 401, 403, 503])
+            c.same("database away: summaries", [s.read(x, "windows")[0] for x in everyone], [401, 401, 200, 200])
+            for address in (sent["address"], sent["label"] + ".invalid"):
+                s.read(admin, "flows", s.body("flows", filter={"address": [address]}))
+            c.true("database away: disable fails and says so", s.dc("run", "--rm", "-T", "--no-deps", "disable", ok=False).returncode != 0)
+            seen, stop = {"nobody": [], "ended": [], "viewer": [], "late": []}, threading.Event()
+
+            def poll():
+                while not stop.is_set():
+                    for name, cookie in (("nobody", None), ("ended", ended), ("viewer", viewer), ("late", late)):
+                        at = time.monotonic()
+                        seen[name].append((at, *s.read(cookie, "flows")))
+                    time.sleep(.05)
+            t = threading.Thread(target=poll)
+            t.start()
+            try:
+                s.dc("start", "clickhouse")
+                until(lambda: any(x[1] == 200 for x in seen["late"]), 60, .1)
+                done = change("late", disabled=True)
+                cut = time.monotonic()
+                time.sleep(3)
+            finally:
+                stop.set()
+                t.join()
+            kinds = lambda name, since=0: {x[1:] for x in seen[name] if x[0] > since}
+            c.same("database coming back: nobody, ended, viewer", [kinds(x) for x in ("nobody", "ended", "viewer")], [{(401, False)}, {(401, False)}, {(403, False)}])
+            c.same("database coming back: an admin has data, and none once disabled", (done, (200, True) in kinds("late"), kinds("late", cut)), (True, True, {(401, False)}))
+            c.gap("disable while the database is away is lost: details are readable when it returns", s.read(admin, "flows"), (200, False))
+            page = s.body("flows")
+            link = json.loads(s.ask(admin, "POST", "/api/v1/flows/query", page)[1])["next_cursor"]
+            c.same("control: the next page", s.read(admin, "flows", page | {"cursor": link}), (200, True))
+            c.same("disable again works", s.disable().returncode, 0)
+            c.same("then the next page, and a new query", (s.read(admin, "flows", page | {"cursor": link}), s.read(admin, "flows")), ((410, False), (200, False)))
+            s.enable()
+            s.send(50)
+            until(lambda: s.read(admin, "flows")[1], 40, .5)
+        else:
+            c.same("another admin is disabled", change("late", disabled=True), True)
+
+        # The accounts file, as a repair or a full disk could leave it
+        op, file = "flows" if detail else "windows", s.path("accounts", "accounts.json")
+        with open(file, "rb") as f:
+            good = f.read()
+        owner = os.stat(file)
+
+        def put(data, mode=0o600):
+            with open(file + ".new", "wb") as f:
+                f.write(data)
+            os.chown(file + ".new", owner.st_uid, owner.st_gid)
+            os.chmod(file + ".new", mode)
+            os.rename(file + ".new", file)
+        look = lambda: {s.read(admin, op), s.read(viewer, "windows"), (s.ask(admin, "GET", "/api/accounts")[0], False)}
+        for how, data, mode, want in (("cut off", good[:len(good) // 2], 0o600, 503), ("empty", b"", 0o600, 503), ("readable by others", good, 0o644, 503), ("without accounts", b'{"version":1,"accounts":[]}', 0o600, 401)):
+            put(data, mode)
+            c.same(f"accounts file {how}", look(), {(want, False)})
+        os.unlink(file)
+        c.same("accounts file missing", look(), {(401, False)})
+        put(good)
+        c.same("accounts file back", s.read(admin, op), (200, True))
+        last = s.account(admin, "last", "admin")
+        with open(file, "rb") as f:
+            older = f.read()
+        c.same("one more admin is deleted", (s.ask(admin, "DELETE", "/api/accounts/" + last[0])[0], s.read(last[1], op)), (204, (401, False)))
+        put(older)
+        c.gap("an older accounts file under a running API gives a deleted admin's session back", s.read(last[1], op), (401, False))
+        s.dc("restart", "-t", "5", "api")
+        until(lambda: s.read(None, op)[0] == 401)
+        c.same("an API restart ends it, and every other session", {s.read(x, op) for x in (last[1], admin, viewer)}, {(401, False)})
+        back = s.sign("last")
+        c.gap("the older file also lets that admin sign in again", back if isinstance(back, int) else 200, 401)
+
+        # The API dies
+        admin, seen, stop = s.sign("admin"), [], threading.Event()
+
+        def watch():
+            while not stop.is_set():
+                seen.append(s.read(admin, op))
+                time.sleep(.03)
+        t = threading.Thread(target=watch)
+        t.start()
+        try:
+            time.sleep(.5)
+            sh("docker", "kill", s.name("api"))
+            time.sleep(1)
+            s.dc("start", "api")
+            until(lambda: seen[-1][0] == 401, 20)
+            time.sleep(1)
+        finally:
+            stop.set()
+            t.join()
+        first = next(i for i, x in enumerate(seen) if x[0] != 200)
+        c.same("API killed: data before, none after, and it ends signed out", (any(x[1] for x in seen[:first]), any(x[1] or x[0] == 200 for x in seen[first:]), seen[-1][0]), (True, False, 401))
+
+        s.ask(None, "POST", "/api/session", {"name": sent["name"], "password": sent["label"]})
+        s.ask(None, "POST", "/api/session", {"name": sent["name"], "password": sent["label"], sent["field"]: 1})
+        markers(c, s, sent)
+    finally:
+        s.close()
+
+
+def summary(c, number):
+    """Shorter and longer retention of summaries, replays, and an older backup."""
+    s, copies = Stack(number, False, c), []
+    s.env["FLOWWATCH_SUMMARY_RETENTION"] = "24h"
+    try:
+        admin, now = s.begin(), datetime.now(UTC)
+        old = now - timedelta(hours=5)
+        s.seed((old, OLD), (now - timedelta(minutes=45), KEPT))
+        c.same("24 h: both windows are readable", s.total(admin, 400), OLD + KEPT)
+        file = s.dir + "/history.tar"
+        s.dc("stop", "-t", "5", "collector", "history", "api")
+        s.archive(file)
+        admin = s.retain("1h")
+        with open(s.path("history", "history.db"), "rb") as f:
+            c.same("1 h: the older one is gone from reads, rows and file", (s.total(admin, 400), s.rows(), str(OLD).encode() in f.read()), (KEPT, {KEPT}, False))
+        admin = s.retain("24h")
+        c.same("24 h again: a replay is refused", s.seed((old, OLD)), {"lines": "1", "stored": "0", "expired": "1"})
+        c.same("and nothing returns", (s.total(admin, 400), s.rows()), (KEPT, {KEPT}))
+
+        def copy(add, retain):
+            k = Stack(number + add, False, c)
+            copies.append(k)
+            k.source = k.env["FLOWWATCH_SOURCE"] = s.source
+            k.env["FLOWWATCH_SUMMARY_RETENTION"] = retain
+            k.dc("create")
+            k.archive(file, restore=True)
+            return k
+        k = copy(1, "1h")
+        k.dc("up", "-d", "--no-deps", "api", "proxy")
+        k.bootstrap()
+        until(lambda: k.read(None, "windows")[0] == 401)
+        c.gap("restored with 1 h, API started without the history service: older windows are readable", k.total(k.sign("admin"), 400), KEPT)
+        c.same("the original's session on the restored stack", k.read(admin, "windows"), (401, False))
+        k.up()
+        c.same("restored with 1 h and started as documented", (k.total(k.sign("admin"), 400), k.rows()), (KEPT, {KEPT}))
+        k = copy(2, "24h")
+        k.up()
+        k.bootstrap()
+        c.gap("an older backup brings back what a shorter retention had deleted since", k.total(k.sign("admin"), 400), KEPT)
+    finally:
+        for k in copies:
+            k.close()
+        s.close()
+
+
+def second(c, number):
+    """One summary window around the second in which it expires, while cleanup is stopped."""
+    s = Stack(number, False, c)
+    s.env["FLOWWATCH_SUMMARY_RETENTION"] = "1h"
+    try:
+        admin = s.begin()
+        expires = datetime.now(UTC) + timedelta(seconds=150)  # cleanup is two minutes early, so it must be stopped before
+        end = expires - timedelta(hours=1)
+        s.seed((datetime.now(UTC) - timedelta(minutes=40), KEPT), (end, EDGE))
+        sh("docker", "pause", s.name("history"))
+        seen, left = [], lambda: (expires - datetime.now(UTC)).total_seconds()
+        try:
+            time.sleep(max(0, left() - 5))
+            while left() > -5:
+                asked = left()
+                seen.append((asked, s.total(admin, 70), left()))
+                time.sleep(.02)
+            c.true("readable until it expires", {KEPT + EDGE} == {x[1] for x in seen if x[2] > 0}, f"last {min(x[0] for x in seen if x[1] == KEPT + EDGE):.2f} s before")
+            c.same("never afterwards, although cleanup is stopped and the row is stored", ({x[1] for x in seen if x[0] <= 0}, EDGE in s.rows()), ({KEPT}, True))
+            c.same("the program's own check reports it", s.history("check", ok=False).returncode, 1)
+        finally:
+            sh("docker", "unpause", s.name("history"))
+        s.dc("restart", "-t", "5", "history")
+        until(lambda: EDGE not in s.rows(), 20)
+        with open(s.path("history", "history.db"), "rb") as f:
+            c.same("cleanup after the restart removes the row and its bytes", (s.rows(), str(EDGE).encode() in f.read()), ({KEPT}, False))
+        c.same("a replay is refused", s.seed((end, EDGE)), {"lines": "1", "stored": "0", "expired": "1"})
+    finally:
+        s.close()
+
+
+def detail(c, number):
+    """Shorter and longer retention of flow records, while cleanup is stopped. Older rows are copies of real ones that the database administrator moves back."""
+    s = Stack(number, True, c)
+
+    def hours(n):
+        s.env["FLOWWATCH_RAW_HOURS"] = str(n)
+        s.dc("run", "--rm", "-T", "--no-deps", "enable")
+    try:
+        admin = s.begin()
+        s.send(20)
+        until(lambda: s.read(admin, "flows")[1], 40, .5)
+        s.dc("stop", "-t", "5", "maintain")
+        s.admin_sql("INSERT INTO flowwatch.policy SELECT revision + 1, enabled, now64(3, 'UTC') - INTERVAL 23 HOUR, now64(3, 'UTC') - INTERVAL 1 SECOND, 24, hourly_days, daily_days FROM flowwatch.policy ORDER BY revision DESC LIMIT 1")
+        for h in (1, 3, 5):  # the protocol number tells the age
+            s.admin_sql(f"INSERT INTO flowwatch.events SELECT * REPLACE (sequence + {h}000 AS sequence, {h} AS protocol, observed_at - INTERVAL {h} HOUR AS observed_at, "
+                        f"hour - INTERVAL {h} HOUR AS hour, hour - INTERVAL {h} HOUR + INTERVAL 24 HOUR AS expires_at) FROM flowwatch.events WHERE protocol = 6")
+        stored = lambda: s.admin_sql("SELECT arraySort(groupUniqArray(protocol)) FROM flowwatch.events")
+        c.same("24 h: rows of every age are readable", s.protocols(admin), [1, 3, 5, 6])
+        hours(2)
+        c.same("2 h: hidden at once from the API and its database account, although still stored",
+               (s.protocols(admin), s.sql("fw_read_flows", "store_read_flows", "SELECT arraySort(groupUniqArray(protocol)) FROM flowwatch.live_flows").stdout.strip(), stored()), ([1, 6], "[1,6]", "[1,3,5,6]"))
+        c.gap("the status still reports the old detail retention until the API is recreated", json.loads(s.ask(admin, "GET", "/api/v1/status")[1])["retention"]["detail_seconds"], 7200)
+        s.dc("stop", "-t", "10", "clickhouse")
+        s.dc("up", "-d", "--wait", "--no-deps", "clickhouse")
+        until(lambda: isinstance(s.protocols(admin), list), 40)
+        c.same("the same after a database restart", (s.protocols(admin), stored()), ([1, 6], "[1,3,5,6]"))
+        hours(24)
+        c.same("24 h again brings nothing back", s.protocols(admin), [1, 6])
+        s.dc("start", "maintain")
+        until(lambda: stored() == "[1,6]", 60, 1)
+        c.same("cleanup deletes the rows", stored(), "[1,6]")
+
+        now = datetime.now(UTC)
+        end = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        left = lambda: (end - datetime.now(UTC)).total_seconds()
+        if not HOUR or left() > 900:
+            return c.skip("the end of an hour, when records really expire: start with --hour in the last ten minutes of one")
+        hours(2)
+        s.dc("stop", "-t", "5", "maintain")
+        time.sleep(max(0, left() - 5))
+        seen = []
+        while left() > -5:
+            asked = left()
+            seen.append((asked, s.protocols(admin), left()))
+            time.sleep(.02)
+        before = [x for x in seen if x[2] > 0]
+        c.true("records are readable until their hour expires", before and all(x[1] == [1, 6] for x in before), f"last {min(x[0] for x in before):.2f} s before")
+        # The database compares whole seconds of its own clock.
+        c.same("never afterwards, although cleanup is stopped", ([x for x in seen if x[0] <= 0 and x[1] != [6]], stored()), ([], "[1,6]"))
+    finally:
+        s.close()
+
+
+SCENARIOS = {"access-summary": lambda c: access(c, 41, False), "access-detail": lambda c: access(c, 42, True), "summary": lambda c: summary(c, 43), "second": lambda c: second(c, 46), "detail": lambda c: detail(c, 47)}
+
+
+def main():
+    global HOUR
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("scenario", nargs="*", help="default: all, side by side")
+    p.add_argument("--build", action="store_true", help="build the images first")
+    p.add_argument("--hour", action="store_true", help="also wait for the end of the hour, at most 15 minutes")
+    a = p.parse_args()
+    if os.geteuid():
+        p.error("run this as root: it reads the volumes of its own stacks")
+    chosen = a.scenario or list(SCENARIOS)
+    if set(chosen) - set(SCENARIOS):
+        p.error("unknown scenario")
+    base.TAG, HOUR = os.environ.get("FLOWWATCH_TAG", "local"), a.hour
+    if a.build:
+        s = Stack(40, True, Checks("build"))
+        proxy = [f"--build-arg=GOPROXY={os.environ['GOPROXY']}"] if os.environ.get("GOPROXY") else []
+        try:
+            s.dc("--profile", "tools", "build", *proxy, timeout=900)
+        finally:
+            shutil.rmtree(s.dir)
+    results = [Checks(name) for name in chosen]
+    threads = [threading.Thread(target=c.guard, args=(lambda c=c: SCENARIOS[c.name](c),)) for c in results]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for c in results:
+        print(f"{c.name}: {c.count - c.failed} of {c.count} checks passed, {len(c.gaps)} known gaps" + "".join(f"; NOT RUN: {x}" for x in c.skipped))
+    for name in SCENARIOS:
+        if name not in chosen:
+            print(f"{name}: NOT RUN")
+    sys.exit(1 if any(c.failed for c in results) else 2 if any(c.gaps for c in results) else 0)
+
+
+if __name__ == "__main__":
+    main()
