@@ -1,6 +1,8 @@
 package read
 
 import (
+	"context"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,8 +12,8 @@ import (
 	"time"
 )
 
-// Hold both window requests at the body boundary so scheduler timing cannot
-// hide a rejected fifth request or make the history reader look responsible.
+// Signal after admission, before executing the query. The channel may
+// already be closed when the request should go straight to its active slot.
 type heldBody struct {
 	io.ReadCloser
 	arrived chan<- string
@@ -26,7 +28,7 @@ func (b *heldBody) Read(buf []byte) (int, error) {
 }
 
 func TestOverviewComparison(t *testing.T) {
-	arrived := make(chan string, 5)
+	arrived := make(chan string, 10)
 	release := make(chan struct{})
 	var unblock sync.Once
 	open := func() { unblock.Do(func() { close(release) }) }
@@ -36,20 +38,28 @@ func TestOverviewComparison(t *testing.T) {
 	})
 	l := setup(t, c)
 	defer open()
+	pass := rand.Text()
+	l.send(l.admin, "POST", "/api/accounts", object{"name": "comparison", "role": "admin", "password": pass}, 201)
+	second := l.login("comparison", pass)
 	l.add(-1, 17)
 	l.add(0, 29)
 	l.query(l.admin, "getStatus", nil, 200)
+	l.query(second, "getStatus", nil, 200)
 	type result struct {
 		name, op string
 		w        *httptest.ResponseRecorder
 	}
-	results := make(chan result, 5)
+	results := make(chan result, 10)
+	ready := make(chan struct{})
+	close(ready)
 	// dashboard/pages/overview/overview.js starts these three rankings, then
 	// the previous and current windows, without awaiting any of the five.
-	launch := func(name, op string, body object) {
-		r := req(l.admin, "POST", l.api[op].Path, body)
+	launch := func(cookie *http.Cookie, name, op string, body object) {
+		r := req(cookie, "POST", l.api[op].Path, body)
 		if op == "queryWindows" {
 			r.Body = &heldBody{ReadCloser: r.Body, arrived: arrived, name: name, release: release}
+		} else if cookie == second {
+			r.Body = &heldBody{ReadCloser: r.Body, arrived: arrived, name: name, release: ready}
 		}
 		go func() {
 			w := httptest.NewRecorder()
@@ -65,19 +75,53 @@ func TestOverviewComparison(t *testing.T) {
 		}
 	}
 	current := span{l.start, l.start.Add(time.Hour)}
-	for _, d := range []string{"dst_port", "protocol", "address"} {
-		launch(d, "queryRankings", object{"dimension": d, "range": current, "limit": 5})
-	}
 	prior := span{l.start.Add(-time.Hour), l.start}
-	launch("previous", "queryWindows", object{"range": prior, "source_id": source, "limit": 5000})
-	launch("current", "queryWindows", object{"range": current, "source_id": source, "limit": 5000})
-	overflow := l.send(l.admin, "POST", l.api["queryWindows"].Path, l.body(), 429)
-	if overflow.Header().Get("Retry-After") != "1" {
-		t.Fatal("missing retry delay")
+	// Freeze three database reads. A canceled waiter must return its
+	// admission before the second admin fills the remaining three places.
+	rank := func(d string) object { return object{"dimension": d, "range": current, "limit": 5} }
+	for _, d := range []string{"dst_port", "protocol", "address"} {
+		launch(l.admin, d, "queryRankings", rank(d))
 	}
-	must(t, l.api["queryWindows"].CheckResponse(429, overflow.Header(), overflow.Body.Bytes()))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := req(second, "POST", l.api["queryRankings"].Path, rank("address")).WithContext(ctx)
+	r.Body = &heldBody{ReadCloser: r.Body, arrived: arrived, name: "cancel", release: ready}
+	done := make(chan int, 1)
+	go func() { w := httptest.NewRecorder(); l.handler.ServeHTTP(w, r); done <- w.Code }()
+	select {
+	case <-arrived:
+		cancel()
+	case <-time.After(3 * time.Second):
+		t.Fatal("waiter not admitted")
+	}
+	select {
+	case code := <-done:
+		if code != 504 {
+			t.Fatal("canceled waiter", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("waiter did not cancel")
+	}
+	for _, d := range []string{"dst_port", "protocol", "address"} {
+		launch(second, d, "queryRankings", rank(d))
+	}
+	// All six detail admissions are occupied. No backend response has
+	// been released, but a third session can still read both summaries.
+	l.query(l.viewer, "getStatus", nil, 200)
+	l.query(l.viewer, "queryWindows", l.body(), 200)
+	for _, cookie := range []*http.Cookie{l.admin, second} {
+		launch(cookie, "previous", "queryWindows", object{"range": prior, "source_id": source, "limit": 5000})
+		launch(cookie, "current", "queryWindows", object{"range": current, "source_id": source, "limit": 5000})
+	}
+	for _, op := range []string{"queryWindows", "queryRankings"} {
+		overflow := l.send(l.admin, "POST", l.api[op].Path, l.body(), 429)
+		if overflow.Header().Get("Retry-After") != "1" {
+			t.Fatal("missing retry delay")
+		}
+		must(t, l.api[op].CheckResponse(429, overflow.Header(), overflow.Body.Bytes()))
+	}
 	open()
-	for range 5 {
+	for range 10 {
 		got := <-results
 		if got.w.Code != 200 {
 			t.Fatal(got.name, got.w.Code)

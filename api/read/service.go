@@ -34,10 +34,17 @@ type Config struct {
 
 type service struct {
 	Config
-	pages       snapshots
-	historySlot chan struct{}
-	admission   chan struct{}
-	slots       chan struct{}
+	pages                   snapshots
+	historySlot             chan struct{}
+	summaryPool, detailPool capacity
+}
+
+type capacity struct {
+	admission, slots chan struct{}
+}
+
+func bounded(admit, active int) capacity {
+	return capacity{make(chan struct{}, admit), make(chan struct{}, active)}
 }
 
 type span struct {
@@ -67,12 +74,12 @@ func New(cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The overview requests three rankings and two windows concurrently.
-	// Admit that burst but keep at most four queries executing at once.
-	const active = 4
+	// Two concurrent overviews request six rankings and four windows.
+	// Reserve one of four active queries for status and windows so
+	// stalled detail reads cannot starve summaries.
 	s := &service{
 		Config: cfg, pages: newSnapshots(), historySlot: make(chan struct{}, 1),
-		admission: make(chan struct{}, active+1), slots: make(chan struct{}, active),
+		summaryPool: bounded(4, 1), detailPool: bounded(6, 3),
 	}
 	mux := http.NewServeMux()
 	cfg.Auth.Register(mux)
@@ -127,6 +134,10 @@ func fail(w http.ResponseWriter, err error) {
 
 func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Operation, p auth.Permission) {
 	w.Header().Set("Content-Type", "application/json")
+	pool := s.summaryPool
+	if p == auth.ReadDetail {
+		pool = s.detailPool
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.Timeout)
 	defer cancel()
 	if err := s.Auth.Allowed(ctx, p); err != nil {
@@ -143,8 +154,8 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 		return
 	}
 	select {
-	case s.admission <- struct{}{}:
-		defer func() { <-s.admission }()
+	case pool.admission <- struct{}{}:
+		defer func() { <-pool.admission }()
 	default:
 		w.Header().Set("Retry-After", "1")
 		fail(w, failure{429, "too_many_requests"})
@@ -194,8 +205,8 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 		return
 	}
 	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+	case pool.slots <- struct{}{}:
+		defer func() { <-pool.slots }()
 	case <-ctx.Done():
 		fail(w, ctx.Err())
 		return

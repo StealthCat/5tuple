@@ -60,7 +60,16 @@ HTTPS trusts the supplied PEM roots and verifies the endpoint name. Each DNS con
 
 ## Overview concurrency
 
-After status, the overview starts three ranking queries (destination port, protocol and address), previous windows and current windows. The former four-request admission limit rejected whichever request arrived fifth before reading its body. `TestOverviewComparison` holds the five requests open and checks both totals and all three rankings. Four backend queries can execute, one additional request can wait within its original deadline, and an excess request gets 429 `too_many_requests` with `Retry-After: 1`. The history handle still serializes reads. Sign-in throttling uses separate client and account limits.
+After status, each overview starts three ranking queries (destination port, protocol and address), previous windows and current windows. One shared budget rejected the fifth request originally. Even five shared places allowed a stalled database to block summaries.
+
+| Requests | Total admitted, including body reads | Active maximum |
+| --- | ---: | ---: |
+| Rankings, flows and entities | 6 | 3 |
+| Status and windows | 4 | 1 |
+
+These separate queues cover two simultaneous comparison bursts. At most four queries execute. Each retains its original deadline. A full queue returns 429 `too_many_requests` with `Retry-After: 1` before reading another body. The history handle still serializes reads, and sign-in throttling uses separate client and account limits.
+
+`TestOverviewComparison` holds the database open, cancels a waiting read, fills all six detail places and checks status and windows from an independent session. Both overload paths are checked before releasing the requests and verifying all ten responses, including both sets of comparison totals.
 
 ## Behavior and limits
 
