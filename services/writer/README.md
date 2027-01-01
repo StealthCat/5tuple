@@ -24,7 +24,7 @@ Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` 
 | `enable -raw-hours 24 -hourly-days 30 -daily-days 30` | policy | Turns storage on, or changes the limits |
 | `gateway -verify ID` or `-remove ID` | policy | Says whether an exporter is a [shared gateway](../../storage/clickhouse/README.md#exporters). Without this it gets no stored totals |
 | `maintain` | maintenance | Deletes expired data and updates totals every 10 seconds. Run exactly one |
-| `write` | writer | Stores flow v1 JSON Lines from standard input |
+| `write` | writer | Stores flow v1 JSON Lines from standard input, or from the collector with [`-socket PATH`](#socket) |
 | `reconcile` | maintenance | Compares totals between tiers; exits 1 if they differ. Stop the writer and run `maintain -once` first |
 | `disable` | policy | Hides all data at once, then deletes it. Repeat it if it fails |
 | `size` | none | [Estimates disk space](../../storage/clickhouse/README.md#sizing) |
@@ -34,7 +34,8 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 ## When things go wrong
 
 - **Database slow, full or down:** the writer retries with growing pauses of up to 10 seconds, until the [deadline](#deadlines) of each event. Retries are safe to repeat.
-- **Queue full:** after 50,000 events, new ones are dropped. `-block` slows the input down instead, until the event that waits for room reaches its deadline.
+- **Queue full:** after 50,000 events, new ones are dropped. `-block` slows standard input down instead, until the event that waits for room reaches its deadline.
+- **Storage disabled, or maintenance stale:** the writer checks every 3 seconds, also without input, drops what it holds and exits. If it cannot reach the database, it exits once the last known maintenance run is 5 minutes old.
 - **Database refuses a batch** for another reason: the writer counts it and exits.
 - **Writer stopped or crashed:** queued events are lost. Nothing is written to disk. A normal stop allows 5 seconds to finish.
 - **Late events:** accepted until 10 minutes before their hour expires, unless they [may repeat an expired event](../../storage/clickhouse/README.md#conflicts-across-hours).
@@ -43,6 +44,33 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 - **Clock differs from the database by more than 20 seconds:** maintenance refuses to run, so the writer stops too.
 
 The writer prints its totals to standard error every minute and at exit, with fixed names and never any input. At exit, `received` equals the sum of `written`, `unconfirmed`, `capabilities_skipped`, `rejected_*` and `dropped_*`. `maintain` reports `rows_expired_before_rollup` if events expired before they were counted.
+
+## Socket
+
+`write -socket PATH` creates a Unix socket for the [collector's flow records](../../collector/README.md#optional-flow-records) and reads it instead of standard input. Linux only. There is no network option and no fallback: if the socket cannot be created, the program exits.
+
+**Set-up**
+- Create the directory first: owned by the writer's user, mode `0750`, without symbolic links in its path. Its parent directories must not be writable by others.
+- Give the directory a group made only for this, and add both users to it. The socket gets that group and mode `0660`, and is checked before anyone can connect.
+- **Use one collector per socket, and trust every program in the group.** The writer cannot tell who connects. In a test, another program kept its connection open for 9 seconds while the collector sent 100 rows per second: one collector connection was refused and 425 rows were lost. `refused_connections` shows that this happened, but the collector does not know it.
+
+Both switches, the policy and recent maintenance are checked before the socket appears. A lock file next to it, `PATH.lock`, keeps a second writer out and stays there. A socket left by a crash is replaced. Anything else at that path is left alone, and the program exits.
+
+**Health checks:** the socket file alone proves nothing, because a killed writer leaves it behind. Check that the process is running too. Do not connect to test it: that takes the place of a waiting collector and counts as a connection.
+
+**Connections** are read one at a time, in the order in which they were made.
+- If the writer was paused, the collector may have reconnected several times. What it sent on connections it has since closed is still read.
+- Besides the open connection whose turn it is, one more may wait for up to 5 seconds. Any other is closed unread and counted in `refused_connections`.
+- At most 32 accepted connections and 33 in the kernel wait. Beyond that, connecting fails, and the sender keeps its rows.
+- Only a line ending completes a row. The collector sends an unfinished one again, so the first part is dropped and counted in `unfinished_rows`, not in `received`. A connection that stops inside a row is closed after 5 seconds.
+
+**Stopping** removes the socket first. A normal stop then reads what the collector has already closed, for up to a second. When storage is disabled, everything unread and queued is dropped. Nothing is kept for the next start, and rows received before storage was enabled again are refused.
+
+**What was lost?** There is no acknowledgement. The collector's `sent` means that the kernel took a row, and the writer's `received` that it read one. Their difference is the loss in between, but only if all of this is true. Otherwise the loss is **unknown**, not zero:
+- One collector ran, and both programs printed their final counts.
+- The collector stopped first, and the writer then read every connection to its end.
+
+After a crash of the writer, its queue and the rows in the socket's buffers are gone and nobody counted them.
 
 ## Deadlines
 
@@ -55,6 +83,8 @@ An event exactly at its deadline is refused. No retry, delay or reconnect extend
 
 A file of old records is refused, because its receipt times are too old.
 
+**Input buffer:** the bytes of a row are cleared as soon as it is parsed, and those of an unfinished row after 5 seconds or on a stop, also while nothing else arrives. On standard input, such a row counts as invalid once it ends. Rows that nobody has read yet wait in the kernel's pipe or socket buffer, where this program cannot clear them. Their deadlines are checked when they are read.
+
 ## What the counts mean
 
 | Count | Meaning |
@@ -63,7 +93,7 @@ A file of old records is refused, because its receipt times are too old.
 | `unconfirmed` | At least one try ended without a definite answer, such as a lost reply or a request cut off at the deadline, and no later try was confirmed. The row may or may not be stored |
 | `dropped_*`, `rejected_*` | Certainly not stored |
 
-Each event ends in exactly one of them. When in doubt, the writer says `unconfirmed`. A retry after a lost reply cannot count twice, because the replay key stays the same.
+Each event ends in exactly one of them. `connections`, `refused_connections` and `unfinished_rows` are not part of that sum. When in doubt, the writer says `unconfirmed`. A retry after a lost reply cannot count twice, because the replay key stays the same.
 
 `written` does not mean that the event was new. Only `maintain` can tell, and reports `events_admitted`, `events_repeated`, `events_conflicting`, `events_expired_before_check` and `events_refused_as_possible_replay`.
 
@@ -73,7 +103,7 @@ Each event ends in exactly one of them. When in doubt, the writer says `unconfir
 go vet ./... && go test -race -count=1 ./...
 ```
 
-With Docker, this also tests against disposable ClickHouse containers on loopback. It takes about 2 minutes. The image is pinned by digest:
+With Docker, this also tests against disposable ClickHouse containers on loopback. It takes 2 to 3 minutes. The image is pinned by digest:
 
 ```bash
 FLOWWATCH_INTEGRATION=1 go test -count=1 -v ./...
@@ -97,6 +127,13 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Check interrupted | Same result after stopping behind each step, with more deliveries arriving before the next run |
 | Deadlines in the writer | Exact limits for the receipt time. An event leaves on time from the queue, batch wait, policy check, request and pause, while a younger one in the same batch is stored. A shorter policy applies between two tries |
 | Host clock set back 30 minutes | Neither deadline gets longer, also with a full queue and `-block` |
+| Input split anywhere | Same rows for a cut at every byte. On a connection, a row cut at any byte and sent again is received once |
+| Input buffer | Marked bytes of valid, invalid, oversized and unfinished rows are gone while the reader waits; the start of the next row is kept |
+| Reconnects | 20,000 rows over at least 3 connections, with the program paused for 7 seconds: each stored once, none refused |
+| Waiting connections | Bounded at 32 and 33. Extra open ones are closed without disturbing the one being read |
+| Program killed while reading | The next start replaces the socket; nothing is stored twice |
+| Storage disabled or maintenance stale | Without traffic, the socket is gone within 10 seconds. Under load, nothing old is stored after enabling again |
+| Socket access | Wrong modes, owners, links, files, live sockets and a second writer are refused. Users outside the group cannot connect, and those in it cannot replace the socket |
 | Reply lost after the insert | One stored event and one outcome: `written` if a retry is confirmed, otherwise `unconfirmed`, also after opt-out or a stop |
 | Unverified exporters | Never in a stored total and not readable by the totals role. Verifying and taking it back moves the totals; nothing is left after 24 hours |
 | Changing limits | Without any maintenance run, 24 → 2 → 24 hours hides a three-hour-old event at once and for good, and 30 → 3 → 30 days does the same to totals. New events for the expired hour are refused |

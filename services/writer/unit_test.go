@@ -139,6 +139,10 @@ func TestWriteIsOffByDefault(t *testing.T) {
 			t.Errorf("only %q set: %v", on, err)
 		}
 	}
+	t.Setenv("FLOWWATCH_FLOW_OUTPUT", "on")
+	if err := run(context.Background(), []string{"write", "-socket", "/x", "-block"}); err == nil || !strings.Contains(err.Error(), "exclude") {
+		t.Error(err)
+	}
 	if calls.Load() != 0 {
 		t.Errorf("%d database calls while off", calls.Load())
 	}

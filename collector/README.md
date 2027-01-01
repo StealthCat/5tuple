@@ -56,7 +56,7 @@ When enabled, the collector also sends one [flow v1](../contracts/flow-v1/README
 | `FLOWWATCH_FLOW_EXPORTER_ID` | 32 random lowercase hex digits. Do not derive it from an address or name |
 | `FLOWWATCH_FLOW_SOCKET` | Absolute path of the writer's Unix stream socket |
 
-All five are required. With only some of them the output stays off, stderr names the setting and summaries continue. The socket must give other users no access, and its directory must not be writable by them. Symbolic links and network addresses are refused. `compose.yaml` does not set any of this up yet, and there is no receiver for the socket yet either.
+All five are required. With only some of them the output stays off, stderr names the setting and summaries continue. The socket must give other users no access, and its directory must not be writable by them. Symbolic links and network addresses are refused. The receiver is the optional [writer](../services/writer/README.md#socket), started with `write -socket`. `compose.yaml` does not set any of this up yet.
 
 ### When the sink is slow or missing
 
