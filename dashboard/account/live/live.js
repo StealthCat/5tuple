@@ -6,7 +6,7 @@
   const CHECK = 30000;
   const SAY = {
     refused: 'The username or password is not right.', invalid: 'The username or password is too long or has characters that cannot be used.',
-    blocked: 'The service refused this request. Open FlowWatch at its usual address and try again.', unavailable: 'The sign-in service is not available. Try again later.',
+    blocked: 'The service refused this request. Open 5Tuple at its usual address and try again.', unavailable: 'The sign-in service is not available. Try again later.',
     timeout: 'The service did not answer in time.', offline: 'The service cannot be reached. Check your connection.', broken: 'The service gave an unexpected answer.'
   };
   let timer = 0, release = 0, leaving = false;
@@ -42,7 +42,7 @@
   // Refuse before anything below can listen or ask. A refused page stays inert.
   if (location.protocol !== 'https:' || window.top !== window) {
     show('', 'Sign in');
-    return say(window.top !== window ? 'This page cannot be used inside another page.' : 'Passwords are only sent over HTTPS. Open FlowWatch at its https:// address.', 'warn');
+    return say(window.top !== window ? 'This page cannot be used inside another page.' : 'Passwords are only sent over HTTPS. Open 5Tuple at its https:// address.', 'warn');
   }
   const others = new BroadcastChannel('flowwatch-session'); // carries no data, only "look again"
 
@@ -105,6 +105,6 @@
   addEventListener('pagehide', () => { jobs.stop(); wipe(); });
   addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
-  get('host').textContent = 'FlowWatch service at ' + location.host;
+  get('host').textContent = '5Tuple service at ' + location.host;
   check();
 })();

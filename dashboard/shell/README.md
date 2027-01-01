@@ -1,4 +1,4 @@
-# FlowWatch navigation and time range
+# 5Tuple navigation and time range
 
 Open [index.html](index.html) directly from disk. This shell uses the [shared Current UI](../ui/README.md) and a local, deterministic aggregate demo. No build, API, credentials or internet connection are needed. Select **Synthetic demo** to check the source or open the [standalone file viewer](../index.html). The viewer remains independent of this application.
 
@@ -7,7 +7,7 @@ Open [index.html](index.html) directly from disk. This shell uses the [shared Cu
 1. Select a preset under **Last hour**. Live follows the most recent completed minute. Pause to hold that end time. Resume moves the same duration to the latest minute.
 2. Choose **Investigate peak** for up to five minutes around the busiest minute. Back restores the exact earlier interval, paused, and focuses the link. Forward revisits the investigation. The three navigation links keep the selected time and zone.
 3. Choose **Custom range** to pause on an interval of one minute to 30 days. Both endpoints are whole minutes with an exclusive end. The end cannot be in the future. Changing time zone preserves the instants. Skipped or repeated daylight-saving minutes require an unambiguous time or UTC.
-4. **Reset** returns to the live overview, last hour, UTC. Theme is independent. Open the header controls or the drawer's **Appearance & shortcuts** to choose System, Light or Dark.
+4. **Reset** returns to the live overview, last hour, UTC. It keeps your theme. Open **Appearance & shortcuts** in the header or navigation drawer to choose Navy (the default), Oxblood, Light or System. System follows the device between Light and Navy.
 
 | Shortcut | Action |
 | --- | --- |

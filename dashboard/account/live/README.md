@@ -1,6 +1,6 @@
 # Live account page
 
-Sign-in, session details and sign-out for a running FlowWatch service (#107). It uses [local sign-in](../../../api/auth/README.md) through `/api/session` on its own origin. The [account preview](../index.html) is an offline demo with made-up accounts. The two share no code and do not link to each other.
+Sign-in, session details and sign-out for a running 5Tuple service (#107). It uses [local sign-in](../../../api/auth/README.md) through `/api/session` on its own origin. The [account preview](../index.html) is an offline demo with made-up accounts. The two share no code and do not link to each other.
 
 Path: `account/live/index.html`, next to `shell/live.html`. A successful sign-in always leads to `shell/live.html`.
 

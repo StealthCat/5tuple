@@ -416,6 +416,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         if (update && width === 1280 && scenario === 'healthy') {
           for (const colorScheme of ['light', 'dark']) {
             const s = await open({ url: LIVE, colorScheme });
+            await s.page.evaluate(() => FlowUI.setTheme('system'));
+            assert.equal(await s.page.evaluate(() => getComputedStyle(document.body).backgroundColor),
+              colorScheme === 'light' ? 'rgb(243, 246, 246)' : 'rgb(8, 19, 39)');
             await shoot(s.page, colorScheme === 'light' ? 'live-shell' : 'live-shell-dark');
           }
         }
