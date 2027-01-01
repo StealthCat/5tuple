@@ -5,15 +5,19 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	contract "github.com/StealthCat/FlowWatch/contracts/api"
@@ -27,19 +31,60 @@ type ClickHouse struct {
 }
 
 func NewClickHouse(endpoint, user, password string, retention time.Duration) (*ClickHouse, error) {
+	return NewClickHouseWithCA(endpoint, user, password, retention, nil)
+}
+
+// NewClickHouseWithCA pins HTTPS trust to the supplied PEM roots. The
+// transport uses the URL host for certificate verification. No proxy or
+// redirects. Only literal loopback endpoints may use plaintext.
+func NewClickHouseWithCA(endpoint, user, password string, retention time.Duration, roots []byte) (*ClickHouse, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "http" || u.User != nil || u.Port() == "" || endpoint != "http://"+u.Host ||
+	if err != nil || u.Hostname() == "" || u.User != nil || endpoint != u.Scheme+"://"+u.Host ||
 		user == "" || password == "" || retention < 2*time.Hour || retention > 24*time.Hour || retention%time.Hour != 0 {
 		return nil, unavailable
 	}
-	ip, err := netip.ParseAddr(u.Hostname())
-	if err != nil || !ip.IsLoopback() {
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port == 0 {
+		return nil, unavailable
+	}
+	ip, _ := netip.ParseAddr(u.Hostname())
+	if ip.IsValid() && (ip.Zone() != "" || ip.Is4In6() || !(ip.IsLoopback() || ip.IsPrivate())) {
+		return nil, unavailable
+	}
+	tr := &http.Transport{DisableCompression: true, MaxConnsPerHost: 4, IdleConnTimeout: time.Minute}
+	switch u.Scheme {
+	case "http":
+		if !ip.IsLoopback() || roots != nil {
+			return nil, unavailable
+		}
+	case "https":
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(roots) {
+			return nil, unavailable
+		}
+		tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}
+		// Inspect each actual dial destination after resolution, including
+		// reconnects after a service address changes.
+		dialer := &net.Dialer{ControlContext: func(_ context.Context, _, addr string, _ syscall.RawConn) error {
+			return checkDestination(addr, ip.IsLoopback())
+		}}
+		tr.DialContext = dialer.DialContext
+	default:
 		return nil, unavailable
 	}
 	return &ClickHouse{endpoint, user, password, retention, &http.Client{
-		Transport:     &http.Transport{DisableCompression: true, MaxConnsPerHost: 4, IdleConnTimeout: time.Minute},
+		Transport:     tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
+}
+
+func checkDestination(addr string, allowLoopback bool) error {
+	a, err := netip.ParseAddrPort(addr)
+	ip := a.Addr().Unmap()
+	if err != nil || ip.Zone() != "" || !(ip.IsPrivate() || allowLoopback && ip.IsLoopback()) {
+		return unavailable
+	}
+	return nil
 }
 
 type filter struct {

@@ -1,6 +1,6 @@
 # Authorized read service trial
 
-Run only with synthetic data and disposable storage. The command binds one loopback IP over TLS. It registers [local sign-in](../auth/README.md) and the five [v1 read operations](../../contracts/api/README.md) under the same session middleware. It does not serve the dashboard, register OIDC or enable exports or name resolution.
+Run only with synthetic data and disposable storage. The command defaults to loopback TLS. It registers [local sign-in](../auth/README.md) and the five [v1 read operations](../../contracts/api/README.md) under the same session middleware. It does not serve the dashboard, register OIDC or enable exports or name resolution.
 
 ## Verify from api/
 
@@ -32,13 +32,41 @@ go run ./cmd/flowwatch-api -listen 127.0.0.1:8443 \
 
 Match the alias and retention to the fixture. Use same-origin requests with the local session cookie. After sign-in, read `GET /api/v1/status` and send JSON bodies to the query endpoints. The readiness of a capability reflects configuration and permissions. Actual reads can still fail with 503 or time out with 504.
 
-To opt into detail for a private test, supply `-detail-url` with an HTTP loopback IP and port only, and `-detail-retention` with the configured whole-hour policy (2h to 24h). Supply temporary `FLOWWATCH_READ_USER` and `FLOWWATCH_READ_PASSWORD` values to the server process only. Use a disposable reader with the `flowwatch_read_flows` role, the [log policy](../../storage/clickhouse/server/flowwatch.xml) and an exporter matching the summary alias. Never use an existing installation. Values travel in multipart POST fields and credentials in HTTP Basic on loopback. No proxy, redirect, query URL or upstream diagnostic is used.
+## Separate proxy and API containers for #26
+
+Keep the accounts, history, source, timeout and TLS flags above. Package both `contracts/api` and its sibling `contracts/flow-v1`. Pass `-contracts` if the working directory changes. Replace the loopback listener with these options for an isolated lab.
+
+```sh
+-listen "$API_PRIVATE_IP:8443" -proxy "$PROXY_PRIVATE_IP" -origin https://trial.invalid:8443
+```
+
+Use literal RFC 1918 or IPv6 ULA addresses. Bracket IPv6 in endpoints with ports. Supply the proxy address alone to `-proxy`. The origin must match the browser's HTTPS origin exactly, including any non-default port and no trailing slash. Keep the API unpublished. The proxy must verify the API certificate against its lab CA and matching server name, preserve the browser Host (including port), Origin and Sec-Fetch-Site, and **overwrite** X-Forwarded-For with the single client IP. Other peers and forwarding chains receive 403. Without a configured proxy the loopback default ignores forwarding headers.
+
+Probe through the proxy. A signed-out `GET /api/v1/status` returns 401. After a local test login, require 200 and check the aggregate totals. Suppress proxy access and error logs containing addresses, headers or bodies. Keep storage on a separate internal network that the proxy cannot join.
+
+## Optional disposable detail
+
+Only the exact pair `FLOWWATCH_FLOW_OUTPUT=on` and `FLOWWATCH_DETAIL_STORAGE=on` enables detail at startup. With either gate off, the API ignores detail options without opening any secret, CA or storage connection. Restart the API when changing switches. Follow the writer withdrawal procedure separately. Turning off reads does not delete data.
+
+When both gates are on, add these flags, matching the whole-hour storage policy (2h to 24h).
+
+```sh
+-detail-url https://clickhouse:8443 -detail-ca /run/secrets/read-ca.pem -detail-retention 24h
+```
+
+Use `FLOWWATCH_READ_USER` for a disposable `flowwatch_read_flows` reader, the [log policy](../../storage/clickhouse/server/flowwatch.xml) and an exporter matching the summary alias. Mount a single-line password (up to 4096 bytes, optional final LF or CRLF) readable only by the service user. Set `FLOWWATCH_READ_PASSWORD_FILE` to its path. The existing `FLOWWATCH_READ_PASSWORD` is an alternative. Set exactly one variable and leave the other unset. Ambiguous or invalid inputs fail startup with a fixed error.
+
+HTTPS trusts the supplied PEM roots and verifies the endpoint name. Each DNS connection must resolve to a private IP. A literal loopback IP can also use HTTPS or, for a local fixture only, HTTP without a CA. Use an explicit port and omit credentials, path and query from the URL. The client refuses redirects, ignores environment proxies and keeps query parameters in multipart POST fields. A valid configuration does not establish database availability. Check a detail query separately. An unavailable database must leave aggregate reads usable.
+
+## Overview concurrency
+
+After status, the overview starts three ranking queries (destination port, protocol and address), previous windows and current windows. The former four-request admission limit rejected whichever request arrived fifth before reading its body. `TestOverviewComparison` holds the five requests open and checks both totals and all three rankings. Four backend queries can execute, one additional request can wait within its original deadline, and an excess request gets 429 `too_many_requests` with `Retry-After: 1`. The history handle still serializes reads. Sign-in throttling uses separate client and account limits.
 
 ## Behavior and limits
 
 - Viewers see detail as `not_permitted` even when it is switched off. Admins see `disabled` by default. A query requires the corresponding permission before its body or storage is read and again before releasing the result.
 - One source per process. Status retention values are configuration declarations. Update them with the fixture policy. History and the `live_flows` view enforce withdrawal and expiry at read time.
 - History uses the collector window start, counts the whole duration and preserves zero rows and reported gaps. Detail coverage marks minutes containing at least one event before filtering. Empty minutes are unknown. This cannot measure partial loss within a minute. Freshness always describes summary history.
-- The service accepts 16 KiB request bodies and four concurrent queries. The default timeout is five seconds. Ranges are bounded by v1. For this trial, narrow requests exceeding 100,000 returned history windows or 50,000 source events before filtering. Oversize results fail closed. Filters are typed SQL parameters. Sorting and exact aggregation happen in memory. The ranking calculations follow the [mock](../../mocks/api/query.go).
+- The service accepts 16 KiB request bodies. The default timeout is five seconds. Ranges are bounded by v1. For this trial, narrow requests exceeding 100,000 returned history windows or 50,000 source events before filtering. Oversize results fail closed. Filters are typed SQL parameters. Sorting and exact aggregation happen in memory. The ranking calculations follow the [mock](../../mocks/api/query.go).
 - Cursors authenticate the account, operation and normalized request. Up to 16 snapshots hold row fingerprints and coverage in memory for five minutes. Each page rereads the current store, excludes later arrivals and returns 410 if an original row disappears or changes. Restarting discards the signing key and invalidates outstanding cursors. Restart the query after expiry or an invalid cursor.
 - No production deployment, ingestion changes, identity enrichment, performance claims or multi-instance session sharing are part of the trial.

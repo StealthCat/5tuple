@@ -36,6 +36,7 @@ type service struct {
 	Config
 	pages       snapshots
 	historySlot chan struct{}
+	admission   chan struct{}
 	slots       chan struct{}
 }
 
@@ -66,7 +67,13 @@ func New(cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &service{Config: cfg, historySlot: make(chan struct{}, 1), slots: make(chan struct{}, 4), pages: newSnapshots()}
+	// The overview requests three rankings and two windows concurrently.
+	// Admit that burst but keep at most four queries executing at once.
+	const active = 4
+	s := &service{
+		Config: cfg, pages: newSnapshots(), historySlot: make(chan struct{}, 1),
+		admission: make(chan struct{}, active+1), slots: make(chan struct{}, active),
+	}
 	mux := http.NewServeMux()
 	cfg.Auth.Register(mux)
 	for _, op := range api {
@@ -136,8 +143,8 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 		return
 	}
 	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+	case s.admission <- struct{}{}:
+		defer func() { <-s.admission }()
 	default:
 		w.Header().Set("Retry-After", "1")
 		fail(w, failure{429, "too_many_requests"})
@@ -184,6 +191,13 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 	page, err := s.pages.open(id, op.ID, body, q.Cursor)
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	case <-ctx.Done():
+		fail(w, ctx.Err())
 		return
 	}
 	out, err := s.query(ctx, op.ID, p, role, q, page)
