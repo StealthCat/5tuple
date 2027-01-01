@@ -46,7 +46,7 @@ const startShell = () => {
     const from = shownEnd - view.minutes;
     const title = pages[view.page];
     $('title').textContent = title;
-    document.title = title + ' · FlowWatch';
+    document.title = title + ' · 5Tuple';
     const fmt = formatter(view.zone, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     $('period').textContent = (live ? 'Live' : 'Paused') + ' · ' +
       fmt.formatRange(from * minute, shownEnd * minute) + ' · ' + view.zone.replaceAll('_', ' ');

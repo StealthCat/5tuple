@@ -8,7 +8,7 @@ Shows how much observed traffic crosses the boundaries between your networks, an
 
 ## List your networks
 
-FlowWatch does not know your networks, so type them on the page, one a line:
+5Tuple does not know your networks, so type them on the page, one a line:
 
 ```text
 Clients = 192.0.2.0/24, 2001:db8:10::/48, VLAN 10

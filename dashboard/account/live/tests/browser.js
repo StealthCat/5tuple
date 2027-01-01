@@ -55,7 +55,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
   const tests = {
     'sign-in leads to one fixed place and leaves nothing behind': async open => {
       const t = await open({ url: PAGE + '?next=https://evil.test/&username=x&return=//evil.test#page=collector' }); await t.title('Sign in');
-      assert.equal(t.page.url(), PAGE); assert.equal(await t.focus(), 'username'); assert.match(await t.text(), /FlowWatch service at flowwatch\.test/); assert.match(await t.page.innerText('header'), /Live service/); assert.doesNotMatch(await t.page.innerText('body'), /demo|synthetic/i);
+      assert.equal(await t.page.title(), 'Account · 5Tuple');
+      assert.equal(await t.page.innerText('.fw-brand'), '5Tuple');
+      assert.equal(t.page.url(), PAGE); assert.equal(await t.focus(), 'username'); assert.match(await t.text(), /5Tuple service at flowwatch\.test/); assert.match(await t.page.innerText('header'), /Live service/); assert.doesNotMatch(await t.page.innerText('body'), /demo|synthetic/i);
       const before = await t.page.evaluate(() => history.length); await t.signIn(); await t.page.waitForURL(ORIGIN + '/shell/live.html'); assert.equal(await t.page.evaluate(() => history.length), before); // replaced, so Back skips the form
       assert.deepEqual(t.service.calls.map(c => c.method + ' ' + c.path), ['GET /api/session', 'POST /api/session']); assert.deepEqual(t.service.calls[1].body, { name: NAME, password: SECRET });
       assert.deepEqual(await t.page.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie, history.state]), [0, 0, '', null]);
@@ -137,6 +139,8 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const ended = await open({ live: true, url: SHELL + '#page=collector', signedIn: true }); await ended.shown(ended.page, /datagrams/); ended.service.edit = (m, path) => path === '/api/session' ? 'down' : undefined; ended.service.signedIn = false; await ended.pass(65); await ended.shown(ended.page, /Sign in/); // the collector page's own link
       assert.equal(await ended.page.locator('#health').getByRole('link', { name: 'Sign in' }).evaluate(a => a.href), PAGE);
       const phone = await open({ live: true, url: SHELL, signedIn: true, viewport: { width: 320, height: 800 } }); await phone.shown(phone.page, PRIVATE); assert.ok(await phone.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.equal(await phone.page.title(), 'Network overview · 5Tuple');
+      assert.equal(await phone.page.getByRole('link', { name: '5Tuple', exact: true }).count(), 1);
       const [a, b] = [await phone.page.locator('.account').boundingBox(), await phone.page.locator('#source').boundingBox()]; assert.ok(a.height >= 40 && (b.x - a.x - a.width >= 8 || b.y >= a.y + a.height), 'targets apart'); if (update) for (const [name, size] of [['live-shell-phone', { width: 390, height: 844 }], ['live-shell-desktop', { width: 1280, height: 900 }]]) { await phone.page.setViewportSize(size); await pause(300); await phone.page.screenshot({ path: path.join(shots, name + '.png') }); }
     },
     'live shell: sign-out in another tab clears everything at once, whatever is still on its way': async open => {
@@ -291,8 +295,14 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     'keyboard, 320 px and every theme': async open => {
       for (const [width, colorScheme, shot] of [[1280, 'light', '1280'], [1280, 'dark', 'dark-1280'], [390, 'light', '390'], [320, 'dark']]) {
         const t = await open({ viewport: { width, height: 800 }, colorScheme, deviceScaleFactor: shot && update ? 2 : 1 }), fits = async () => assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' overflows'), snap = async n => { await fits(); if (update && shot) { fs.mkdirSync(shots, { recursive: true }); await t.page.screenshot({ path: path.join(shots, n + '-' + shot + '.png') }); } };
-        await t.title('Sign in'); await snap('sign-in'); for (const id of ['password', 'reveal', 'submit']) { await t.page.keyboard.press('Tab'); assert.equal(await t.focus(), id); }
-        await t.signIn('wrong'); await t.says(/not right/); await snap('error'); t.service.signedIn = true; await t.page.reload(); await t.title('Signed in'); await snap('account');
+        await t.title('Sign in');
+        await t.page.evaluate(() => FlowUI.setTheme('system'));
+        const color = colorScheme === 'light' ? 'rgb(243, 246, 246)' : 'rgb(8, 19, 39)';
+        assert.equal(await t.page.evaluate(() => getComputedStyle(document.body).backgroundColor), color);
+        await snap('sign-in'); for (const id of ['password', 'reveal', 'submit']) { await t.page.keyboard.press('Tab'); assert.equal(await t.focus(), id); }
+        await t.signIn('wrong'); await t.says(/not right/); await snap('error'); t.service.signedIn = true; await t.page.reload(); await t.title('Signed in');
+        assert.equal(await t.page.evaluate(() => getComputedStyle(document.body).backgroundColor), color);
+        await snap('account');
       }
       const f = await open({ forcedColors: 'active', signedIn: true }); await f.title('Signed in');
     }

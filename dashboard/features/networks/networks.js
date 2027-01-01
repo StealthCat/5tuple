@@ -192,7 +192,7 @@ const FlowNetworksPage = (() => {
         pick('measure', 'Show', [['bytes', 'Bytes'], ['packets', 'Packets'], ['records', 'Records']], measure, v => { measure = v; }), empty ? null : listButton(), again);
       const part = left.records ? ' · partial' : '';
       body.replaceChildren(...said, tools, when, ...(empty ? [el('section', 'fw-card fw-empty', el('h2', '', 'No networks listed yet'),
-        el('p', '', 'FlowWatch does not know your networks. List their prefixes to see traffic between them, or group by the VLAN tag or interface that the gateway reports.'), listButton())]
+        el('p', '', '5Tuple does not know your networks. List their prefixes to see traffic between them, or group by the VLAN tag or interface that the gateway reports.'), listButton())]
         : [...(by === 'network' ? [classes(full, left)] : []), el('div', 'nw-columns', matrix(agg, part), ranked(full, part)), pairs(full, part)]), limits(full));
       status.textContent = records(full.totals.records) + ' grouped';
     }
