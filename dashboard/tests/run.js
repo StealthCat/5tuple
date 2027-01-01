@@ -22,7 +22,8 @@ const suites = [
   { name: 'collector health', dir: 'pages/health', unit: 'model.test.js', capture: 'flag' },
   { name: 'alerts', dir: 'features/alerts', unit: 'model.test.js', capture: 'flag' },
   { name: 'networks', dir: 'features/networks', unit: 'model.test.js', capture: 'flag' },
-  { name: 'conversations', dir: 'features/conversations', unit: 'model.test.js', capture: 'flag' }
+  { name: 'conversations', dir: 'features/conversations', unit: 'model.test.js', capture: 'flag' },
+  { name: 'protocols', dir: 'features/protocols', unit: 'model.test.js', capture: 'flag' }
 ];
 
 function run(work, env) {

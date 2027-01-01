@@ -40,7 +40,7 @@ module.exports = async function live(browser) {
     if (width <= 960) await p.locator('#menu').press('Enter');
     const nav = p.locator(width <= 960 ? '#drawer nav' : '.fw-nav');
     const links = nav.getByRole('link');
-    assert.deepEqual(await links.allInnerTexts(), ['Overview', 'Investigate', 'Devices', 'Networks', 'Conversations', 'Alerts', 'Collector']);
+    assert.deepEqual(await links.allInnerTexts(), ['Overview', 'Investigate', 'Devices', 'Networks', 'Conversations', 'Protocols', 'Alerts', 'Collector']);
     assert.equal(await nav.locator('[aria-current]').innerText(), 'Conversations');
     assert.ok(await links.evaluateAll(nodes => nodes.every((a, i) => {
       const r = a.getBoundingClientRect();

@@ -7,7 +7,7 @@ const FlowProtocolsPage = (() => {
     not_permitted: ['Summary access only', 'This account can see summary counts. Protocols and ports need access to flow detail.'],
     unavailable: ['Traffic detail is not available now', 'The flow store is not answering. This says nothing about traffic.']
   };
-  const FAIL = { signed_out: 'You are signed out.', denied: 'This account cannot see flow detail.', offline: 'The service cannot be reached.', timeout: 'The service took too long. Try a shorter range.', unavailable: 'The service could not answer for this range. A shorter one may work.',
+  const FAIL = { signed_out: 'You are signed out.', denied: 'This account cannot see flow detail.', offline: 'The service cannot be reached.', timeout: 'The service took too long. Please try again.', unavailable: 'The service could not answer. Please try again later.',
     throttled: 'The service is busy.', broken: 'The answer contradicts itself, so nothing is shown.' };
   const LEVEL = { reported: ['Reported', ''], tentative: ['Tentative', 'fw-warn'], missing: ['Missing', 'fw-warn'], unsupported: ['Not available', ''] };
   const PROOF = {
@@ -24,10 +24,10 @@ const FlowProtocolsPage = (() => {
   const show = (t, m) => t === null ? 'Not separable' : amount(P.measured(t, m), m);
   const records = n => F.count(n) + (n === 1n ? ' record' : ' records');
 
-  /* The same interface as the other live pages: draw(view, end) and leave().
+  /* The same interface as the other live pages: draw(view, end) and leave(). revalidate() checks access again, for the shell's timer.
      handoff: the shared FlowHandoff. investigate({range, filter, source, reason}) opens the explorer. links {signin}. wait(ms) is for tests. */
   function create(root, { api, handoff, investigate, links = {}, wait = ms => new Promise(r => setTimeout(r, ms)) }) {
-    const main = FlowApi.latest(), side = FlowApi.latest();
+    const main = FlowApi.latest(), side = FlowApi.latest(), checks = FlowApi.latest();
     let request = null, latest = null, shown = '', data = null, measure = 'records', pick = null, chart = null;
     const status = el('p', 'fw-sr'), body = el('div', 'fw-stack');
     status.setAttribute('role', 'status'); root.replaceChildren(status, body);
@@ -44,9 +44,9 @@ const FlowProtocolsPage = (() => {
       }
     };
     const kindOf = e => e?.answer?.kind ?? 'broken';
-    function wipe() { main.stop(); side.stop(); chart?.destroy(); chart = null; data = null; pick = null; }
+    function wipe() { main.stop(); side.stop(); checks.stop(); chart?.destroy(); chart = null; data = null; pick = null; }
     function message(title, text, ...extra) { body.replaceChildren(el('section', 'fw-card fw-empty', el('h2', '', title), el('p', '', text), ...extra)); status.textContent = title; }
-    function failed(kind) {
+    function failed(kind, title = 'Protocols could not be loaded') {
       if (kind === 'superseded') return;
       wipe();
       if (kind === 'signed_out' || kind === 'denied') {
@@ -54,7 +54,7 @@ const FlowProtocolsPage = (() => {
         const link = kind === 'signed_out' && links.signin ? Object.assign(el('a', 'fw-button', 'Sign in'), { href: links.signin }) : '';
         return message(kind === 'signed_out' ? 'Signed out' : 'No access', FAIL[kind], link);
       }
-      message('Protocols could not be loaded', FAIL[kind] ?? FAIL.broken, button('Try again', renew));
+      message(title, FAIL[kind] ?? FAIL.broken, button('Try again', renew));
     }
 
     // Asks again. While the shell follows live data, that means the newest range. The filter stays.
@@ -71,6 +71,21 @@ const FlowProtocolsPage = (() => {
     }
     function nothing(title, text, notes) { body.replaceChildren(...notes, scope(), el('section', 'fw-card fw-empty', el('h2', '', title), el('p', '', text))); status.textContent = title; }
 
+    // Without access nothing stays here, and nothing still on its way is shown.
+    function allowed(s) {
+      if (!s.ok) { failed(s.kind, 'Access could not be checked'); return false; }
+      const can = s.data.capabilities.rankings;
+      if (can === 'available') return true;
+      wipe(); if (can === 'not_permitted') handoff.clear();
+      message(...ACCESS[can] ?? ACCESS.unavailable); return false;
+    }
+    /* The shell calls this while it checks the session, also for a fixed range: access can be withdrawn while someone reads.
+       It reads the status only. With access, the page and its requests go on untouched. */
+    async function revalidate() {
+      if (!data && !main.busy || checks.busy) return;
+      await checks.run(async (signal, still) => { const s = await api.status(signal); if (still()) allowed(s); });
+    }
+
     async function load() {
       const { range, filter } = request;
       wipe();
@@ -80,10 +95,7 @@ const FlowProtocolsPage = (() => {
       if (unknown.length) return message('A filter cannot be used here', 'Remove it in the flow list first: ' + unknown.join(', ') + '.');
       await main.run(async (signal, still) => {
         const s = await api.status(signal);
-        if (!still()) return;
-        if (!s.ok) return failed(s.kind);
-        const can = s.data.capabilities.rankings;
-        if (can !== 'available') { if (can === 'not_permitted') handoff.clear(); return message(...ACCESS[can] ?? ACCESS.unavailable); }
+        if (!still() || !allowed(s)) return;
         try { const d = await P.overview(asker(signal, still), request, measure); if (still()) { data = d; render(); } } catch (e) { if (still()) failed(kindOf(e)); }
       });
     }
@@ -205,7 +217,7 @@ const FlowProtocolsPage = (() => {
       return load();
     }
     handoff.onClear(leave);
-    return { draw, leave };
+    return { draw, leave, revalidate };
   }
   return { create };
 })();

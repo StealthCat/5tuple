@@ -9,7 +9,7 @@
 .tool:hover { color: var(--fw-header-active); }
 #settings { border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent); padding-left: 20px; margin-left: 20px; }
 nav a { gap: 9px; }
-/* Keep all seven live labels together. Brand and tools can wrap independently. */
+/* Keep all live labels together. Brand and tools can wrap independently. */
 @media (min-width: 961px) {
   .fw-nav:has([data-page=conversations]) { column-gap: clamp(8px, 1.2vw, 22px); }
 }

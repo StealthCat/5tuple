@@ -118,6 +118,17 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const t = await open({}, {}, () => start({ before: (op, b, n, real) => { if (b?.dimension !== 'src_addr') return; const r = real(); r.data.items[0].key = '<img src=x onerror=alert(1)>'; return r; } })); await t.pick([6, 443]); assert.equal(await t.p.locator('#page img').count(), 0); assert.match(await t.text('.pp-ends'), /<img src=x/);
       const stray = await open({}, {}, () => start({ flows: FlowFixtures.flows().map(f => ({ ...f, flow: { ...f.flow, application: 'Netflix', application_id: 13 } })) })); await stray.pick([6, 443]); assert.doesNotMatch(await stray.text(), /Netflix/);
     },
+    'access withdrawn while someone reads empties the page, also with an answer on its way': async open => {
+      const revoke = state => t => t.p.evaluate(state => { const real = fake.api.status; fake.api.status = async s => { const r = await real(s); return typeof state === 'string' ? { ok: false, kind: state } : { ok: true, data: { ...r.data, capabilities: { ...r.data.capabilities, rankings: state.can } } }; }; return page.revalidate(); }, state);
+      for (const [state, text, cleared] of [[{ can: 'not_permitted' }, /Summary access only/, 1], [{ can: 'disabled' }, /switched off/, 0], ['signed_out', /Signed out/, 1], ['denied', /No access/, 1], ['unavailable', /Access could not be checked[\s\S]*Please try again later/, 0], ['offline', /Access could not be checked/, 0], ['timeout', /Access could not be checked/, 0]]) {
+        const t = await open({ filter: { family: [4] } }); await t.pick([6, 443]); let last = -1; await until(async () => { const k = await t.p.evaluate(() => fake.log.length), same = k === last; last = k; await new Promise(r => setTimeout(r, 40)); return same; }, 'all asked'); const n = await t.p.evaluate(() => fake.log.filter(x => x.op !== 'status').length); await t.p.evaluate(() => { window.was = document.querySelector('.pp-detail'); return page.revalidate(); });
+        assert.ok(await t.p.evaluate(() => was.isConnected), 'with access nothing changes'); await revoke(state)(t); assert.match(await t.text(), text); assert.doesNotMatch(await t.p.content(), /192\.0\.2|198\.51|TCP 443/);
+        assert.deepEqual(await t.p.evaluate(n => [cleared, Object.keys(handoff.get().filter).length, fake.log.filter(x => x.op !== 'status').length - n], n), [cleared, cleared ? 0 : 1, 0]); await revoke(state)(t); assert.match(await t.text(), text);
+      }
+      const h = await open({}, {}, () => start({ before: (op, b, n, real) => b?.filter?.dst_port && !window.go ? new Promise(done => { window.go = () => done(real()); }) : undefined })); await h.line([6, 443]).click(); await until(() => h.p.evaluate(() => !!window.go), 'held'); await revoke({ can: 'not_permitted' })(h); await h.p.evaluate(() => go()); await new Promise(r => setTimeout(r, 100)); assert.match(await h.text(), /Summary access only/); assert.doesNotMatch(await h.p.content(), /192\.0\.2|198\.51/);
+      const l = await open({}, {}, () => { window.held = []; start({ before: (op, b, n, real) => op === 'rankings' ? new Promise(done => held.push(() => done(real()))) : undefined }); }); await until(() => l.p.evaluate(() => held.length > 0), 'lists held'); await revoke({ can: 'disabled' })(l); await l.p.evaluate(() => { fake.api.status = null; held.forEach(f => f()); }); await new Promise(r => setTimeout(r, 150)); assert.match(await l.text(), /switched off/); assert.equal(await l.p.evaluate(() => held.length), 1, 'asks nothing more');
+      const g = await open(); await g.p.evaluate(() => { page.leave(); window.k = fake.log.length; return page.revalidate(); }); assert.equal(await g.p.evaluate(() => fake.log.length - k), 0, 'not when hidden');
+    },
     'keyboard, and layout from 320 px in every theme': async open => {
       const seen = new Set();
       for (const [width, theme, name] of [[1280, 'light', 'desktop-light'], [1280, 'dark', 'desktop-dark'], [390, 'light', 'phone-light'], [320, 'dark'], [320, 'oxblood']]) {
@@ -135,5 +146,6 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     try { await run(open); for (const t of all) assert.deepEqual(t.problems, []); n++; } catch (e) { failures.push(name + ': ' + e.stack.split('\n').slice(0, 14).join('\n')); }
     for (const t of all) await t.p.context().close();
   }));
+  const shell = await require('./shell.js')({ browser, only: process.env.ONLY, shots }); n += shell.ran - shell.failed; if (shell.failed) failures.push(shell.failed + ' in the live shell, above');
   await browser.close(); console.log(n + ' browser checks passed, ' + failures.length + ' failed'); failures.forEach(f => console.log(f)); process.exitCode = failures.length ? 1 : 0;
 })();

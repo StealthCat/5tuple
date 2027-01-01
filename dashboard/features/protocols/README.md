@@ -1,6 +1,6 @@
 # Protocols and ports
 
-Live page for #33: which transport protocols and destination ports were observed, what each label rests on, and a link to exactly the counted records. It is not in the live shell yet. Open [preview.html](preview.html) from disk to see it with synthetic records.
+Live page for #33: which transport protocols and destination ports were observed, what each label rests on, and a link to exactly the counted records. It is in the live shell as "Protocols". Open [preview.html](preview.html) from disk to see it with synthetic records.
 
 | Evidence | Meaning |
 | --- | --- |
@@ -17,7 +17,9 @@ Live page for #33: which transport protocols and destination ports were observed
 
 ## Interface
 
-`FlowProtocolsPage.create(host, { api, handoff, investigate, links: { signin } })` returns `draw(view, end)` and `leave()`, like the other live pages. Load `read-api/client.js`, `read-api/handoff.js`, `pages/flows/model.js` and both `charts` scripts first. Filters stay in the shared handoff and are cleared with it.
+`FlowProtocolsPage.create(host, { api, handoff, investigate, links: { signin } })` returns `draw(view, end)`, `leave()` and `revalidate()`, like the other live pages. Load `read-api/client.js`, `read-api/handoff.js`, `pages/flows/model.js` and both `charts` scripts first. Filters stay in the shared handoff and are cleared with it.
+
+The live shell calls `revalidate()` with its session check, every 30 seconds and on return to the tab, also for a fixed range. It reads the status only. With access nothing changes. Without it, or if access cannot be checked, the page is emptied and nothing still on its way is shown. A 503 for a query can mean unavailable storage or a range above the 50,000-event limit of v1, which counts records before the filter. The page does not guess which, and never asks for a shorter range by itself.
 
 ## Tests
 
@@ -28,4 +30,6 @@ node --test features/protocols/tests/model.test.js
 node features/protocols/tests/browser.js
 ```
 
-Add `--update` to refresh the [desktop](screenshots/desktop-light.png), [dark](screenshots/desktop-dark.png) and [phone](screenshots/phone-light.png) screenshots. Port names were compared with the system services list and an npm copy of the IANA registry, not with the registry itself.
+The browser suite also runs the page in the real live shell with intercepted requests ([shell.js](tests/shell.js)). Both are part of the dashboard runner.
+
+Add `--update` to refresh the [desktop](screenshots/desktop-light.png), [dark](screenshots/desktop-dark.png) and [phone](screenshots/phone-light.png) screenshots, and the page in the live shell on a [desktop](screenshots/shell-desktop.png) and a [phone](screenshots/shell-phone.png). Port names were compared with the system services list and an npm copy of the IANA registry, not with the registry itself.

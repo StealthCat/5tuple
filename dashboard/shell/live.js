@@ -32,6 +32,9 @@ const FlowLive = (() => {
   FlowView.pages.devices = 'Devices';
   const devices = FlowDevices.create(get('devices'), { api, session: { status, now: overview.now }, handoff, investigate, links: { signin: ACCOUNT } });
 
+  FlowView.pages.protocols = 'Protocols and ports';
+  const protocols = FlowProtocolsPage.create(get('protocols'), { api: { ...api, status }, handoff, investigate, links: { signin: ACCOUNT } });
+
   // Alerts. The page exists only here, so the offline demo never shows its title. Without alerts the service has no such route
   // and says so to anyone, so the status decides whether somebody is signed in.
   FlowView.pages.alerts = 'Alerts';
@@ -56,6 +59,7 @@ const FlowLive = (() => {
     get('networks').hidden = view.page !== 'networks';
     get('conversations').hidden = view.page !== 'conversations';
     get('devices').hidden = view.page !== 'devices';
+    get('protocols').hidden = view.page !== 'protocols';
     get('health').hidden = view.page !== 'collector';
     get('alerts').hidden = view.page !== 'alerts';
     if (view.page === 'overview') overview.draw(view); else overview.leave();
@@ -63,6 +67,7 @@ const FlowLive = (() => {
     if (view.page === 'networks') networks.draw(view, end); else networks.leave();
     if (view.page === 'conversations') conversations.draw(view, end); else conversations.leave();
     if (view.page === 'devices') devices.draw(view); else devices.leave();
+    if (view.page === 'protocols') protocols.draw(view, end); else protocols.leave();
     if (view.page === 'collector') health.draw(view); else health.leave();
     if (view.page === 'alerts') { inbox.draw(view, end); if (entered || view.end === null) refresh(); } else inbox.leave();
   }
@@ -90,7 +95,7 @@ const FlowLive = (() => {
   // Everything private goes now, and nothing that is still on its way can bring it back.
   function wipe() {
     over = true; drop();
-    for (const id of ['overview', 'flows', 'devices', 'health', 'alerts', 'networks', 'conversations']) get(id).hidden = true;
+    for (const id of ['overview', 'flows', 'devices', 'health', 'alerts', 'networks', 'conversations', 'protocols']) get(id).hidden = true;
     for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
     handoff.clear(); // each page empties itself and stops its requests
   }
@@ -151,6 +156,7 @@ const FlowLive = (() => {
     if (signedIn && past()) return close();
     if (!signedIn) return;
     if (!document.hidden && !get('conversations').hidden) conversations.revalidate();
+    if (!document.hidden && !get('protocols').hidden) protocols.revalidate();
     if (looking) return;
     const mine = looking = new AbortController(), r = await session.read(mine.signal);
     if (looking === mine) looking = null;
