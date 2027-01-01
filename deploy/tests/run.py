@@ -87,6 +87,7 @@ class Checks:
 class Stack:
     def __init__(self, number, detail, checks):
         self.project, self.detail, self.checks, self.sent = f"fwtest{number}", detail, checks, 0
+        self.made = detail  # scenarios change detail for a while, but teardown needs every file that made something
         self.bind, self.port = f"127.0.{number}.1", 18440 + number
         self.origin = f"https://127.0.0.1:{self.port}"
         self.dir = tempfile.mkdtemp(prefix="fwtest-")
@@ -131,6 +132,9 @@ class Stack:
 
     def volumes(self):
         return set(sh("docker", "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={self.project}").stdout.split())
+
+    def networks(self):
+        return set(sh("docker", "network", "ls", "--filter", f"label=com.docker.compose.project={self.project}", "--format", "{{.Name}}").stdout.split())
 
     def logs(self, *services):
         r = self.dc("logs", "--no-color", "--no-log-prefix", *services)
@@ -260,9 +264,11 @@ class Stack:
         self.dc("up", "-d", "--wait", *args)
 
     def close(self):
-        self.dc("--profile", "tools", "down", "-v", "--remove-orphans", "-t", "3", ok=False)
-        left = self.services() | self.volumes()
-        self.checks.same("teardown leaves no container or volume", left, set())
+        try:
+            code = self.dc("--profile", "tools", "down", "-v", "--remove-orphans", "-t", "3", detail=self.made, ok=False, phase="teardown").returncode
+        except RuntimeError as e:
+            code = str(e)  # must not hide what stopped the scenario
+        self.checks.same("teardown leaves no container, volume or network", (code, self.services() | self.volumes() | self.networks()), (0, set()))
         shutil.rmtree(self.dir)
 
 
@@ -389,6 +395,8 @@ def settings(c, _):
             c.true("with UDP 2055 in use, up --wait fails", s.dc("up", "-d", "--wait", ok=False).returncode != 0)
             time.sleep(2)
             c.same("and the collector is not healthy", s.inspect("collector")["State"]["Health"]["Status"] == "healthy", False)
+        # Docker waits longer and longer before it starts the collector again. Until then it counts as unhealthy, and --wait gives up at once.
+        s.dc("stop", "collector")
         s.up()
         c.same("with the port free it works", s.inspect("collector")["State"]["Health"]["Status"], "healthy")
         before = s.running()
