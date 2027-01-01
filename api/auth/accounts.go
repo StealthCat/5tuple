@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/alexedwards/argon2id"
@@ -140,14 +142,31 @@ func (a *Accounts) load() ([]account, error) {
 	return f.Accounts, nil
 }
 
-// update applies change under a lock shared with other processes and replaces
-// the file in one step.
+// lockWriter waits for other processes without holding the service's account
+// gate. Use a separate file handle for each attempt to acquire ownership.
+func (a *Accounts) lockWriter(ctx context.Context) (func(), error) {
+	lock := flock.New(a.path+".lock", flock.SetPermissions(0o600))
+	ok, err := lock.TryLockContext(ctx, 10*time.Millisecond)
+	if err != nil || !ok {
+		lock.Close()
+		return nil, ErrUnavailable
+	}
+	return func() { lock.Close() }, nil
+}
+
+// The offline command retains its blocking lock. Only service requests
+// use the bounded lockWriter path.
 func (a *Accounts) update(change func([]account) ([]account, error)) error {
 	lock := flock.New(a.path+".lock", flock.SetPermissions(0o600))
 	if err := lock.Lock(); err != nil {
 		return errors.New("cannot lock the accounts file")
 	}
 	defer lock.Close()
+	return a.updateLocked(context.Background(), change)
+}
+
+// updateLocked reads and replaces the file under exclusive writer ownership.
+func (a *Accounts) updateLocked(ctx context.Context, change func([]account) ([]account, error)) error {
 	list, err := a.load()
 	if err != nil {
 		return err
@@ -163,13 +182,13 @@ func (a *Accounts) update(change func([]account) ([]account, error)) error {
 	if err != nil {
 		return err
 	}
-	if err := replace(a.path, append(b, '\n')); err != nil {
+	if err := replace(ctx, a.path, append(b, '\n')); err != nil {
 		return errors.New("cannot write the accounts file")
 	}
 	return nil
 }
 
-func replace(path string, b []byte) (err error) {
+func replace(ctx context.Context, path string, b []byte) (err error) {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".accounts-*") // mode 0600
 	if err != nil {
 		return err
@@ -187,6 +206,10 @@ func replace(path string, b []byte) (err error) {
 		return err
 	}
 	if err = tmp.Close(); err != nil {
+		return err
+	}
+	// Cancellation during preparation must not publish the staged file.
+	if err = ctx.Err(); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)

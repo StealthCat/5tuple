@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
-	"sync"
 
 	"github.com/alexedwards/argon2id"
 	"github.com/alexedwards/scs/v2"
@@ -69,13 +68,14 @@ type Config struct {
 
 type accountSource interface {
 	load() ([]account, error)
-	update(func([]account) ([]account, error)) error
+	lockWriter(context.Context) (func(), error)
+	updateLocked(context.Context, func([]account) ([]account, error)) error
 }
 
 type Service struct {
 	revokePrivate func(string)
 
-	accountMu   sync.Mutex // serializes observation, mutation and session revocation
+	accountMu   accountGate // serializes observation, mutation and session revocation
 	generations generations
 	accounts    accountSource
 	enabled     []Permission
@@ -105,15 +105,16 @@ func New(c Config) (*Service, error) {
 	s := &Service{
 		revokePrivate: c.RevokePrivate,
 
-		accounts: c.Accounts,
-		enabled:  slices.Clone(c.Enabled),
-		log:      c.Log,
-		sessions: newSessions(),
-		store:    &sessionStore{entries: make(map[string]sessionEntry)},
-		origin:   http.NewCrossOriginProtection(),
-		throttle: newThrottle(),
-		proxy:    c.Proxy.Unmap(),
-		hashing:  make(chan struct{}, 2),
+		accountMu: make(accountGate, 1),
+		accounts:  c.Accounts,
+		enabled:   slices.Clone(c.Enabled),
+		log:       c.Log,
+		sessions:  newSessions(),
+		store:     &sessionStore{entries: make(map[string]sessionEntry)},
+		origin:    http.NewCrossOriginProtection(),
+		throttle:  newThrottle(),
+		proxy:     c.Proxy.Unmap(),
+		hashing:   make(chan struct{}, 2),
 	}
 	if err := s.origin.AddTrustedOrigin(c.Origin); err != nil {
 		return nil, err

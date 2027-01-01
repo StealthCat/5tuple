@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 )
 
 // State replacement is deliberately independent of the service's update path.
@@ -25,7 +27,10 @@ func (m *memoryAccounts) load() ([]account, error) {
 	return slices.Clone(m.rows), m.err
 }
 
-func (m *memoryAccounts) update(change func([]account) ([]account, error)) error {
+// No external writer competes for ownership in this in-memory fixture.
+func (m *memoryAccounts) lockWriter(context.Context) (func(), error) { return func() {}, nil }
+
+func (m *memoryAccounts) updateLocked(ctx context.Context, change func([]account) ([]account, error)) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.err != nil {
@@ -38,6 +43,9 @@ func (m *memoryAccounts) update(change func([]account) ([]account, error)) error
 	if hasAdmin(m.rows) && !hasAdmin(next) {
 		return ErrLastAdmin
 	}
+	if ctx.Err() != nil {
+		return ErrUnavailable
+	}
 	m.rows = slices.Clone(next)
 	return nil
 }
@@ -46,6 +54,54 @@ func (m *memoryAccounts) replace(rows []account, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rows, m.err = slices.Clone(rows), err
+}
+
+func TestSignInPausedAcrossRevocation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pass := rand.Text()
+		hash, err := newVerifier(pass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		makeAccount := func() account {
+			return account{ID: rand.Text(), Stamp: rand.Text(), Name: strings.ToLower(rand.Text()), Role: Admin, Verifier: hash}
+		}
+		owner, target, other := makeAccount(), makeAccount(), makeAccount()
+		rows := []account{owner, target, other}
+		state := &memoryAccounts{}
+		state.replace(rows, nil)
+		l := newLab(t)
+		l.service.accounts = state
+		body := func(x account) string { return `{"name":"` + x.Name + `","password":"` + pass + `"}` }
+		admin, control, pending := l.browser(), l.browser(), l.browser()
+		admin.want(200, "POST", "/api/session", body(owner))
+		control.want(200, "POST", "/api/session", body(other))
+
+		// Block password verification after sign-in has selected a snapshot.
+		for range cap(l.service.hashing) {
+			l.service.hashing <- struct{}{}
+		}
+		var code int
+		go func() { code, _ = pending.send(pending.request("POST", "/api/session", body(target))) }()
+		synctest.Wait()
+		if code != 0 {
+			t.Fatal("login not paused")
+		}
+		admin.want(200, "PATCH", "/api/accounts/"+target.ID, `{"disabled":true}`)
+		state.replace(rows, nil)
+		for range cap(l.service.hashing) {
+			<-l.service.hashing
+		}
+		synctest.Wait()
+		if code != 401 || pending.cookie != "" {
+			t.Fatalf("stale login status %d, cookie present %t", code, pending.cookie != "")
+		}
+		pending.want(401, "GET", "/api/session", "")
+		control.want(200, "GET", "/api/session", "")
+		admin.want(200, "GET", "/api/session", "")
+		pending.want(200, "POST", "/api/session", body(target))
+		pending.want(200, "GET", "/api/session", "")
+	})
 }
 
 type delayedBody struct {
