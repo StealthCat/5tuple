@@ -10,7 +10,7 @@ A group requires the same source ID, IP family, focus address and port, peer add
 
 Observation time includes the start and excludes the end, to nanoseconds. Counts use unique record IDs, conflicting repeats reject the snapshot. Reported decimal deltas sum as integers without scaling or substituting totals. Missing counters stay unknown. Percentages truncate to hundredths of a percent and use reported totals across grouped rows only. A missing or zero denominator has no share.
 
-Each search checks access before each page, with up to 25 explicit pages of 200 records. Partial coverage and further pages limit conclusions. Refresh starts a fresh snapshot. Page departure, access failure, expiry or handoff clearing discards the previous results. Revocation is detected on the next check or shell clear.
+Each search checks access before each page, with up to 25 explicit pages of 200 records. Partial coverage and further pages limit conclusions. Refresh starts a fresh snapshot. Page departure, access failure, expiry or handoff clearing discards the previous results. The visible live page also rechecks access every 30 seconds with the session check and on return to the tab, including for paused ranges. These checks request no flow rows and send no session activity. A failed access check hides the form and offers a manual retry with the same endpoint and range. Withdrawal clears the selection and cancels pending work.
 
 Peer detail pages through 10 groups at a time and each open group shows up to 20 contributors per page. First, Previous, Next and Last move within the loaded snapshot. Changing peer or leaving the page discards local positions. The broader search stays above these controls.
 
@@ -25,6 +25,10 @@ node --require ./dashboard/tests/offline.js dashboard/features/conversations/tes
 
 Append `--update` to the second command to regenerate [desktop](screenshots/1440.png) and [phone](screenshots/390.png) captures.
 
-## Pending shared registration
+## Live registration
 
-Load conversations.css and then model.js and conversations.js after FlowApi, FlowHandoff and FlowFilters. Keep preview.html and tests out of the shell. Instantiate `FlowConversations.create(host, {api, handoff, investigate})` once with the live shell's shared handoff and broader Flows callback. Call `draw(view, shownEnd)` with the server-derived end minute and `leave()` on departure. The shell owns navigation, refresh and sign-out clearing. The dashboard runner entry uses `{ name: 'conversations', dir: 'features/conversations', unit: 'model.test.js', capture: 'flag' }` during the coordinated #1 pass.
+Open Conversations between Networks and Alerts in the live shell. Choose a single endpoint or bring one from Investigate. The page checks access before showing the form and again before each read. The shell owns the range, refresh, selection and sign-out clearing. The preview and its fixtures stay outside the live page.
+
+An expired or repeated cursor clears the result. A timeout and a service refusal have separate messages. A 503 can occur during the access check before any flow query. For a flow query it can also mean unavailable storage or a range above the 50,000-event pre-filter limit. Neither error triggers a shorter search. Change the range explicitly to narrow it.
+
+The dashboard unit and browser runners include this feature. The browser suite also exercises the live shell with intercepted requests at 320, 390, 960, 961 and 1440 pixels. The live account suite holds a flow reply through cross-tab sign-out.

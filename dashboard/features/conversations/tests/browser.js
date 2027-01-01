@@ -6,6 +6,7 @@ const { resolve } = require('node:path');
 (async () => {
   const browser = await chromium.launch();
   try {
+    await require('./live.js')(browser);
     for (const width of [320, 390, 768, 1440]) {
       const page = await browser.newPage({
         offline: true,
