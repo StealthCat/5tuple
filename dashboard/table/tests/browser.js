@@ -74,6 +74,93 @@ const url = pathToFileURL(path.join(root, 'index.html')).href;
     assert.equal(await page.locator('[aria-sort]').getAttribute('aria-sort'), 'ascending');
     await page.keyboard.press('Enter');
     assert.deepEqual(await names(), before);
+    // Next and Previous focus the first device. It has to be in the page's view, with room for its outline, and not covered.
+    const focused = () => page.evaluate(() => {
+      const el = document.activeElement, wrap = document.querySelector('.fw-table-wrap');
+      const r = el.getBoundingClientRect(), w = wrap.getBoundingClientRect(), style = getComputedStyle(el);
+      const ring = Math.max(0, 3 + (parseFloat(style.outlineOffset) || 0)); // the offset is set only while the outline shows
+      const room = Math.max(ring, el === wrap ? 0 : 5);
+      return {
+        first: el === document.querySelector('.name'),
+        room: r.height > 20 && r.top - room >= 0 && r.bottom + room <= innerHeight && r.left - room >= 0 && r.right + room <= innerWidth &&
+          (el === wrap || r.top - room >= w.top && r.bottom + room <= w.bottom),
+        reached: [[.5, .5], [.02, .1], [.98, .1], [.02, .9], [.98, .9]].every(([x, y]) =>
+          el.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y))),
+        outlined: el.matches(':focus-visible') && style.outlineStyle === 'solid' && parseFloat(style.outlineWidth) === 3
+      };
+    });
+    const pageY = () => page.evaluate(() => Math.round(scrollY));
+    const turned = text => page.waitForFunction(text => document.querySelector('[role=status]').textContent.startsWith(text) &&
+      !document.querySelector('.fw-table-wrap').inert, text);
+    const unseen = [];
+    for (const [width, height, rows] of [[316, 221, ''], [316, 221, 'compact'], [390, 844, ''], [1440, 960, '']]) {
+      await page.setViewportSize({ width, height });
+      if (rows) await page.click('#density');
+      for (const how of ['keyboard', 'pointer', 'partly cut']) {
+        for (const [key, range] of [['next', '101–200 of'], ['prev', '1–100 of']]) {
+          const button = page.locator('#' + key);
+          await button.scrollIntoViewIfNeeded();
+          if (how !== 'pointer') await button.focus();
+          if (how === 'partly cut') await page.evaluate(() => scrollBy(0, document.querySelector('.name').getBoundingClientRect().top + 10));
+          const from = await pageY(), spot = await button.boundingBox();
+          if (how === 'pointer') await page.mouse.click(spot.x + spot.width / 2, spot.y + spot.height / 2);
+          else await page.keyboard.press('Enter');
+          await turned(range);
+          const now = await focused();
+          if (how === 'pointer') delete now.outlined; // the browser decides after a click
+          if (height > 800 && how !== 'partly cut') now.still = await pageY() === from;
+          const wrong = Object.keys(now).filter(k => !now[k]);
+          if (wrong.length) unseen.push([width, height, rows, how, key, wrong].filter(String).join(' '));
+        }
+      }
+      if (rows) await page.click('#density');
+    }
+    // A page that is late or fails: the message and the focused region show. Focus that has moved on stays, and so does the page.
+    for (const [width, height] of [[316, 221], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      for (const [ends, moved] of [['fails', false], ['empty', false], ['fails', true], ['loads', true]]) {
+        await page.reload();
+        await first.waitFor();
+        await page.evaluate(ends => {
+          const read = localPages(rows, columns, 100);
+          return investigationTable(document.querySelector('.investigation'), columns, async query => {
+            if (query.cursor == null) return read(query);
+            await new Promise(resolve => { window.answer = resolve; });
+            if (ends === 'fails') throw new Error('synthetic');
+            return ends === 'empty' ? { rows: [], start: 0, total: 0, prev: null, next: null } : read(query);
+          });
+        }, ends);
+        await page.focus('#next');
+        await page.keyboard.press('Enter');
+        if (moved) await page.focus('#filter');
+        const from = await pageY();
+        await page.evaluate(() => window.answer());
+        await turned({ fails: 'Could not load rows.', empty: 'No matching rows', loads: '101–200 of' }[ends]);
+        let now;
+        if (moved) {
+          now = { filter: await page.evaluate(() => document.activeElement.id === 'filter'), still: await pageY() === from };
+        } else {
+          const { first: device, ...rest } = await focused();
+          now = { ...rest, region: !device && await page.evaluate(() => document.activeElement.matches('.fw-table-wrap')),
+            message: await page.locator('[role=status]').evaluate(el => {
+              const r = el.getBoundingClientRect();
+              return r.top >= 0 && r.bottom <= innerHeight && el.contains(document.elementFromPoint(r.left + 5, r.top + 5));
+            }),
+            heads: await page.locator('thead button').count() === (ends === 'empty' ? 7 : 0) };
+        }
+        const wrong = Object.keys(now).filter(k => !now[k]);
+        if (wrong.length) unseen.push([width, height, ends, moved ? 'after focus moved' : '', wrong].filter(String).join(' '));
+        if (ends === 'fails' && !moved) { // a later success leaves no trace of the failure
+          await page.fill('#filter', 'Office PC');
+          await turned('1–100 of');
+          assert.equal(await page.locator('.fw-table-wrap').evaluate(el => el.style.minHeight), '');
+        }
+      }
+    }
+    assert.deepEqual(unseen, []);
+    await page.setViewportSize({ width: 768, height: 900 });
+    await page.reload();
+    await first.waitFor();
     await page.fill('#filter', 'Office PC');
     await page.click('#next');
     const target = page.locator('.name').nth(40);
