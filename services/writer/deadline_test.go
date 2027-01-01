@@ -31,6 +31,7 @@ type standIn struct {
 	passed   time.Duration // the monotonic clock
 	since    time.Time     // when storage was enabled
 	disabled bool
+	lastRun  time.Duration // how long ago maintenance ran
 	rawHours int
 	inserts  []string // bodies, one per try
 	// insert decides the outcome of try n, counted from 1. It may move the clocks.
@@ -85,7 +86,7 @@ func startStandIn(t *testing.T) *standIn {
 		case strings.Contains(sql, "flowwatch.policy"):
 			fmt.Fprintf(w, `{"revision":1,"enabled":%t,"since":%d,"changed":0,"raw_hours":%d,"hourly_days":30,"daily_days":30}`, !s.disabled, s.since.UnixMilli(), s.rawHours)
 		case strings.Contains(sql, "flowwatch.maintenance"):
-			fmt.Fprintf(w, `{"at":%d}`, s.now.UnixMilli())
+			fmt.Fprintf(w, `{"at":%d}`, s.now.Add(-s.lastRun).UnixMilli())
 		default:
 			fmt.Fprint(w, `{"until":0}`)
 		}
@@ -295,6 +296,7 @@ func TestBlockedInputEndsAtDeadline(t *testing.T) {
 	w := s.writer(t)
 	w.queue.limit, w.block = 1, true
 	began := time.Now()
+	w.mono = func() time.Duration { return time.Since(began) }
 	if err := w.read(context.Background(), strings.NewReader(s.flow(1, 0)+s.flow(2, 59500*time.Millisecond))); err != nil {
 		t.Fatal(err)
 	}
