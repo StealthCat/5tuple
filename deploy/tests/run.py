@@ -7,6 +7,7 @@ Every scenario has its own Compose project, volumes, addresses and secrets, and 
 """
 import argparse
 import http.client
+import io
 import json
 import os
 import re
@@ -35,8 +36,14 @@ FIELDS = [(8, 4), (12, 4), (7, 2), (11, 2), (4, 1), (1, 8)]
 DETAIL_ONLY = {"clickhouse", "migrate", "provision", "maintain", "writer", "enable", "disable", "verify-gateway", "unverify-gateway"}
 
 
-def sh(*cmd, ok=True, **kw):
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=150, **kw)
+def sh(*cmd, ok=True, phase=None, timeout=150, **kw):
+    """Pass secrets as input only. With a phase, a failure says just that and the exit code, not what the command was or printed."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, **kw)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{phase or ' '.join(cmd[:12])}: not done after {timeout} s") from None
+    if ok and r.returncode and phase:
+        raise RuntimeError(f"{phase}: exit {r.returncode}")
     if ok and r.returncode:
         raise RuntimeError(f"{' '.join(cmd[:12])}: exit {r.returncode}\n{r.stdout[-1500:]}{r.stderr[-1500:]}")
     return r
@@ -52,12 +59,19 @@ def until(test, seconds=20, pause=.2):
 
 
 class Checks:
-    def __init__(self, name):
-        self.name, self.count, self.failed, self.skipped, self.start = name, 0, 0, [], time.monotonic()
+    def __init__(self, name, out=None):
+        self.name, self.count, self.failed, self.skipped, self.start, self.out = name, 0, 0, [], time.monotonic(), out
+
+    def guard(self, work):
+        """A broken scenario must not hide the others."""
+        try:
+            work()
+        except Exception as e:
+            self.true(f"stopped by {type(e).__name__}", False, str(e))
 
     def skip(self, what):
         self.skipped.append(what)
-        print(f"SKIP {self.name} {what}", flush=True)
+        print(f"SKIP {self.name} {what}", file=self.out, flush=True)
 
     def same(self, what, got, want):
         self.true(what, got == want, got, f"expected {want!r}")
@@ -66,7 +80,7 @@ class Checks:
         self.count += 1
         self.failed += not passed
         note = "" if passed and len(str(notes)) > 200 else " ".join(map(str, notes if not passed else notes[:1]))
-        print(f"{'ok  ' if passed else 'FAIL'} {self.name} {time.monotonic() - self.start:5.1f}s {what}: {note}", flush=True)
+        print(f"{'ok  ' if passed else 'FAIL'} {self.name} {time.monotonic() - self.start:5.1f}s {what}: {note}", file=self.out, flush=True)
 
 
 class Stack:
@@ -94,6 +108,13 @@ class Stack:
             files += ["-f", DEPLOY + "/compose.detail.yaml"]
         env = {k: v for k, v in os.environ.items() if not k.startswith("FLOWWATCH_")} | self.env
         return sh("docker", "compose", "--env-file", "/dev/null", "-p", self.project, *files, *cmd, env=env, **kw)
+
+    def sql(self, user, secret, query, ok=True):
+        """Asks the database as one account. The password goes through standard input to a short-lived file in the container's memory."""
+        with open(f"{self.dir}/secrets/{secret}") as f:
+            login = f"header = X-ClickHouse-User: {user}\nheader = X-ClickHouse-Key: {f.read().strip()}\n"
+        return self.dc("exec", "-T", "clickhouse", "sh", "-c", 'umask 077; f=$(mktemp) || exit; trap "rm $f" EXIT; cat > "$f"; wget -qO- --config="$f" "$@"', "wget", "--ca-certificate=/run/secrets/store_ca", "--post-data", query,
+                       "https://clickhouse:8443/", input=login, ok=ok, phase="database query")
 
     def name(self, service):
         return f"{self.project}-{service}-1"
@@ -249,6 +270,11 @@ def merged(stack, detail):
 
 def settings(c, _):
     """The files themselves, and settings that must stop everything before it starts."""
+    for end, want in (("exit 3", "query: exit 3"), ("exec sleep 9", "query: not done after 1 s")):
+        marker, out = os.urandom(16).hex(), io.StringIO()
+        Checks("x", out).guard(lambda: sh("sh", "-c", 'read x; echo "$x"; echo "$x" >&2; ' + end, marker, input=marker + "\n", phase="query", timeout=1))
+        text = out.getvalue()
+        c.same("a failed command with a secret reports only " + want, (marker in text, text.strip().endswith("stopped by RuntimeError: " + want)), (False, True))
     s = Stack(5, True, c)
     try:
         for detail in (False, True):
@@ -535,9 +561,7 @@ def detail(c, number):
         s.expect_flows("details, exact and only from after enabling", span(now))
 
         # One account per program
-        sql = "wget -qO- --ca-certificate=/run/secrets/store_ca --header \"X-ClickHouse-User: $0\" --header \"X-ClickHouse-Key: $(cat /run/secrets/$1)\" --post-data \"$2\" https://clickhouse:8443/"
-        reader = lambda q: s.dc("run", "--rm", "-T", "--no-deps", "--entrypoint", "sh", "-u", "65531", "-v", s.dir + "/secrets/store_read_flows:/run/secrets/reader:ro",
-                                "provision", "-c", sql, "fw_read_flows", "reader", q, ok=False)
+        reader = lambda q: s.sql("fw_read_flows", "store_read_flows", q, ok=False)
         c.same("the reading account reads", reader("SELECT 1").stdout, "1\n")
         c.true("and cannot delete, create or open files", not any(reader(q).returncode == 0 for q in
                ("DROP DATABASE flowwatch", "CREATE USER x", "SELECT * FROM file('/etc/passwd')", "CREATE TABLE default.x (a Int8) ENGINE=Memory")))
@@ -622,10 +646,18 @@ def gateway(c, number):
     s = Stack(number, True, c)
 
     def ask(query):
-        with open(s.dir + "/secrets/store_admin") as f:
-            key = f.read().strip()
-        return s.dc("exec", "-T", "clickhouse", "wget", "-qO-", "--ca-certificate=/run/secrets/store_ca", "--header", "X-ClickHouse-User: admin",
-                    "--header", "X-ClickHouse-Key: " + key, "--post-data", query, "https://localhost:8443/").stdout.split()
+        return s.sql("admin", "store_admin", query).stdout.split()
+
+    def arguments():
+        """Of every process on this host, containers included."""
+        text = b""
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    text += f.read()
+            except OSError:
+                pass  # it has ended
+        return text
 
     def stored():
         """Rows in the tables themselves, also those that reads hide."""
@@ -653,6 +685,14 @@ def gateway(c, number):
         time.sleep(11)  # one more maintenance run, which is when totals would be stored
         c.same("totals stored without verification", stored(), ["0", "0"])
         c.same("the unverified exporter's are only calculated", totals(), [none, none, *first])
+
+        with ThreadPoolExecutor() as pool, open(s.dir + "/secrets/store_admin", "rb") as f:
+            slow, key, seen = pool.submit(ask, "SELECT sleep(2) AS probe"), f.read().strip(), []
+            while not slow.done():
+                seen.append(arguments())
+                time.sleep(.1)
+        c.same("these queries show in process arguments, their password does not",
+               (any(b"https://clickhouse:8443/" in x and b"AS probe" in x for x in seen), any(key in x for x in seen)), (True, False))
 
         good = dict(s.env)
         for change in ({"FLOWWATCH_DETAIL_STORAGE": "off"}, {"FLOWWATCH_FLOW_OUTPUT": "off"}):
@@ -815,10 +855,7 @@ def main():
     def one(name):
         c = Checks(name)
         results.append(c)
-        try:
-            SCENARIOS[name][0](c, SCENARIOS[name][1])
-        except Exception as e:  # a broken scenario must not hide the others
-            c.true(f"stopped by {type(e).__name__}", False, str(e))
+        c.guard(lambda: SCENARIOS[name][0](c, SCENARIOS[name][1]))
     threads = [threading.Thread(target=one, args=(x,)) for x in chosen]
     for t in threads:
         t.start()
