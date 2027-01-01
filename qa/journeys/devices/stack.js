@@ -21,19 +21,29 @@ function events(from, to) {
   return list;
 }
 
+// Runs every step, also after one failed, and then says which ones did.
+async function teardown(steps, first = null) {
+  const failed = [];
+  for (const [name, run] of steps) try { await run(); } catch (e) { failed.push(`${name}: ${String(e.message).split('\n')[0]}`); }
+  if (failed.length) throw new Error([first && String(first.message).split('\n')[0], 'teardown failed: ' + failed.join('; ')].filter(Boolean).join('; '));
+  if (first) throw first;
+}
+
 async function start() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), '5tuple-devices-')), admin = secret(), reader = secret(), password = secret(), [db, web] = [await port(), await port()];
-  const name = '5tuple-devices-' + randomBytes(4).toString('hex'), url = 'http://127.0.0.1:' + db, file = f => path.join(dir, f);
-  let api = null;
-  const stop = async () => { api?.kill('SIGKILL'); try { sh('docker', ['rm', '-f', '-v', name]); } catch { /* never started */ } fs.rmSync(dir, { recursive: true, force: true }); };
+  const url = 'http://127.0.0.1:' + db, file = f => path.join(dir, f);
+  let api = null, id = null, built = null; // the container is only ever addressed by the id that this run got for it
+  const end = signal => new Promise(done => { if (!api || api.exitCode !== null || api.signalCode !== null) return done(); api.once('exit', done); api.kill(signal); });
+  const stop = first => teardown([['service', () => end('SIGKILL')], ['builds', () => built], ['container', () => { if (id) sh('docker', ['rm', '-f', '-v', id]); }], ['folder', () => fs.rmSync(dir, { recursive: true, force: true })]], first);
   try {
     fs.chmodSync(dir, 0o700);
-    sh('docker', ['run', '-d', '--name', name, '--memory', '2g', '-p', `127.0.0.1:${db}:8123`, '-v', path.join(ROOT, 'storage/clickhouse/server/flowwatch.xml') + ':/etc/clickhouse-server/config.d/flowwatch.xml:ro',
-      '-e', 'CLICKHOUSE_USER=test_admin', '-e', 'CLICKHOUSE_PASSWORD', '-e', 'CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1', IMAGE], { env: { ...process.env, CLICKHOUSE_PASSWORD: admin } });
+    id = sh('docker', ['create', '--label', '5tuple-devices', '--memory', '2g', '-p', `127.0.0.1:${db}:8123`, '-v', path.join(ROOT, 'storage/clickhouse/server/flowwatch.xml') + ':/etc/clickhouse-server/config.d/flowwatch.xml:ro',
+      '-e', 'CLICKHOUSE_USER=test_admin', '-e', 'CLICKHOUSE_PASSWORD', '-e', 'CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1', IMAGE], { env: { ...process.env, CLICKHOUSE_PASSWORD: admin } }).trim();
+    if (!/^[0-9a-f]{64}$/.test(id)) { id = null; throw new Error('docker gave no container id'); }
+    sh('docker', ['start', id]);
     // Built while the database starts.
     const build = (out, dir, pkg) => new Promise((ok, no) => execFile('go', ['build', '-o', file(out), pkg], { cwd: path.join(ROOT, dir) }, e => e ? no(e) : ok()));
-    const built = Promise.all([build('history', 'services/summary', './cmd/flowwatch-history'), build('accounts', 'api', './auth/cmd/flowwatch-accounts'), build('api', 'api', './cmd/flowwatch-api')]);
-    built.catch(() => {}); // awaited below
+    built = Promise.allSettled([build('history', 'services/summary', './cmd/flowwatch-history'), build('accounts', 'api', './auth/cmd/flowwatch-accounts'), build('api', 'api', './cmd/flowwatch-api')]);
     const sql = async q => { const r = await fetch(url, { method: 'POST', body: q, headers: { Authorization: 'Basic ' + Buffer.from('test_admin:' + admin).toString('base64') } }); if (!r.ok) throw new Error('database refused a statement'); return (await r.text()).trim(); };
     const database = async () => { for (let i = 0; i < 240; i++) { if (await sql('SELECT 1').catch(() => '') === '1') return; await sleep(250); } throw new Error('database did not start'); };
     await database();
@@ -51,7 +61,7 @@ async function start() {
         family: e.src.includes(':') ? 6 : 4, src_addr: v6(e.src), dst_addr: v6(e.dst), protocol: e.protocol, src_port: 50000 + i, dst_port: 443, bytes_delta: e.bytes?.toString() ?? null, packets_delta: e.packets, direction: 'ingress' });
     }).join('\n'));
 
-    await built;
+    for (const b of await built) if (b.status === 'rejected') throw b.reason;
     sh(file('history'), ['ingest', '-db', file('history.db'), '-source', SOURCE, '-retain', '24h'], { input: Array.from({ length: 111 }, (_, i) => JSON.stringify({ schema: 1, end_utc: iso(now - (110 - i) * MIN).slice(0, 19) + 'Z', seconds: 60, datagrams: 22, rejected: 0, invalid: 0,
       missing_template: 0, templates: 3, options: 1, records: 20, ipv4: 17, ipv6: 3, vlan: 0, interfaces: 20, sampling: 1, octets: 532400 })).join('\n') + '\n' });
     sh('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', '/CN=trial', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', file('key.pem'), '-out', file('cert.pem')]);
@@ -60,16 +70,16 @@ async function start() {
     const origin = 'https://127.0.0.1:' + web;
     // Without detail the same accounts and history are served in the aggregate-only setup.
     const serve = async detail => {
-      if (api) { const gone = new Promise(r => api.once('exit', r)); api.kill('SIGTERM'); await gone; }
+      await end('SIGTERM');
       api = spawn(file('api'), ['-listen', '127.0.0.1:' + web, '-cert', file('cert.pem'), '-key', file('key.pem'), '-accounts', file('accounts.json'), '-history', file('history.db'), '-source', SOURCE, '-summary-retention', '24h', ...detail ? ['-detail-url', url, '-detail-retention', '24h'] : []],
         { cwd: path.join(ROOT, 'api'), env: { PATH: process.env.PATH, ...detail && { FLOWWATCH_FLOW_OUTPUT: 'on', FLOWWATCH_DETAIL_STORAGE: 'on', FLOWWATCH_READ_USER: 'test_reader', FLOWWATCH_READ_PASSWORD: reader } }, stdio: ['ignore', fs.openSync(file('api.log'), 'a'), fs.openSync(file('api.log'), 'a')] });
       for (let i = 0; i < 100; i++) { if (await new Promise(r => { const s = net.connect(web, '127.0.0.1', () => { s.destroy(); r(true); }).on('error', () => r(false)); })) return; await sleep(100); }
       throw new Error('service did not start');
     };
     await serve(true);
-    return { origin, password, from, to, events: seeded, stop, serve, log: () => fs.readFileSync(file('api.log'), 'utf8'),
+    return { origin, password, from, to, events: seeded, stop: () => stop(), serve, log: () => fs.readFileSync(file('api.log'), 'utf8'),
       withdraw: () => sql('INSERT INTO flowwatch.policy VALUES (2,false,now(),now(),24,3,3)'), stored: async () => +await sql('SELECT count() FROM flowwatch.events'),
-      database: { pause: () => sh('docker', ['pause', name]), unpause: () => sh('docker', ['unpause', name]), stop: () => sh('docker', ['stop', '-t', '5', name]), start: async () => { sh('docker', ['start', name]); await database(); } } };
-  } catch (e) { await stop(); throw e; }
+      database: { pause: () => sh('docker', ['pause', id]), unpause: () => sh('docker', ['unpause', id]), stop: () => sh('docker', ['stop', '-t', '5', id]), start: async () => { sh('docker', ['start', id]); await database(); } } };
+  } catch (e) { return stop(e); }
 }
-module.exports = { start, HOST, EARLY, LATE, ROOT, sleep };
+module.exports = { start, teardown, HOST, EARLY, LATE, ROOT, sleep };

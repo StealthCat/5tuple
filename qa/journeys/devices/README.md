@@ -6,21 +6,34 @@ Checks the Devices page of the live shell with the real `flowwatch-api`, real si
 node qa/journeys/devices/run.js            # about 30 seconds after the first build
 node qa/journeys/devices/run.js --update   # also writes the screenshots
 node qa/journeys/devices/run.js --dashboard DIR   # check another copy of dashboard/, for planted faults
+node qa/journeys/devices/controls.js       # shows that failures are noticed and cleaned up. No Docker needed
 ```
 
-It needs Docker, Go, OpenSSL, Node 22 and Playwright with Chromium. It starts its own database, accounts, certificate and services on free loopback ports, and removes them at the end, also after a failure. If the script itself is killed, remove the container and the folder in the temporary directory whose names start with `5tuple-devices-`. Don't run it next to other Docker work on the same machine: a full cleanup elsewhere (#160) would remove its database.
+It needs Docker, Go, OpenSSL, Node 22 and Playwright with Chromium. It starts its own database, accounts, certificate and services on free loopback ports, and removes them at the end, also after a failure. It removes only the container whose id it got itself. A failed teardown fails the run and says what is left. If the script itself is killed, remove the container with the label `5tuple-devices` and the folder in the temporary directory whose name starts with `5tuple-devices-`. Don't run it next to other Docker work on the same machine: a full cleanup elsewhere (#160) would remove its database.
 
 Each check runs at 1280 and 390 px. Statuses, messages and private content are separate assertions.
 
 | Part | What is checked |
 |---|---|
 | Exact range | One fixed range of 37 minutes in the address and in every detail request. Events one millisecond before the start and exactly at the end are left out. Those at the start and one millisecond before the end count |
-| Contributors | Records, bytes, packets and peers of every address, and the peers, protocols and directions of one address, equal the list of seeded events in `stack.js`. They are never compared with a database query. Missing bytes are not zero, and sums beyond 64 bits are exact. The one minute without events is unknown, not zero |
+| Contributors | Records, bytes, packets and peers of every address, and the peers, protocols and directions of one address, equal the list of seeded events in `stack.js`. They are never compared with a database query. Missing bytes are not zero, and sums beyond 64 bits are exact. Every minute of the timeline too: the one minute without any event is unknown, and a minute without this address is zero |
 | Navigation | The address and range reach the flow explorer, and Back and Forward return to the same address |
 | 504, 503 | The database container is paused, then stopped, then started again |
 | 401, 403 | A role is taken away, which ends the session. A viewer signs in, and also asks the service directly |
 | Late answer | A real answer with addresses is held while the person signs out in another tab, or loses the role. It arrives on the old page afterwards |
-| Withdrawal | A policy row switches detail off while an address is open and the events are still stored. Then the service runs without detail. History is checked after both |
+| Withdrawal | A policy row switches detail off while an address is open and the events are still stored. Then the service runs without detail. Back to the entry of the open address is checked after both |
+
+## Known gaps
+
+The last line counts them apart from passed and failed checks. Each prints `GAP` with its issue. It turns into a passed check once fixed, and into a failure if it changes into anything else.
+
+| Gap | Issue |
+|---|---|
+| After the stored policy withdraws detail, the service still says that detail is available | #173 |
+| A paused page with a valid session keeps the open address and its peers | #180, needs #173 |
+| Back to an open address shows "0 records" and "Not seen" although nothing is known | #180 |
+
+Once #173 is fixed, the page will no longer ask for records after the withdrawal. The two steps after it expect those answers, so they need a change then.
 
 ## Limits
 
