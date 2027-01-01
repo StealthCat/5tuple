@@ -148,7 +148,7 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       const anchors = new Set(fixtures.GUIDE); // the runner's copy has no docs folder, so the unit test reads the guide
       for (const name of ['idle', 'stale', 'failing', 'wrongsender', 'norecords', 'contradictory']) {
         const t = await open({ name }); assert.match(await t.text('.he-lead'), /Next checks/, name);
-        for (const a of await t.page.$$eval('#page a[target]', n => n.map(a => [a.href, a.rel]))) { const [base, part] = a[0].split('#'); assert.equal(base, 'https://github.com/StealthCat/FlowWatch/blob/main/docs/pilot.md'); assert.ok(anchors.has(part), part); assert.match(a[1], /noreferrer/); }
+        for (const a of await t.page.$$eval('#page a[target]', n => n.map(a => [a.href, a.rel]))) { const [base, part] = a[0].split('#'); assert.equal(base, 'https://github.com/StealthCat/5tuple/blob/main/docs/pilot.md'); assert.ok(anchors.has(part), part); assert.match(a[1], /noreferrer/); }
         assert.doesNotMatch(await t.text(), /\b(restart|stop|change|remove|repoint) (the|your) (gateway|export|existing)/i);
       }
     }],

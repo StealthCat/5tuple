@@ -3,7 +3,7 @@
 const FlowHealth = (() => {
   'use strict';
   const H = HealthModel, O = OverviewModel, UI = FlowUI, F = FlowUI.format;
-  const GUIDE = 'https://github.com/StealthCat/FlowWatch/blob/main/docs/pilot.md';
+  const GUIDE = 'https://github.com/StealthCat/5tuple/blob/main/docs/pilot.md';
 
   function el(tag, cls, ...children) {
     const n = document.createElement(tag);
