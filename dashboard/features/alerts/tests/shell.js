@@ -19,16 +19,17 @@ const REQUESTS = {
 module.exports = async ({ browser, contrast, only, update, shots }) => {
   async function visit({ role = 'admin', on = true, page: start = 'alerts', signedIn = true, edit, hash = '&minutes=1440&zone=UTC', ...options } = {}) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options });
-    const s = Object.assign(service(role), { on, edit, signedIn, now: T0, calls: [], problems: [] });
+    const s = Object.assign(service(role), { on, edit, signedIn, now: T0, calls: [], problems: [], open: 0 }); // open: answers still on their way
+    const settled = async () => { for (let quiet = 0, i = 0; quiet < 2; i++) { if (i > 800) throw new Error('Requests never ended'); quiet = s.open ? 0 : quiet + 1; await pause(10); } };
     await context.route('**/*', async route => {
       const q = route.request(), u = new URL(q.url());
       if (u.origin !== ORIGIN) { s.problems.push('request to ' + u.origin); return route.abort(); }
       if (!u.pathname.startsWith('/api/')) { const f = path.join(root, u.pathname); return fs.existsSync(f) ? route.fulfill({ contentType: TYPES[path.extname(f)], body: fs.readFileSync(f) }) : route.fulfill({ status: 404 }); }
-      const body = q.postDataJSON(); s.calls.push(q.method() + ' ' + u.pathname);
+      const body = q.postDataJSON(); s.calls.push(q.method() + ' ' + u.pathname); s.open++;
       const a = await s.edit?.(u.pathname, body) ?? (u.pathname.startsWith('/api/alerts') ? await s.answer(u.pathname, body, s)
         : !s.signedIn ? [401, { error: 'sign_in_required' }] : u.pathname.startsWith('/api/v1/') ? [200, reads(u.pathname, body, s.now)]
           : [200, { name: 'synthetic', role, permissions: ['read_summary'], idle_ends_utc: new Date(s.now + 1800000).toISOString(), ends_utc: '2026-12-02T02:00:00Z' }]);
-      await route.fulfill({ status: a[0], contentType: 'application/json', body: a[1] ? JSON.stringify(a[1]) : '' }).catch(() => {});
+      await route.fulfill({ status: a[0], contentType: 'application/json', body: a[1] ? JSON.stringify(a[1]) : '' }).catch(() => {}); s.open--;
     });
     context.setDefaultTimeout(8000);
     const p = await context.newPage(); await p.clock.install({ time: s.now });
@@ -36,7 +37,7 @@ module.exports = async ({ browser, contrast, only, update, shots }) => {
     await p.goto(SHELL + '#page=' + start + hash);
     const t = { p, s, context, text: () => p.innerText('#alerts'), count: call => s.calls.filter(c => c === call).length, focus: () => p.evaluate(() => document.activeElement.dataset.key ?? document.activeElement.id),
       says: re => until(async () => re.test(await p.innerText('#alerts')), String(re)), go: name => p.click('.fw-nav [data-page=' + name + ']'),
-      async pass(seconds) { for (let left = seconds; left > 0; left -= 5) { const step = Math.min(left, 5) * 1000; s.now += step; await p.clock.runFor(step); await pause(10); } },
+      async pass(seconds) { for (let left = seconds; left > 0; left -= 5) { const step = Math.min(left, 5) * 1000; s.now += step; await p.clock.runFor(step); await settled(); } }, // the clock waits for answers on their way,
       hold(path) { let free; const arrived = new Promise(seen => { s.edit = (at, body) => { if (at !== path) return; s.edit = null; seen(); return new Promise(go => { free = a => go(a); }); }; }); return { arrived, free: a => free(a) }; }, // null: the usual answer, made when it is let go
       fits: async what => assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('dialog[open]')].every(d => d.scrollWidth <= d.clientWidth + 1)), what + ' overflows') };
     if (start === 'alerts' && on && signedIn && !edit) await p.waitForSelector('.al-row');
@@ -72,7 +73,7 @@ module.exports = async ({ browser, contrast, only, update, shots }) => {
         const t = await open({ hash: '&minutes=1440&zone=Europe%2FBerlin' }), p = t.p; await p.evaluate(() => FlowLive.handoff.set({ filter: { address: ['192.0.2.14'] }, reason: 'older' }, { replace: true }));
         await p.selectOption('#al-show', show); await p.click('.al-row:has-text("' + kind + '")'); const before = p.url(); await p.click('[data-key=pivot]'); await p.waitForSelector('#' + (page === 'overview' ? page : 'health') + ':not([hidden])');
         assert.match(new URL(p.url()).hash, new RegExp('^#page=' + page + '&minutes=\\d+&zone=Europe%2FBerlin&end=\\d{8}$')); assert.equal(await t.focus(), 'title'); assert.equal(await p.textContent('#alerts'), '');
-        const now = await p.evaluate(() => FlowLive.handoff.get()); assert.deepEqual([now.filter, now.reason], [{ address: ['192.0.2.14'] }, '']); assert.match(t.s.calls.join(), /windows/);
+        const now = await p.evaluate(() => FlowLive.handoff.get()); assert.deepEqual([now.filter, now.reason], [{ address: ['192.0.2.14'] }, '']); await until(() => /windows/.test(t.s.calls.join()), 'charts');
         assert.doesNotMatch(await p.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state, document.cookie, location.href])), /0{10}|192\.0\.2/);
         await p.goBack(); await p.waitForSelector('.al-detail'); assert.equal(p.url(), before); assert.equal(await p.inputValue('#al-show'), show); assert.match(await p.innerText('.al-detail'), new RegExp(kind)); await p.goForward(); await p.waitForSelector('#alerts', { state: 'hidden' });
       }
