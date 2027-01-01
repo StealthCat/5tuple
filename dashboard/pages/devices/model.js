@@ -53,8 +53,8 @@ const DevicesModel = (() => {
   }
 
   // How much of a range is known: 'none', 'part' or 'all'. Only with 'all' is nothing seen the same as no traffic.
-  // The newest minute that is still on its way does not count as a missing part.
-  const known = coverage => coverage.state === 'none' ? 'none' : coverage.reasons.some(x => x !== 'not_yet') ? 'part' : 'all';
+  // Time that is still on its way is not known yet, and neither is a start that is no longer kept. The chart handles the newest minute by itself.
+  const known = (coverage, range) => coverage.state === 'none' ? 'none' : coverage.state === 'complete' && !coverage.reasons.length && !range.shortened ? 'all' : 'part';
 
   // The exact range for every request of a view, so the numbers on it agree. {problem} if nothing can be asked.
   function range(status, from, to) {

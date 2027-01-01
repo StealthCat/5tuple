@@ -41,7 +41,7 @@ async function visit(browser, width) {
 }
 const capability = x => (op, d) => { if (op === 'status') for (const k of ['rankings', 'entities', 'flows']) d.capabilities[k] = x; };
 // The answers of an address without records, for a range that is known fully, partly or not at all.
-function quiet(state) {
+function quiet(state, { tail = 0, stale = false } = {}) { // tail: the newest minutes are still on their way
   const none = m => ({ ...m, value: null, reported_records: '0' }), side = x => ({ ...x, records: '0', bytes: none(x.bytes), packets: none(x.packets) });
   return (op, d) => {
     if (op !== 'entities/query' && op !== 'rankings/query') return;
@@ -49,8 +49,13 @@ function quiet(state) {
     else { d.items = []; d.total_keys = '0'; d.totals = { ...d.totals, records: '0', bytes: none(d.totals.bytes), packets: none(d.totals.packets) }; }
     const from = Date.parse(d.range.from_utc), to = Date.parse(d.range.to_utc), gap = (a, b) => ({ source_id: X.service()('status').data.sources[0].source_id, start_utc: new Date(a).toISOString(), end_utc: new Date(b).toISOString(), reason: 'missing' });
     d.coverage = { ...d.coverage, state, reasons: state === 'complete' ? [] : ['missing'], gaps: state === 'none' ? [gap(from, to)] : state === 'partial' ? [gap(from + 10 * MIN, from + 20 * MIN)] : [], gaps_truncated: false };
+    if (tail) { d.coverage.reasons = ['not_yet']; d.coverage.gaps = [{ ...gap(to - tail * MIN, to), reason: 'not_yet' }]; if (stale) d.freshness = { ...d.freshness, state: 'stale', newest_window_end_utc: new Date(to - tail * MIN).toISOString() }; }
   };
 }
+
+const REFUSALS = { disabled: [capability('disabled'), null, /switched off/], 'not permitted': [capability('not_permitted'), null, /don’t have access/], 403: [null, 403, /don’t have access/], 503: [null, 503, /could not be confirmed/] };
+const live = async t => { await t.p.click('#toggle'); await t.ready(); assert.doesNotMatch(t.p.url(), /end=/); };
+const minutes = async t => { for (let i = 0; i < 26; i++) { t.now += 5000; await t.p.clock.runFor(5000); await pause(15); } }; // more than two
 
 const CASES = {
   'an allowed check changes nothing, on return and every 30 seconds': async t => {
@@ -59,17 +64,36 @@ const CASES = {
     assert.equal(t.details(), d, 'no detail request'); assert.equal(t.count('session/activity'), 1, 'only the click on the address extends the session');
   },
   ...Object.fromEntries([['disabled', capability('disabled'), null, /switched off/], ['not permitted', capability('not_permitted'), null, /don’t have access/], ['unavailable', capability('unavailable'), null, /could not be confirmed/],
-    ['503', null, 503, /could not be confirmed/], ['504', null, 504, /could not be confirmed/], ['429', null, 429, /could not be confirmed/], ['500', null, 500, /could not be confirmed/], ['offline', null, 'offline', /could not be confirmed/], ['unreadable', (op, d) => { if (op === 'status') delete d.capabilities; }, null, /could not be confirmed/]
+    ['403', null, 403, /don’t have access/], ['503', null, 503, /could not be confirmed/], ['504', null, 504, /could not be confirmed/], ['429', null, 429, /could not be confirmed/], ['500', null, 500, /could not be confirmed/], ['offline', null, 'offline', /could not be confirmed/], ['unreadable', (op, d) => { if (op === 'status') delete d.capabilities; }, null, /could not be confirmed/]
   ].map(([name, edit, answer, says]) => ['status ' + name + ' clears an open address, and only a person asks again', async t => {
     await t.open(); const d = t.details(); t.edit = edit; t.answer = answer ? { status: answer } : {}; await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: says }).waitFor(); await t.clean();
     assert.doesNotMatch(await t.text(), /\d records|Showing the last data/); assert.equal(new URL(t.p.url()).hash, HASH, 'the range stays');
     t.edit = null; t.answer = {}; await t.p.clock.runFor(95000); await pause(100); assert.equal(t.details(), d, 'no detail request by itself'); await t.clean();
-    if (says.source.includes('confirmed')) { await t.p.getByRole('button', { name: 'Try again' }).click(); await t.p.locator('.dv-name').first().waitFor(); assert.equal(new URL(t.p.url()).hash, HASH); }
+    await t.p.getByRole('button', { name: 'Try again' }).click(); await t.p.locator('.dv-name').first().waitFor(); assert.equal(new URL(t.p.url()).hash, HASH);
   }])),
-  'a live range stays cleared as well, until a person asks': async t => {
-    await t.p.click('#toggle'); await t.ready(); assert.doesNotMatch(t.p.url(), /end=/); await t.open(); let d = t.details(); const pass = async () => { for (let i = 0; i < 26; i++) { t.now += 5000; await t.p.clock.runFor(5000); await pause(15); } }; await pass(); await until(() => t.details() > d, 'a live range asks each minute'); await t.ready(); // control
-    t.answer = { status: 503 }; await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: 'could not be confirmed' }).waitFor(); await t.clean(); t.answer = {}; d = t.details();
-    await pass(); assert.equal(t.details(), d, 'no detail request by itself'); await t.clean(); await t.p.getByRole('button', { name: 'Try again' }).click(); await t.p.locator('.dv-name').first().waitFor();
+  ...Object.fromEntries(Object.entries(REFUSALS).map(([name, [edit, answer, says]]) => ['live, ' + name + ': stays cleared when access is back, until a person asks', async t => {
+    await live(t); await t.open(); let d = t.details(); await minutes(t); await until(() => t.details() > d, 'a live range asks each minute'); await t.ready(); // control
+    const refuse = on => { t.edit = on ? edit : null; t.answer = on && answer ? { status: answer } : {}; }, notice = t.p.locator('.dv-lead').filter({ hasText: says }), again = t.p.getByRole('button', { name: 'Try again' });
+    refuse(true); await t.returns(); await notice.waitFor(); await t.clean(); d = t.details();
+    const stays = async () => { await minutes(t); await t.returns(); await pause(100); assert.equal(t.details(), d, 'no detail request by itself'); await t.clean(); assert.match(await t.text(), says); };
+    refuse(false); await stays();
+    await t.p.evaluate(() => FlowLive.handoff.clear()); await stays(); // another page clears the shared selection
+    refuse(true); let from = t.calls.length; await again.click(); await until(() => t.calls.slice(from).includes('status'), 'a status read'); await pause(100); assert.equal(t.details(), d, 'still refused, so nothing is asked for'); await t.clean();
+    refuse(false); await stays();
+    from = t.calls.length; await again.click(); await t.p.locator('.dv-name').first().waitFor(); const asked = t.calls.slice(from).filter(c => c === 'status' || /query$/.test(c)); assert.equal(asked[0], 'status', 'access comes first'); assert.doesNotMatch(t.p.url(), /end=/);
+  }])),
+  'live, switched off: another range asks for access first, then shows addresses': async t => {
+    await live(t); t.edit = capability('disabled'); await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: 'switched off' }).waitFor(); t.edit = null; const from = t.calls.length;
+    await t.p.click('#toggle'); await t.p.locator('.dv-name').first().waitFor(); assert.equal(t.calls.slice(from).filter(c => c === 'status' || /query$/.test(c))[0], 'status');
+  },
+  'live, switched off: Back asks for access first, then shows addresses without the old selection': async t => {
+    await live(t); await t.open(); await t.all(); await t.ready(); t.edit = capability('disabled'); await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: 'switched off' }).waitFor();
+    for (const on of [false, true]) { if (on) t.edit = null; const from = t.calls.length, d = t.details(); await (on ? t.p.goForward() : t.p.goBack()); await until(() => t.calls.slice(from).includes('status'), 'a status read'); if (on) await t.p.locator('.dv-name').first().waitFor(); else { await pause(100); assert.equal(t.details(), d); await t.clean(); }
+      assert.equal(t.calls.slice(from).filter(c => c === 'status' || /query$/.test(c))[0], 'status'); assert.equal(await t.p.locator('.dv-title').count(), 0); }
+  },
+  'live, switched off: a session that ends still leads to signing in': async t => {
+    await live(t); t.edit = capability('disabled'); await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: 'switched off' }).waitFor(); t.edit = null; const d = t.details();
+    t.answer = { status: 401, session: 401 }; await t.returns(); await t.p.locator('#main a', { hasText: 'Sign in' }).filter({ visible: true }).first().waitFor(); await t.clean(); assert.equal(t.details(), d);
   },
   'a session that ended clears the page, whichever answer comes first': async t => {
     for (const first of ['status', 'session']) {
@@ -94,10 +118,13 @@ const CASES = {
     t.hold = () => false; t.answer = {}; await t.go('collector'); await pause(100); t.held.forEach(go => go()); await pause(200); assert.equal(JSON.parse(await t.picked()).device, A); assert.equal(JSON.parse(picked).device, A); await t.go('devices'); await t.p.locator('.dv-title').waitFor(); await t.ready(); assert.match(await t.text(), PRIVATE);
   },
   'Back after access ended brings nothing': async t => { await t.open(); await t.all(); await t.ready(); t.edit = capability('disabled'); await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: 'switched off' }).waitFor(); await t.p.goBack(); await pause(200); await t.ready(); await t.clean(); assert.equal(await t.p.locator('.dv-title').count(), 0); },
-  ...Object.fromEntries([['none', 'Unknown', ['Unknown', 'Unknown'], /Nothing is known about this range/], ['partial', 'None seen', ['Not in the known part', 'Not in the known part'], /The rest is unknown/], ['complete', '0 records', ['Not seen', 'Not seen'], /fully known/]].map(([state, total, seen, says]) => ['no records, range known: ' + state, async t => {
-    await t.open(); await t.all(); await t.ready(); t.edit = quiet(state); await t.p.goBack(); await t.ready();
-    assert.equal(await t.p.textContent('.dv-one .fw-total'), total); assert.deepEqual((await t.p.locator('.dv-one dd').allTextContents()).slice(-2), seen); assert.match(await t.p.innerText('section[aria-label="Traffic"]'), says);
-    if (state !== 'complete') assert.doesNotMatch(await t.text(), /\b0 records|Not seen/);
+  ...Object.fromEntries([['none', 'none'], ['a part missing', 'partial'], ['30 stale minutes on their way', 'partial', { tail: 30, stale: true }], ['19 stale minutes on their way', 'partial', { tail: 19, stale: true }], ['19 fresh minutes on their way', 'partial', { tail: 19 }], ['the newest minute on its way', 'partial', { tail: 1 }], ['start no longer kept', 'complete', {}, true], ['all', 'complete']].map(([name, state, tail, short]) => ['no records, range known: ' + name, async t => {
+    const know = short ? 'partial' : state, [total, seen, says, cards] = { none: ['Unknown', 'Unknown', /Nothing is known about this range/, /Unknown for this range/], partial: ['None seen', 'Not in the known part', /The rest is unknown/, /No peers were seen in the part that is known.*No protocols were seen in the part that is known/s], complete: ['0 records', 'Not seen', /fully known/, /No peers were seen\..*No protocols were seen\./s] }[know];
+    const body = []; await t.open(); await t.all(); await t.ready(); const answers = quiet(state, tail); t.edit = (op, d, asked) => { if (/query$/.test(op)) body.push(asked.range); if (short && op === 'status') d.retention.detail_seconds = 2400; answers(op, d); }; await t.p.goBack(); await t.ready();
+    const say = async () => { assert.equal(await t.p.textContent('.dv-one .fw-total'), total); assert.deepEqual((await t.p.locator('.dv-one dd').allTextContents()).slice(-2), [seen, seen]); assert.match(await t.p.innerText('section[aria-label="Traffic"]'), says); assert.match(await t.text(), cards); if (know !== 'complete') assert.doesNotMatch(await t.text(), /\b0 records|Not seen|fully known/); };
+    await say(); for (const side of ['source', 'destination', 'both']) { await t.p.selectOption('#dv-side', side); await say(); }
+    const end = Math.floor(X.NOW / MIN) * MIN; assert.equal(body.length, 3); for (const r of body) { assert.equal(Date.parse(r.to_utc), end); if (!short) assert.equal(Date.parse(r.from_utc), end - 60 * MIN); } assert.equal(new URL(t.p.url()).hash, HASH, 'the range stays');
+    await t.all(); await t.ready(); assert.match(await t.p.innerText('.dv-list'), { none: /Nothing is known/, partial: /No matching traffic was seen in the part that is known/, complete: /No matching traffic was seen\./ }[know]);
   }]))
 };
 module.exports = async browser => {

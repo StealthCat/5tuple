@@ -75,10 +75,14 @@ const FlowDevices = (() => {
       const before = picked.device;
       view = { ...next };
       picked = handoff.restore();
-      if (shown && shown.key === key() && (shown.problem ? shown.problem === 'unverified' : shown.done === session.now())) return render(); // unverified: only a person asks again
+      if (shown && shown.key === key() && (cleared() || !shown.problem && shown.done === session.now())) return render();
       load();
       if (before !== picked.device) focusTop(before);
     }
+    // Access is gone or not confirmed, and the page is empty. It stays so through live minutes, until a person asks again or changes the view.
+    const cleared = () => CLEAR.includes(shown?.problem) || shown?.problem === 'unverified';
+    // Back, Forward and links are a person's choice too, also to the same range. This runs before the shell draws.
+    window.addEventListener('popstate', () => { if (view && cleared()) shown = null; }, { capture: true });
     // Drops everything private. Also runs when any page clears the handoff.
     function empty() {
       jobs.stop(); checks.stop(); drop(); clearTimeout(retry);
@@ -86,7 +90,7 @@ const FlowDevices = (() => {
       net.value = ''; UI.setError(net, ''); spoken.textContent = '';
     }
     function leave() { const keep = [rank, sheet]; empty(); [rank, sheet] = keep; view = null; render(); }
-    handoff.onClear(() => { empty(); if (view) shown = { key: null, loading: true }; render(); });
+    handoff.onClear(() => { const problem = cleared() && shown.problem; empty(); if (view) shown = problem ? { key: key(), problem } : { key: null, loading: true }; render(); });
     function forget(kind) { handoff.clear(); shown = { key: view && key(), problem: kind, done: session.now() }; render(); }
 
     // Anything but a clear yes ends here. What is on its way no longer counts.
@@ -101,7 +105,7 @@ const FlowDevices = (() => {
     }
     // The shell calls this with its own look at the session, also for a paused range. It reads only the status. A yes changes nothing.
     function revalidate() {
-      if (!view || checks.busy || CLEAR.includes(shown?.problem) || shown?.problem === 'unverified') return;
+      if (!view || checks.busy || cleared()) return;
       checks.run(async (signal, still) => { const s = await session.status(signal); if (still()) barred(s); }).catch(() => barred({ ok: false, kind: 'broken' }));
     }
 
@@ -220,7 +224,7 @@ const FlowDevices = (() => {
       if (s?.problem === 'signed_out' && links.signin) { const a = el('a', 'fw-button', 'Sign in'); a.href = links.signin; acts.push(a); }
       else if (s?.problem === 'filter') acts.push(button('Clear filters', () => refilter({})));
       else if (s?.problem === 'range') { const a = el('a', 'fw-button', 'Show the last 24 hours of this range'); a.href = FlowView.link({ ...view, minutes: 1440 }); acts.push(a); }
-      else if (text && !CLEAR.includes(s.problem) && s.problem !== 'expired') acts.push(button('Try again', load));
+      else if (text && !['signed_out', 'expired'].includes(s.problem)) acts.push(button('Try again', load));
       leadAct.replaceChildren(...acts);
       const gone = s?.problem && !old;
       list.hidden = !view || gone || !!picked.device; one.hidden = !view || gone || !picked.device;
@@ -257,7 +261,7 @@ const FlowDevices = (() => {
       const same = rowsKey === s.key + sheet;
       if (same && (using || wrap.contains(document.activeElement))) { held = true; drawNames(stamp); return; }
       held = false; rowsKey = s.key + sheet;
-      const know = M.known(s.data.coverage), rows = visibleRows(), others = Object.keys(picked.filter).filter(k => !['address', 'family'].includes(k));
+      const know = M.known(s.data.coverage, s.range), rows = visibleRows(), others = Object.keys(picked.filter).filter(k => !['address', 'family'].includes(k));
       note.replaceChildren('One row per address seen in traffic, on your network or the internet. Covers all sources. ' + (s.names === 'available' ? 'A name is looked up only when you ask for it.' : s.names === 'unavailable' ? 'Names are not available right now.' : 'Names are switched off.'));
       if (others.length) note.append(' Also filtered by ' + others.map(k => FlowFilters.fields[k].toLowerCase() + ' ' + picked.filter[k].join(', ')).join(' and ') + '. ', button('Clear these filters', () => { const { address, family } = picked.filter; refilter({ ...address && { address }, ...family && { family } }); listTitle.tabIndex = -1; listTitle.focus(); }, 'fw-button--quiet'));
       if (!rows.length) wrap.replaceChildren(el('p', 'fw-empty', know === 'none' ? NOTHING : picked.filter.address && t.unlisted > 0n ? 'None of the ' + F.count(s.data.items.length) + ' highest addresses is in this network. Others may be.' : know === 'part' ? 'No matching traffic was seen in the part that is known.' : 'No matching traffic was seen.'));
@@ -307,7 +311,7 @@ const FlowDevices = (() => {
         one.replaceChildren(el('div', 'fw-card', backButton(), heading(picked.device), el('div', 'fw-loading', 'Loading traffic')));
         return;
       }
-      const d = s.entity, a = judge(d.identity, s.range), v = verdict(a, stamp), t = M.totals(d), know = M.known(d.coverage), unseen = { none: 'Unknown', part: 'Not in the known part', all: 'Not seen' }[know];
+      const d = s.entity, a = judge(d.identity, s.range), v = verdict(a, stamp), t = M.totals(d), know = M.known(d.coverage, s.range), unseen = { none: 'Unknown', part: 'Not in the known part', all: 'Not seen' }[know];
       if (!parts || !one.contains(parts.plot)) {
         dropChart();
         parts = { top: el('div', 'fw-card dv-top'), plot: el('div', 'dv-plot'), total: el('div', 'fw-total'), sub: el('p', 'fw-muted'), pick: el('select', 'fw-input'), id: el('section', 'fw-card'), peers: el('section', 'fw-card'), proto: el('section', 'fw-card'), under: el('p', 'fw-muted') };
@@ -350,7 +354,7 @@ const FlowDevices = (() => {
       box.replaceChildren(el('h3', '', title), list.length ? el('ol', 'dv-bars', ...list.map(x => {
         const n = BigInt(x.totals.records), bar = el('progress'); bar.max = 100; bar.value = total > 0n ? Number(n * 10000n / total) / 100 : 0; bar.setAttribute('aria-hidden', 'true');
         return el('li', '', el('span', 'dv-key', label(x)), el('span', '', F.count(n) + ' · ' + F.percent(n, total)), bar);
-      })) : el('p', 'fw-muted', { none: 'Unknown for this range.', part: none.replace(/\.$/, ' in the part that is known.'), all: none }[M.known(answer.data.coverage)]), ...total > 0n ? [el('p', 'fw-muted', 'Share of ' + F.count(total) + ' records.' + (more > 0n ? ' ' + F.count(more) + ' more not listed.' : ''))] : []);
+      })) : el('p', 'fw-muted', { none: 'Unknown for this range.', part: none.replace(/\.$/, ' in the part that is known.'), all: none }[M.known(answer.data.coverage, shown.range)]), ...total > 0n ? [el('p', 'fw-muted', 'Share of ' + F.count(total) + ' records.' + (more > 0n ? ' ' + F.count(more) + ' more not listed.' : ''))] : []);
     }
     function heading(text) { const h = el('h2', 'dv-title', text); h.tabIndex = -1; return h; }
     function backButton() { return button('All addresses', () => { const was = picked.device; change({ device: null }); focusTop(was); }, 'fw-button--quiet dv-back'); }

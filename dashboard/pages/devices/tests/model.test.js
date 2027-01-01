@@ -115,8 +115,10 @@ test('the newest minute may still be on its way, and edges are not missing', () 
 });
 
 test('a range is known fully, partly or not at all', () => {
-  assert.equal(M.known({ state: 'complete', reasons: [] }), 'all');
-  assert.equal(M.known({ state: 'partial', reasons: ['not_yet'] }), 'all'); // the newest minute may still be on its way
-  for (const r of ['missing', 'expired', 'detail_loss']) assert.equal(M.known({ state: 'partial', reasons: ['not_yet', r] }), 'part');
-  assert.equal(M.known({ state: 'none', reasons: ['missing'] }), 'none');
+  const whole = { shortened: false }, known = (state, reasons, range = whole) => M.known({ state, reasons }, range);
+  assert.equal(known('complete', []), 'all');
+  for (const r of ['not_yet', 'missing', 'expired', 'detail_loss']) assert.equal(known('partial', [r]), 'part');
+  assert.equal(known('partial', []), 'part'); assert.equal(known('complete', ['not_yet']), 'part');
+  assert.equal(known('complete', [], { shortened: true }), 'part'); // the chosen start is no longer kept
+  for (const range of [whole, { shortened: true }]) assert.equal(known('none', ['missing'], range), 'none');
 });

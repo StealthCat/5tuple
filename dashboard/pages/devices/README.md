@@ -35,7 +35,7 @@ Addresses are never joined, even if they share a name. That includes the IPv4 an
 - Counts are exact and as observed. Sampled traffic is marked and never scaled up. "Not reported" is not zero.
 - A record counts for both of its addresses. Records from an address to itself count twice in "Sent and received".
 - Missing time is hatched and never drawn as idle.
-- An address without records reads "Unknown" if nothing is known about the range, "None seen" if only a part is known, and "0 records" only if all of it is known.
+- An address without records reads "Unknown" if nothing is known about the range, "None seen" if only a part is known, and "0 records" only if all of it is known. Minutes still on their way are not known yet, also in a live range, and neither is a start that is no longer kept.
 - The list holds at most the 100 highest addresses and says how many are left out. A network filter matches either side of a record, so the page hides the other sides.
 - The chart of one address shows all its traffic. The API can't narrow it by other filters. Peers and protocols do follow them.
 
@@ -44,7 +44,7 @@ Addresses are never joined, even if they share a name. That includes the IPv4 an
 The page reads the status before every request for records. The shell also calls `revalidate()` with its look at the session, every 30 seconds and on return to the tab, for live and paused ranges. That reads only the status, one check at a time, and never extends the session.
 
 - **Access confirmed:** nothing changes.
-- **Access gone, or the status can't be read,** also because of an outage: addresses, names, selection and pending answers are cleared. The time range stays. Nothing is asked for again until a person presses **Try again**, changes the view or opens the page anew.
+- **Access gone, or the status can't be read,** also because of an outage: addresses, names, selection and pending answers are cleared. The time range stays. Nothing is asked for again, not even when access is back or a live minute passes, until a person presses **Try again**, goes Back or Forward, changes the view or opens the page anew. The status is read first then too. After a lost session the page offers **Sign in** instead.
 
 A stored policy that withdraws detail is noticed only once the service reports it in the status (#173).
 
