@@ -290,7 +290,10 @@ const FlowOverview = (() => {
       if (s.before?.why === 'loading' && list[0].level === 'good') return; // not yet known
       const first = list[0], [title, body] = TEXT[first.code](first, c);
       lead.className = 'fw-notice ov-lead ' + ({ good: 'fw-good', warn: 'fw-warn', bad: 'fw-bad' }[first.level] ?? '');
-      const rest = list.slice(1).map(f => el('li', '', TEXT[f.code](f, c).join('. ').replace('..', '.')));
+      const rest = list.slice(1).map(f => {
+        const [label, detail] = TEXT[f.code](f, c);
+        return el('li', '', label + (label.endsWith('.') ? ' ' : '. ') + detail);
+      });
       put(leadBody, el('h2', '', UI.icon(ICON[first.level]), title), el('p', '', body),
         s.problem && s.now ? el('p', '', 'Showing data loaded up to ' + c.stamp(s.now.q.to) + '.') : null,
         s.wait ? el('p', '', 'Trying again in ' + F.duration(s.wait) + '.') : null, rest.length ? el('ul', '', ...rest) : null);

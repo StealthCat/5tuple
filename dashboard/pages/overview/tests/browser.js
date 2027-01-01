@@ -356,6 +356,13 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       assert.match(await failing.text('.top'), /Port 443/); assert.match(await failing.text('.top'), /not available/); assert.match(await failing.text('.traffic'), /423/);
     }],
     ['changed volume and decode problems lead', async open => {
+      const combined = await open({ edit: alter(op => op.startsWith('windows'), (d, b) => {
+        if (!newest(b)) d.totals.counts.records = '200';
+        else for (const r of d.rows) Object.assign(r.counts, { datagrams: '20', rejected: '0', missing_template: '2' });
+      }) });
+      await combined.leadIs(/could not be decoded/);
+      assert.equal(await combined.text('.ov-lead li'),
+        'Traffic is 2.1 times the previous period. This can be normal. Changed sampling can cause it too.');
       const louder = await open({ edit: alter((op, b) => op.startsWith('windows') && !newest(b), d => { d.totals.counts.records = '200'; }) });
       await louder.leadIs(/Traffic is 2\.1 times the previous period/); assert.match(await louder.text('.ov-lead'), /can be normal/); assert.match(await louder.text('.ov-lead'), /Investigate/);
       const broken = await open({ edit: alter((op, b) => op.startsWith('windows') && newest(b), d => { for (const r of d.rows) Object.assign(r.counts, { datagrams: '20', rejected: '0', missing_template: '2' }); }) });
