@@ -1,0 +1,46 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - "/"
+      - "/api"
+      - "/contracts/api"
+      - "/contracts/flow-v1"
+      - "/contracts/summary-v1"
+      - "/integrations/identity"
+      - "/mocks/api"
+      - "/services/summary"
+      - "/services/writer"
+      - "/storage/clickhouse"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    groups:
+      go-routine:
+        applies-to: version-updates
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directories:
+      - "/dashboard"
+      - "/qa/ui"
+    schedule:
+      interval: weekly
+      day: tuesday
+    open-pull-requests-limit: 2
+    groups:
+      npm-routine:
+        applies-to: version-updates
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: wednesday
+    open-pull-requests-limit: 2
+    groups:
+      actions-routine:
+        applies-to: version-updates
+        update-types: [minor, patch]
