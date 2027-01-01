@@ -119,11 +119,13 @@ export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 
 The writer tests use the embedded migrations from `storage/clickhouse`, the server configuration and shared flow v1 fixtures. CI pre-pulls the exact image digest in the test source and checks Docker start events for the disposable test containers. An unavailable daemon or zero matching starts fails the job. Test cleanup removes containers and volumes, with an additional cleanup step on the isolated runner.
 
-The workflow checks the JSON stream from that same integration run. Its `services/writer` entry lists 33 mandatory passes:
+The workflow checks the JSON stream from that same integration run. Its `services/writer` entry lists 53 mandatory passes.
 
 | Cases | Coverage |
 |---|---|
 | 20 writer tests | Contract, disabled defaults, queue and deadline handling, discarded references, ambiguous inserts and gateway arguments |
+| 18 input and listener tests | Split and interrupted rows, buffer clearing, deadlines, connection limits, backpressure, shutdown and socket policy |
+| 2 Docker socket tests | `TestListenerProcess` and `TestSocketUsers` exercise the writer process and socket access across user identities |
 | 6 database tests | Store, migration recovery, crash, disk pressure, outage through expiry and lost reply |
 | 5 named `TestStore` children | Retention changes, cross-hour conflicts, interrupted maintenance, unverified exporters and default gateway behavior |
 | 2 named `TestOutageThroughExpiry` children | Conflicting delivery before or during the outage |
