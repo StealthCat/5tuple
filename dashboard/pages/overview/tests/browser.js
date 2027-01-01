@@ -115,10 +115,24 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       assert.match(await t.text('.traffic'), /0\.12 records\/s/); assert.match(await t.text('.traffic'), /423 decoded records.*1\.7% above the previous period/s);
       assert.match(await t.text('.traffic'), /Observed/i); assert.match(await t.text(), /Nothing is estimated/);
       assert.match(await t.text('.collector'), /Up to date/); assert.match(await t.text('.collector'), /20 s ago/);
+      assert.match(await t.text('.ov-coverage'), /100%[\s\S]*1 h of 1 h/);
+      assert.match(await t.text('.ov-arrivals'), /0\.15 datagrams\/s[\s\S]*9 datagrams in 1 min/);
       assert.match(await t.text('.top'), /Port 443\s*308 · 72\.8%/); assert.match(await t.text('.top'), /TCP \(6\)/); assert.match(await t.text('.top'), /192\.0\.2\.14/);
       assert.equal(t.count('windows'), 2); assert.equal(t.count('rankings'), 3);
       const order = await t.page.$$eval('#page section', s => s.map(x => x.className.split(' ').pop()));
       assert.deepEqual(order, ['fw-good', 'traffic', 'collector', 'top']);
+    }],
+    ['live coverage, missing intervals and reduced motion survive refresh', async open => {
+      const t = await open({ url: LIVE, scenario: 'gaps', reducedMotion: 'reduce' });
+      const p = t.page;
+      assert.match(await t.text('.ov-coverage'), /93\.3%[\s\S]*56 min of 1 h/);
+      assert.ok((await p.getAttribute('.ov-arrivals path', 'd')).split('M').length > 2);
+      assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
+      await p.focus('#ov-compare');
+      await t.pass(1);
+      await until(async () => /13:01 to 14:01/.test(await t.range()), 'refresh');
+      assert.equal(await p.evaluate(() => document.activeElement.id), 'ov-compare');
+      assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
     }],
     ['aggregate profile and viewers never ask for detail', async open => {
       for (const scenario of ['aggregate', 'viewer']) {
@@ -132,6 +146,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         ['signed-out', /Sign in/, /has ended/], ['error', /not available/, /Try again/], ['timeout', /took too long/, /Try again/], ['throttled', /Too many requests/, /Trying again in/]]) {
         const t = await open({ scenario, ready: false });
         await t.leadIs(title); assert.match(await t.text(), detail, scenario);
+        if (['empty', 'signed-out', 'error', 'timeout'].includes(scenario)) {
+          assert.equal(await t.page.locator('.ov-arrivals path, .ov-coverage circle').count(), 0, scenario);
+        }
         if (scenario !== 'gaps') assert.doesNotMatch(await t.text('.traffic'), /\b0 records/, scenario);
       }
     }],
@@ -338,7 +355,12 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /Nothing unusual/); assert.equal(await t.page.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
         await t.pass(1); await until(async () => /13:01–14:01/.test(await t.text('#period')) && /13:01 to 14:01/.test(await t.range()), 'next minute');
         assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        if (update && width === 1280 && scenario === 'healthy') { const s = await open({ url: LIVE }); await shoot(s.page, 'live-shell'); }
+        if (update && width === 1280 && scenario === 'healthy') {
+          for (const colorScheme of ['light', 'dark']) {
+            const s = await open({ url: LIVE, colorScheme });
+            await shoot(s.page, colorScheme === 'light' ? 'live-shell' : 'live-shell-dark');
+          }
+        }
       }
     }],
     ['live shell: waits for the service and starts by itself', async open => {
@@ -407,7 +429,11 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     if (how === 'stale') data.freshness = { ...data.freshness, state: 'stale' };
     return a;
   };
-  async function shoot(page, name) { fs.mkdirSync(shots, { recursive: true }); await page.evaluate(() => document.activeElement.blur()); await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }); }
+  async function shoot(page, name) {
+    fs.mkdirSync(shots, { recursive: true });
+    await page.evaluate(() => document.activeElement.blur());
+    await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true, animations: 'disabled' });
+  }
 
   try {
     // Each check has its own pages, so a few can run at once.

@@ -6,7 +6,9 @@ Answers three questions on one screen: is collection healthy, what changed, and 
 |---|---|
 | ![Overview, light theme](screenshots/desktop-light.png) | ![Overview on a phone](screenshots/phone-light.png) |
 
-Also: [desktop, dark](screenshots/desktop-dark.png), [phone, dark](screenshots/phone-dark.png), [aggregate profile](screenshots/aggregate.png), [forced colors](screenshots/forced-colors.png).
+See the shell in [light](screenshots/live-shell.png) and [dark](screenshots/live-shell-dark.png) themes, plus [desktop, dark](screenshots/desktop-dark.png), [phone, dark](screenshots/phone-dark.png), [aggregate profile](screenshots/aggregate.png) and [forced colors](screenshots/forced-colors.png).
+
+The collector ring compares covered seconds with the full queried duration. A current collector can still have missing history. The datagram trace uses up to 2,000 complete raw windows with known gap bounds. Bucket averages, truncated gap lists and partial windows keep the main chart and omit this miniature. The traffic chart uses its existing keyboard and pointer controls.
 
 ## Try it
 
