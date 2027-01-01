@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the private stack with synthetic traffic on loopback. See ../README.md.
 
-sudo python3 deploy/tests/run.py [--build] [--browser] [settings summary detail writer overflow overflow-detail]
+sudo python3 deploy/tests/run.py [--build] [--browser] [settings summary detail gateway writer overflow overflow-detail]
 
 Every scenario has its own Compose project, volumes, addresses and secrets, and removes them at the end.
 """
@@ -32,7 +32,7 @@ ACCOUNTS = "/var/lib/accounts/accounts.json"
 HISTORY = "/var/lib/flowwatch/history.db"
 PRIVATE = ("192.0.2.66", "198.51.100.66", "50123")  # addresses and a port that only details may hold
 FIELDS = [(8, 4), (12, 4), (7, 2), (11, 2), (4, 1), (1, 8)]
-DETAIL_ONLY = {"clickhouse", "migrate", "provision", "maintain", "writer", "enable", "disable"}
+DETAIL_ONLY = {"clickhouse", "migrate", "provision", "maintain", "writer", "enable", "disable", "verify-gateway", "unverify-gateway"}
 
 
 def sh(*cmd, ok=True, **kw):
@@ -396,7 +396,8 @@ def entrance(c, s):
     c.same("sign-in", s.login(), 200)
     for what, headers in (("another origin", {"Origin": "https://other.example"}), ("another host name", {"Host": "other.example"})):
         c.same(f"sign-in from {what}", s.call("POST", "/api/session", {"name": "admin", "password": PASSWORD}, headers)[0], 403)
-    c.same("alerts, which this stack does not turn on", s.call("GET", "/api/alerts")[0], 404)
+    c.same("alerts and saved views, which this stack does not turn on",
+           (s.call("GET", "/api/alerts")[0], s.call("POST", "/api/saved-views", {"action": "list"})[0]), (404, 404))
     status, body, h = s.call("GET", "/shell/live.html", raw=True)
     c.same("page", (status, b"<html" in body, h["X-Frame-Options"], h["Cache-Control"], f"connect-src {s.origin}/api/;" in h["Content-Security-Policy"] + ";"),
            (200, True, "DENY", "no-store", True))
@@ -616,6 +617,77 @@ def detail(c, number):
         s.close()
 
 
+def gateway(c, number):
+    """Hourly and daily totals in ClickHouse, which only a verified gateway gets."""
+    s = Stack(number, True, c)
+
+    def ask(query):
+        with open(s.dir + "/secrets/store_admin") as f:
+            key = f.read().strip()
+        return s.dc("exec", "-T", "clickhouse", "wget", "-qO-", "--ca-certificate=/run/secrets/store_ca", "--header", "X-ClickHouse-User: admin",
+                    "--header", "X-ClickHouse-Key: " + key, "--post-data", query, "https://localhost:8443/").stdout.split()
+
+    def stored():
+        """Rows in the tables themselves, also those that reads hide."""
+        return ask("SELECT (SELECT count() FROM flowwatch.hourly), (SELECT count() FROM flowwatch.daily)")
+
+    def totals():
+        """(flows, bytes) as readers see them: hourly, daily, and hourly of unverified exporters, which are never stored."""
+        v = ask("SELECT " + ", ".join(f"(SELECT sum({x}) FROM flowwatch.live_{t})" for t in ("hourly", "daily", "unverified_hourly") for x in ("flows", "bytes")))
+        return [tuple(map(int, v[i:i + 2])) for i in (0, 2, 4)]
+
+    def expect(what, get, want):
+        until(lambda: get() == want, 40, 1)
+        c.same(what, get(), want)
+    none = (0, 0)
+    try:
+        s.up("maintain")
+        s.dc("up", "-d")
+        until(lambda: s.services() >= {"collector", "history", "proxy", "writer"})
+        s.enable()
+        s.bootstrap()
+        until(lambda: s.login() == 200)
+        s.send(500)
+        first = span(range(1, 501))
+        s.expect_flows("details", first)
+        time.sleep(11)  # one more maintenance run, which is when totals would be stored
+        c.same("totals stored without verification", stored(), ["0", "0"])
+        c.same("the unverified exporter's are only calculated", totals(), [none, none, *first])
+
+        good = dict(s.env)
+        for change in ({"FLOWWATCH_DETAIL_STORAGE": "off"}, {"FLOWWATCH_FLOW_OUTPUT": "off"}):
+            s.env = good | change
+            r = [s.dc("run", "--rm", "-T", *skip, "verify-gateway", ok=False).returncode for skip in ([], ["--no-deps"])]
+            c.same(f"verification with {change}, with and without preflight", [x != 0 for x in r], [True, True])
+        s.env = good
+        c.same("nothing was verified by that", ask("SELECT count() FROM flowwatch.gateways"), ["0"])
+
+        s.dc("run", "--rm", "-T", "verify-gateway")
+        expect("after verification, hourly and daily agree with the details", totals, [*first, *first, none])
+        s.send(300)
+        both = span(range(1, 801))
+        expect("and grow with them", totals, [*both, *both, none])
+
+        s.disable()
+        c.same("disable hides the totals", totals()[:2], [none, none])
+        expect("and deletes them", stored, ["0", "0"])
+        s.enable()
+        s.send(200)
+        new = span(range(801, 1001))
+        expect("after enabling again the gateway is still verified, and nothing old returns", totals, [*new, *new, none])
+
+        s.env = good | {"FLOWWATCH_FLOW_OUTPUT": "off", "FLOWWATCH_DETAIL_STORAGE": "off", "FLOWWATCH_SUMMARY_RETENTION": "721h"}
+        s.dc("run", "--rm", "-T", "unverify-gateway")
+        s.env = good
+        c.same("removal works with the switches off and hides the totals at once", totals(), [none, none, *new])
+        expect("maintenance deletes them", stored, ["0", "0"])
+        c.same("the details stay", s.flows(), new)
+        s.expect_stored("and the summary history holds every record throughout", s.sent)
+        private(c, s)
+    finally:
+        s.close()
+
+
 def writer(c, number):
     """The socket between collector and writer, while the writer is frozen or killed."""
     s = Stack(number, True, c)
@@ -716,7 +788,7 @@ def overflow(c, number, with_detail=False):
         s.close()
 
 
-SCENARIOS = {"settings": (settings, 0), "summary": (summary, 1), "detail": (detail, 2), "writer": (writer, 6), "overflow": (overflow, 3),
+SCENARIOS = {"settings": (settings, 0), "summary": (summary, 1), "detail": (detail, 2), "gateway": (gateway, 7), "writer": (writer, 6), "overflow": (overflow, 3),
              "overflow-detail": (lambda c, n: overflow(c, n, True), 4)}
 
 

@@ -147,6 +147,25 @@ services:
     environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
     secrets: [store_ca, store_policy]
 
+  verify-gateway: # docker compose ... run --rm verify-gateway; see README.md before you do, never run automatically
+    <<: [*store, *safe]
+    profiles: [tools]
+    restart: "no"
+    entrypoint: [/flowwatch-relay, opted-in, /flowwatch-store, gateway, -verify, "${FLOWWATCH_SOURCE:?}"]
+    environment: {<<: [*database, *switches], FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    secrets: [store_ca, store_policy]
+    depends_on:
+      preflight: {condition: service_completed_successfully}
+      provision: {condition: service_completed_successfully}
+
+  unverify-gateway: # docker compose ... run --rm unverify-gateway; hides and deletes totals, and never waits for preflight
+    <<: [*store, *safe]
+    profiles: [tools]
+    restart: "no"
+    entrypoint: [/flowwatch-store, gateway, -remove, "${FLOWWATCH_SOURCE:?}"]
+    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    secrets: [store_ca, store_policy]
+
 networks:
   store: {internal: true} # the proxy and history are not on it; the collector's host network can still route to it
 

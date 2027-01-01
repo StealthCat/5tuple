@@ -6,6 +6,7 @@
 !contracts/
 !dashboard/
 !features/alerts/*.go
+!features/saved-views/*.go
 !services/alerts/*.go
 !services/summary/
 !services/writer/

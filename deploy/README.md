@@ -7,7 +7,7 @@ There are two profiles, and the second is an explicit choice:
 | Profile | Files | Keeps |
 |---|---|---|
 | Summary (default) | `compose.yaml` | Totals per time window. No addresses, ports or protocols. |
-| Detail (opt-in) | `compose.yaml` and `compose.detail.yaml` | Also single flow records in ClickHouse, for 2 to 24 hours, and hourly and daily totals for up to 30 days. These are **activity records**. |
+| Detail (opt-in) | `compose.yaml` and `compose.detail.yaml` | Also single flow records in ClickHouse, for 2 to 24 hours. These are **activity records**. Hourly and daily totals in ClickHouse, for up to 30 days, only after you [verify the gateway](#keep-hourly-and-daily-totals). |
 
 The pilot in the root `docker-compose.yml` does not change and does not need this directory. Both use UDP 2055, so stop one before you start the other.
 
@@ -91,6 +91,26 @@ Read [the storage rules](../storage/clickhouse/README.md) first. Three separate 
 
    The writer listens at its next start after the next maintenance run, and the collector connects by itself. That can take over a minute, because Docker waits longer after each refused start. `docker compose ps writer` shows `healthy` once it listens. New records appear on the page after 10 to 20 seconds, when maintenance has checked them.
 
+### Keep hourly and daily totals
+
+ClickHouse stores no totals until you say that the exporter is a **shared gateway for a whole site**. These totals outlive the flow records. If the exporter served one person, they would describe that person for weeks. Nothing in the traffic can prove what it is, no program here checks it, and neither `enable` nor a start ever does this for you. **If it is one person's device, or you are not sure, leave it unverified.** Everything else works without it.
+
+```bash
+docker compose run --rm verify-gateway
+```
+
+This is for the exporter in `FLOWWATCH_SOURCE`, and needs both switches. Totals appear after the next maintenance run. They start with the flow records that are still stored, so the first day can be incomplete. No page shows them yet.
+
+To take it back, whatever the switches say:
+
+```bash
+docker compose run --rm unverify-gateway
+```
+
+The totals are hidden at once, and maintenance deletes them. Flow records stay until they expire. Do this before you change `FLOWWATCH_SOURCE`, because the old alias stays verified otherwise.
+
+These totals are not the summaries: those come from the collector, are in `history`, and do not change with any of this.
+
 ## Turn details off
 
 **Delete first, then remove the file.** Leaving out `compose.detail.yaml` stops the programs but deletes nothing. **Setting a switch to `off` is not an opt-out either:** it deletes nothing, and the next `up` stops the collector and the API too. `disable` works whatever the switches say.
@@ -99,7 +119,7 @@ Read [the storage rules](../storage/clickhouse/README.md) first. Three separate 
 docker compose run --rm disable
 ```
 
-This blocks reads and deletes stored records; the writer stops listening within seconds. Summaries go on. ClickHouse removes the files behind deleted records a little later, so leave `clickhouse` and `maintain` running for a few minutes. This prints `"purged":true` when nothing is stored any more:
+This blocks reads and deletes stored records and totals, but **keeps the verification**: after another `enable`, totals are stored again. Run `unverify-gateway` as well if you do not want that; the writer stops listening within seconds. Summaries go on. ClickHouse removes the files behind deleted records a little later, so leave `clickhouse` and `maintain` running for a few minutes. This prints `"purged":true` when nothing is stored any more:
 
 ```bash
 docker compose run --rm maintain maintain -once
@@ -199,11 +219,12 @@ cd deploy/relay && go vet ./... && go test -race ./...
 sudo python3 deploy/tests/run.py --build
 ```
 
-The second runs six scenarios side by side, in about three minutes, each in its own project with its own volumes, on loopback, with made-up traffic and throwaway secrets. It uses UDP 2055 on `127.0.1.1` to `127.0.11.1`, TCP 18441 to 18451 on `127.0.0.1`, and networks between `172.31.27.0` and `172.31.37.7`. Name scenarios to run only those. It needs root, Docker with Compose, Python 3.11, `openssl`, `curl` and `pgrep`, and was measured with 4 CPUs: about 1.3 GB of memory at the peak, and about 1.3 GB of images besides the build cache. It exits with 1 if any check fails, and lists what it did not run. `FLOWWATCH_TAG` chooses the images. `--browser` adds a sign-in journey in Chromium and needs Node with Playwright.
+The second runs seven scenarios side by side, in about three minutes, each in its own project with its own volumes, on loopback, with made-up traffic and throwaway secrets. It uses UDP 2055 on `127.0.1.1` to `127.0.11.1`, TCP 18441 to 18451 on `127.0.0.1`, and networks between `172.31.27.0` and `172.31.37.7`. Name scenarios to run only those. It needs root, Docker with Compose, Python 3.11, `openssl`, `curl` and `pgrep`, and was measured with 4 CPUs: about 1.3 GB of memory at the peak, and about 1.3 GB of images besides the build cache. It exits with 1 if any check fails, and lists what it did not run. `FLOWWATCH_TAG` chooses the images. `--browser` adds a sign-in journey in Chromium and needs Node with Playwright.
 
 - `settings`: the rules above hold in both models, unsafe and missing settings are refused, and a start that cannot work is not reported as a success.
 - `summary`: fresh start, isolation of the running containers, sign-in, exact totals, a frozen history, restarts, backup and restore, no traces of details.
 - `detail`: nothing stored before it is enabled, exact records, roles, database away, disable, enable again, rollback.
+- `gateway`: no stored totals until the gateway is verified, exact ones afterwards, and removal.
 - `writer`: the writer is frozen for 20 seconds, and killed under load.
 - `overflow`, `overflow-detail`: the history is frozen for over 70 seconds.
 
