@@ -6,6 +6,11 @@ for (const kind of ['count', 'rate', 'bytes', 'time']) {
 }
 FlowUI.setError($('f-bad'), 'Enter a number above zero.');
 
+const samples = [80, 90, 102, 140, 190, 270, 215, null, 130, 162, 170, 112.1]
+  .map((count, i) => ({ start: i * 5, end: i * 5 + 5, count }))
+  .filter(row => row.count !== null);
+$('sample').lastElementChild.setAttribute('d', windowTrace(samples, 0, 60, row => row.count).path);
+
 $('busy').addEventListener('click', () => {
   FlowUI.setBusy($('busy'), true, 'Reading…');
   setTimeout(() => { FlowUI.setBusy($('busy'), false); $('busy-status').textContent = 'Done.'; }, 1200);

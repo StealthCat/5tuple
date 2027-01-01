@@ -115,10 +115,73 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       assert.match(await t.text('.traffic'), /0\.12 records\/s/); assert.match(await t.text('.traffic'), /423 decoded records.*1\.7% above the previous period/s);
       assert.match(await t.text('.traffic'), /Observed/i); assert.match(await t.text(), /Nothing is estimated/);
       assert.match(await t.text('.collector'), /Up to date/); assert.match(await t.text('.collector'), /20 s ago/);
+      assert.match(await t.text('.ov-coverage'), /100%[\s\S]*1 h of 1 h/);
+      assert.match(await t.text('.ov-arrivals'), /0\.15 datagrams\/s[\s\S]*9 datagrams in 1 min/);
       assert.match(await t.text('.top'), /Port 443\s*308 · 72\.8%/); assert.match(await t.text('.top'), /TCP \(6\)/); assert.match(await t.text('.top'), /192\.0\.2\.14/);
       assert.equal(t.count('windows'), 2); assert.equal(t.count('rankings'), 3);
       const order = await t.page.$$eval('#page section', s => s.map(x => x.className.split(' ').pop()));
       assert.deepEqual(order, ['fw-good', 'traffic', 'collector', 'top']);
+    }],
+    ['live coverage, missing intervals and reduced motion survive refresh', async open => {
+      const t = await open({ url: LIVE, scenario: 'gaps', reducedMotion: 'reduce' });
+      const p = t.page;
+      assert.match(await t.text('.ov-coverage'), /93\.3%[\s\S]*56 min of 1 h/);
+      assert.ok((await p.getAttribute('.ov-arrivals path', 'd')).split('M').length > 2);
+      assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
+      await p.focus('#ov-compare');
+      await t.pass(1);
+      await until(async () => /13:01 to 14:01/.test(await t.range()), 'refresh');
+      assert.equal(await p.evaluate(() => document.activeElement.id), 'ov-compare');
+      assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
+    }],
+    ['wall-clock coverage survives whole windows crossing the end and overlapping', async open => {
+      const results = [];
+      for (const [extra, overlap] of [[60, false], [240, false], [240, true]]) {
+        const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+          // Keep the 13:48–13:52 gap. Extend the last window beyond 14:00,
+          // or extend an earlier window into the following four.
+          const row = data.rows.at(overlap ? -6 : -1);
+          row.end_utc = new Date(Date.parse(row.end_utc) + extra * 1000).toISOString();
+          row.covered_seconds += extra;
+          data.totals.covered_seconds += extra;
+        });
+        const t = await open({ url: LIVE, scenario: 'gaps', edit });
+        results.push([await t.text('.ov-coverage'), await t.text('.ov-lead'), await t.text('.fw-total'),
+          await t.page.getAttribute('.ov-coverage circle:nth-child(2)', 'stroke-dasharray')]);
+      }
+      assert.deepEqual(results.map(r => r[0].split('\n')[0]), ['93.3%', '93.3%', '93.3%']);
+      for (const [label, lead, , arc] of results) {
+        assert.match(label, /56 min of 1 h/);
+        assert.match(lead, /4 min without data/);
+        assert.ok(Math.abs(parseFloat(arc) - 100 * 56 / 60) < 1e-9);
+      }
+      assert.deepEqual(results.map(r => r[2]), ['0.12 records/s', '0.11 records/s', '0.11 records/s']);
+    }],
+    ['truncated gaps suppress the ring and comparison without hiding the measured rate', async open => {
+      const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+        data.coverage.gaps_truncated = true;
+      });
+      const t = await open({ url: LIVE, scenario: 'gaps', edit });
+      assert.match(await t.lead(), /Time coverage is unknown/);
+      assert.doesNotMatch(await t.text('.ov-lead'), /4 min without data/);
+      assert.match(await t.text('.ov-coverage'), /Unknown/);
+      assert.equal(await t.page.locator('.ov-coverage svg').count(), 0);
+      assert.match(await t.text('.traffic'), /0\.12 records\/s[\s\S]*Comparison unavailable/);
+    }],
+    ['pending time counts against coverage separately from actual missing time', async open => {
+      const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+        const last = data.rows.pop();
+        data.totals.windows--;
+        data.totals.covered_seconds -= last.covered_seconds;
+        for (const k of Object.keys(last.counts)) data.totals.counts[k] = String(BigInt(data.totals.counts[k]) - BigInt(last.counts[k]));
+        const { source_id, start_utc, end_utc } = last;
+        data.coverage.gaps.push({ source_id, start_utc, end_utc, reason: 'not_yet' });
+        data.coverage.reasons.push('not_yet');
+      });
+      const t = await open({ url: LIVE, scenario: 'gaps', edit });
+      assert.match(await t.text('.ov-coverage'), /91\.7%[\s\S]*55 min of 1 h[\s\S]*1 min not yet received/);
+      assert.match(await t.text('.ov-lead'), /4 min without data/);
+      assert.match(await t.range(), /13:00 to 13:59/);
     }],
     ['aggregate profile and viewers never ask for detail', async open => {
       for (const scenario of ['aggregate', 'viewer']) {
@@ -132,6 +195,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         ['signed-out', /Sign in/, /has ended/], ['error', /not available/, /Try again/], ['timeout', /took too long/, /Try again/], ['throttled', /Too many requests/, /Trying again in/]]) {
         const t = await open({ scenario, ready: false });
         await t.leadIs(title); assert.match(await t.text(), detail, scenario);
+        if (['empty', 'signed-out', 'error', 'timeout'].includes(scenario)) {
+          assert.equal(await t.page.locator('.ov-arrivals path, .ov-coverage circle').count(), 0, scenario);
+        }
         if (scenario !== 'gaps') assert.doesNotMatch(await t.text('.traffic'), /\b0 records/, scenario);
       }
     }],
@@ -338,7 +404,12 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /Nothing unusual/); assert.equal(await t.page.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
         await t.pass(1); await until(async () => /13:01–14:01/.test(await t.text('#period')) && /13:01 to 14:01/.test(await t.range()), 'next minute');
         assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        if (update && width === 1280 && scenario === 'healthy') { const s = await open({ url: LIVE }); await shoot(s.page, 'live-shell'); }
+        if (update && width === 1280 && scenario === 'healthy') {
+          for (const colorScheme of ['light', 'dark']) {
+            const s = await open({ url: LIVE, colorScheme });
+            await shoot(s.page, colorScheme === 'light' ? 'live-shell' : 'live-shell-dark');
+          }
+        }
       }
     }],
     ['live shell: waits for the service and starts by itself', async open => {
@@ -407,7 +478,11 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     if (how === 'stale') data.freshness = { ...data.freshness, state: 'stale' };
     return a;
   };
-  async function shoot(page, name) { fs.mkdirSync(shots, { recursive: true }); await page.evaluate(() => document.activeElement.blur()); await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }); }
+  async function shoot(page, name) {
+    fs.mkdirSync(shots, { recursive: true });
+    await page.evaluate(() => document.activeElement.blur());
+    await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true, animations: 'disabled' });
+  }
 
   try {
     // Each check has its own pages, so a few can run at once.

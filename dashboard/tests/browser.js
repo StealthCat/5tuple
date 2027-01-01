@@ -33,20 +33,73 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   const sizes = { desktop: { width: 1280, height: 900 }, mobile: { width: 390, height: 844 } };
   for (const [size, viewport] of Object.entries(sizes)) {
     for (const colorScheme of ['light', 'dark']) {
-      const page = await visit({ viewport, colorScheme });
+      const page = await visit({ viewport, colorScheme, reducedMotion: 'reduce' });
       await page.click('#demo');
       assert.ok(await page.isVisible('#demo-banner'));
       await fits(page);
+      assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
+      assert.equal(await text(page, '#total'), '9,324');
+      assert.equal(await text(page, '#mean'), 'Average 1.86/s');
       await page.screenshot({ path: shot(`demo-${size}-${colorScheme}.png`), fullPage: true });
       await page.context().close();
     }
   }
 
-  const page = await visit({ viewport: sizes.desktop });
+  const touch = await visit({ viewport: { width: 320, height: 844 }, hasTouch: true, forcedColors: 'active', deviceScaleFactor: 1 });
+  await touch.tap('#demo');
+  await fits(touch);
+  await touch.tap('#plot');
+  assert.ok(await touch.isVisible('#tip'));
+  await touch.tap('#inspect-gap');
+  assert.match(await text(touch, '#tip'), /Gap: value unknown/);
+  await touch.keyboard.press('Escape');
+  assert.ok(await touch.isHidden('#tip'));
+  await touch.emulateMedia({ forcedColors: 'none', reducedMotion: 'reduce' });
+  await touch.setViewportSize({ width: 768, height: 1024 });
+  await touch.focus('#peak');
+  await touch.keyboard.press('Enter');
+  assert.match(await text(touch, '#tip'), /^3\.42 records\/s/);
+  const cursor = await touch.getAttribute('#plot', 'aria-valuetext');
+  await touch.evaluate(() => { document.documentElement.style.zoom = 2; });
+  await touch.waitForFunction(() => +document.querySelector('#svg').getAttribute('viewBox').split(' ')[2] < 400);
+  assert.equal(await touch.getAttribute('#plot', 'aria-valuetext'), cursor);
+  assert.equal(await touch.evaluate(() => document.activeElement.id), 'plot');
+  await fits(touch);
+  await touch.context().close();
+
+  // Measure local refresh work including synchronous layout. Leave frames between
+  // updates so the previous range can paint. No machine-specific pass threshold.
+  const bench = await visit({ viewport: sizes.desktop, deviceScaleFactor: 1, reducedMotion: 'no-preference' });
+  const timing = await bench.evaluate(async () => {
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const demo = document.getElementById('demo'), range = document.getElementById('range');
+    const plot = document.getElementById('plot'), elapsed = [];
+    demo.click();
+    range.focus();
+    for (let i = 0; i < 45; i++) {
+      await frame();
+      const start = performance.now();
+      range.value = i % 2 ? '900' : 'all';
+      range.dispatchEvent(new Event('change'));
+      plot.getBoundingClientRect();
+      if (i >= 5) elapsed.push(performance.now() - start);
+    }
+    elapsed.sort((a, b) => a - b);
+    return { median: elapsed[19], p95: elapsed[37], focus: document.activeElement.id,
+      current: plot.querySelectorAll('.area').length, animations: plot.getAnimations({ subtree: true }).length };
+  });
+  assert.equal(timing.focus, 'range');
+  assert.equal(timing.current, 1);
+  assert.equal(timing.animations, 1, 'only the latest range enters');
+  console.log(`40 range refreshes through layout, median ${timing.median.toFixed(1)} ms, p95 ${timing.p95.toFixed(1)} ms`);
+  await bench.context().close();
+
+  const page = await visit({ viewport: sizes.desktop, reducedMotion: 'reduce' });
   await openFile(page, 'all-idle.jsonl');
   assert.match(await text(page, '#notices'), /All idle/);
   assert.match(await text(page, '#notices'), /Stale data/);
   assert.match(await text(page, '#tiles'), /None in range/);
+  assert.equal(await text(page, '#total'), '0');
   assert.match(await text(page, '#evidence'), /Not measurable/);
   assert.ok(await page.isHidden('#demo-banner'));
   await page.screenshot({ path: shot('all-idle-desktop.png'), fullPage: true });
@@ -68,6 +121,7 @@ const NOW = new Date('2026-12-01T14:00:20Z');
 
   await openFile(page, 'unsupported-schema.jsonl');
   assert.ok(await page.isHidden('#dash'), 'old figures must not remain');
+  assert.equal(await page.locator('#svg path, #tiles svg').count(), 0);
   assert.match(await text(page, '#empty'), /No usable windows/);
   await page.setViewportSize(sizes.mobile);
   await fits(page);
@@ -84,6 +138,9 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   await page.fill('#to', '2026-12-01T13:26');
   await page.dispatchEvent('#to', 'change');
   assert.match(await text(page, '#tiles'), /No data/, 'a range inside a gap must not read as zero');
+  assert.ok(await page.isHidden('#peak'));
+  assert.ok(await page.isHidden('#mean-key'));
+  assert.equal(await text(page, '#total'), 'No data');
   await page.fill('#from', '2026-12-01T13:55');
   await page.dispatchEvent('#from', 'change');
   assert.match(await text(page, '#range-text'), /start must be before/);
@@ -93,7 +150,7 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   await page.waitForSelector('#table-rows tr');
   assert.equal(await page.locator('#table-rows .gaprow').count(), 2);
   await page.selectOption('#theme', 'dark');
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(11, 11, 11)');
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(12, 24, 28)');
   const wide = JSON.stringify({schema: 1, seconds: 1, datagrams: 1, rejected: 0, invalid: 0, missing_template: 0,
     templates: 0, options: 0, records: 1, ipv4: 1, ipv6: 0, vlan: 0, interfaces: 0, sampling: 0, octets: 99})
     .replace('"octets":99', '"octets":18446744073709551615');
