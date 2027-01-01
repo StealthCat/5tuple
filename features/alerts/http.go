@@ -127,9 +127,14 @@ func evidence(x step) *evidenceBody {
 
 // list must be called with the lock held.
 func (s *Service) list(now time.Time, admin bool) listBody {
-	may := admin && s.cfg.Suspended == "" // nothing can be changed without a state
+	halted := s.cfg.Suspended + s.halted // never both
+	may := admin && halted == ""         // nothing can be changed without a state
 	out := listBody{Now: stamp(now), Through: stamp(s.through), Evaluation: evaluation{State: "running"}, Can: can{may, may}, Rules: []ruleBody{}, Incidents: []incidentBody{}}
-	if why := s.cfg.Suspended + s.trouble; why != "" { // never both
+	why := halted
+	if why == "" {
+		why = s.trouble
+	}
+	if why != "" {
 		out.Evaluation = evaluation{"suspended", &why}
 	}
 	for _, r := range s.rules {
@@ -256,7 +261,7 @@ func (s *Service) write(w http.ResponseWriter, r *http.Request, action, target s
 	s.mu.Lock()
 	actor, denied := s.cfg.Access.Manage(r.Context())
 	err := bad
-	if denied == nil && err == nil && s.cfg.Suspended != "" {
+	if denied == nil && err == nil && s.cfg.Suspended+s.halted != "" {
 		err = errSuspended
 	}
 	if denied == nil && err == nil {
@@ -287,7 +292,7 @@ func (s *Service) write(w http.ResponseWriter, r *http.Request, action, target s
 			target = "" // the ID may have matched nothing
 		}
 		s.audit(actor, action, "refused", string(no), target)
-		if no == errUnsaved || no == errSuspended {
+		if no == errUnsaved || no == errSuspended || no == errUnconfirmed {
 			fail(w, http.StatusServiceUnavailable, "unavailable")
 			return
 		}

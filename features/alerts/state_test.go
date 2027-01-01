@@ -20,6 +20,8 @@ type disk struct {
 	rules []Rule
 	state []byte
 	full  bool
+	fail  error // returned by the next saves
+	after bool  // ... which are in place all the same
 	ids   int
 }
 
@@ -27,8 +29,10 @@ func (d *disk) save(b []byte) error {
 	if d.full {
 		return errors.New("disk full")
 	}
-	d.state = bytes.Clone(b)
-	return nil
+	if d.fail == nil || d.after {
+		d.state = bytes.Clone(b)
+	}
+	return d.fail
 }
 
 // start opens the service from the saved state, like a new process.
@@ -434,5 +438,45 @@ func TestHistoryTroubleOutlastsAChange(t *testing.T) {
 	d.feed(1, nil, time.Time{})
 	if got := d.list(); got.Evaluation.State != "running" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// After a state is lost or in doubt, nothing is changed or saved until a restart.
+func TestHaltedUntilRestart(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		reason := StateReplaced
+		if after {
+			reason = StateUnconfirmed
+		}
+		d := onDisk(t, at(12, 0), decode)
+		d.set(at(12, 1))
+		d.feed(1, []alerts.Window{window(at(12, 1), 50)}, time.Time{})
+		i := d.list().Incidents[0]
+		d.fail, d.after = StateError(reason), after
+		d.code(d.send(d.admin, "POST", "/api/alerts/actions", ack(i), 503), "unavailable")
+		d.fail = nil // the next save would work, but must not be tried
+		kept := bytes.Clone(d.state)
+		got := d.list()
+		want := alerts.Active
+		if after {
+			want = alerts.Acknowledged // memory and disk agree
+		}
+		if got.Evaluation.State != "suspended" || *got.Evaluation.Reason != reason || got.Can.Triage || got.Incidents[0].Phase != want || d.s.Halted() != reason {
+			t.Fatalf("%+v", got)
+		}
+		now := got.Incidents[0]
+		d.send(d.admin, "POST", "/api/alerts/actions", obj{"id": now.ID, "revision": now.Revision, "action": "snooze", "until_utc": "2026-12-01T13:00:00Z"}, 503)
+		d.set(at(12, 2))
+		if d.s.Advance(Input{Windows: []alerts.Window{window(at(12, 2), 0)}, Through: at(12, 2)}) == nil || !bytes.Equal(d.state, kept) {
+			t.Fatal("went on")
+		}
+		d.s.Trouble(HistoryFailed) // must not hide the worse reason
+		if r := d.list().Evaluation.Reason; *r != reason {
+			t.Fatal(*r)
+		}
+		d.restart()
+		if got := d.list(); got.Evaluation.State != "running" || !got.Can.Triage || got.Incidents[0].Phase != want {
+			t.Fatalf("%+v", got)
+		}
 	}
 }

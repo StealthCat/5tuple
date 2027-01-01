@@ -272,11 +272,15 @@ func TestStateFile(t *testing.T) {
 	if Create(path) == nil {
 		t.Fatal("replaced a state")
 	}
-	must(t, os.WriteFile(filepath.Join(dir, ".alerts.json-tmp-1"), []byte("left behind"), 0o600))
-	must(t, os.WriteFile(filepath.Join(dir, "other"), nil, 0o600))
+	must(t, os.WriteFile(path+".staging", []byte("left behind"), 0o600))
 	f, err = claim(path)
 	must(t, err)
 	defer f.close()
+	if err := f.save([]byte("blind")); err != inbox.StateError(inbox.StateReplaced) {
+		t.Fatal("wrote over a file that was never read:", err)
+	}
+	_, err = f.read()
+	must(t, err)
 	must(t, f.save([]byte("second")))
 	if b, err := f.read(); err != nil || string(b) != "second" {
 		t.Fatal(string(b), err)
@@ -286,7 +290,7 @@ func TestStateFile(t *testing.T) {
 	for _, x := range list {
 		names = append(names, x.Name())
 	}
-	if strings.Join(names, " ") != "alerts.json alerts.json.lock other" {
+	if strings.Join(names, " ") != "alerts.json alerts.json.lock" {
 		t.Fatal(names)
 	}
 	_, err = claim(filepath.Join(dir, "none", "alerts.json"))
@@ -359,5 +363,148 @@ func TestRulesFile(t *testing.T) {
 	}
 	if _, err := readRules(filepath.Dir(path), id(1), time.Now()); err != errRules {
 		t.Fatal(err)
+	}
+}
+
+// Files with similar names belong to someone else, through creation, saves and restarts.
+func TestLookalikeFilesSurvive(t *testing.T) {
+	l := newFeed(t)
+	dir := filepath.Dir(l.opts.State)
+	l.unit.Close()
+	must(t, os.Remove(l.opts.State))
+	names := []string{".alerts.json-tmp-backup", ".alerts.json-tmp-1", "alerts.json.staging.bak", "alerts.json.staging-1", "alerts.json.bak", "alerts.json.lock.old"}
+	for _, n := range names {
+		must(t, os.WriteFile(filepath.Join(dir, n), []byte(n), 0o600))
+	}
+	must(t, Create(l.opts.State))
+	l.start()
+	l.at(2)
+	must(t, os.WriteFile(l.opts.State+".staging", []byte("half"), 0o600)) // a crash during a save
+	l.restart()
+	l.at(4)
+	if !l.saved().Through.Equal(l.base.Add(3 * time.Minute)) {
+		t.Fatal("not evaluated")
+	}
+	for _, n := range names {
+		if b, err := os.ReadFile(filepath.Join(dir, n)); err != nil || string(b) != n {
+			t.Error(n, err)
+		}
+	}
+	if _, err := os.Lstat(l.opts.State + ".staging"); err == nil {
+		t.Error("the partial copy is still there")
+	}
+}
+
+// Something else in the reserved place is not ours to remove.
+func TestForeignStaging(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("links and access rights are checked on Unix only")
+	}
+	l := newFeed(t)
+	l.unit.Close()
+	must(t, os.Symlink(l.opts.Rules, l.opts.State+".staging"))
+	if _, err := claim(l.opts.State); err != inbox.StateError(inbox.StateUnsafe) {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(l.opts.State + ".staging"); err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.Remove(l.opts.State+".staging"))
+	l.start() // the failed claim gave the lock back
+	if l.unit.inbox.Halted() != "" || l.unit.file == nil {
+		t.Fatal("still suspended")
+	}
+}
+
+// Whatever happens to the file while it is in use, it is neither made again nor written over.
+func TestStateLostWhileRunning(t *testing.T) {
+	write := func(t *testing.T, path, text string) { t.Helper(); must(t, os.WriteFile(path, []byte(text), 0o600)) }
+	for name, c := range map[string]struct {
+		reason string
+		harm   func(t *testing.T, path string)
+	}{
+		"removed": {inbox.StateMissing, func(t *testing.T, p string) { must(t, os.Remove(p)) }},
+		"replaced by a copy": {inbox.StateReplaced, func(t *testing.T, p string) {
+			b, err := os.ReadFile(p)
+			must(t, err)
+			must(t, os.Remove(p))
+			write(t, p, string(b))
+		}},
+		"edited in place":   {inbox.StateReplaced, func(t *testing.T, p string) { write(t, p, "edited") }},
+		"readable by all":   {inbox.StateUnsafe, func(t *testing.T, p string) { must(t, os.Chmod(p, 0o644)) }},
+		"became a link":     {inbox.StateUnsafe, func(t *testing.T, p string) { must(t, os.Rename(p, p+".moved")); must(t, os.Symlink(p+".moved", p)) }},
+		"directory is open": {inbox.StateUnsafe, func(t *testing.T, p string) { must(t, os.Chmod(filepath.Dir(p), 0o777)) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newFeed(t)
+			l.add(1, 3, 0)
+			l.at(4)
+			through := l.saved().Through
+			if through.IsZero() {
+				t.Fatal("not evaluated before")
+			}
+			c.harm(t, l.opts.State)
+			look := func() string {
+				info, err := os.Lstat(l.opts.State)
+				if err != nil {
+					return "missing"
+				}
+				b, _ := os.ReadFile(l.opts.State)
+				return info.Mode().String() + info.ModTime().String() + string(b)
+			}
+			before := look()
+			l.at(6)
+			l.at(30)
+			if got, _ := l.unit.inbox.Position(); look() != before || !got.Equal(through) || l.unit.inbox.Halted() != c.reason {
+				t.Fatal(l.unit.inbox.Halted(), got, look())
+			}
+			if _, err := os.Lstat(l.opts.State + ".staging"); err == nil {
+				t.Fatal("left a copy behind")
+			}
+		})
+	}
+}
+
+// The rename worked, but the disk did not confirm it. Memory and file must agree, and nothing more is written.
+func TestFailureAfterTheRename(t *testing.T) {
+	l := newFeed(t)
+	l.add(1, 3, 50)
+	l.at(2)
+	l.unit.file.syncDir = func(string) error { return errors.New("no answer from the disk") }
+	l.at(4)
+	disk, err := os.ReadFile(l.opts.State)
+	must(t, err)
+	got, _ := l.unit.inbox.Position()
+	if v := l.saved(); !v.Through.Equal(l.base.Add(3*time.Minute)) || !got.Equal(v.Through) || l.unit.inbox.Halted() != inbox.StateUnconfirmed {
+		t.Fatal(got, l.saved().Through, l.unit.inbox.Halted())
+	}
+	l.unit.file.syncDir = syncDir // works again, and still nothing may be written
+	l.at(20)
+	if b, _ := os.ReadFile(l.opts.State); !bytes.Equal(b, disk) {
+		t.Fatal("written again")
+	}
+	l.restart()
+	l.at(20)
+	if l.unit.inbox.Halted() != "" || !l.saved().Through.Equal(l.base.Add(19*time.Minute)) {
+		t.Fatal("did not recover")
+	}
+}
+
+// The file can also be lost while the new copy is being written.
+func TestStateLostDuringASave(t *testing.T) {
+	l := newFeed(t)
+	l.at(2)
+	f := l.unit.file
+	h, err := f.stage([]byte("new"))
+	must(t, err)
+	must(t, os.WriteFile(f.path, []byte("someone else"), 0o600))
+	if err := f.replace(h); err != inbox.StateError(inbox.StateReplaced) {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(f.path); err != nil || string(b) != "someone else" {
+		t.Fatal(string(b), err)
+	}
+	if _, err := os.Lstat(f.staging()); err == nil {
+		t.Fatal("left a copy behind")
 	}
 }

@@ -99,7 +99,7 @@ func TestReasonsAreExplained(t *testing.T) {
 func TestSuspensionsAreExplained(t *testing.T) {
 	page, err := os.ReadFile("../../dashboard/features/alerts/model.js")
 	must(t, err)
-	for _, reason := range []string{StateMissing, StateDamaged, StateIncompatible, StateUnsafe, StateInUse, StateAhead, StateUnwritable, HistoryFailed} {
+	for _, reason := range []string{StateMissing, StateDamaged, StateIncompatible, StateUnsafe, StateInUse, StateAhead, StateUnwritable, StateReplaced, StateUnconfirmed, HistoryFailed} {
 		if !strings.Contains(string(page), reason+": '") {
 			t.Error(reason)
 		}

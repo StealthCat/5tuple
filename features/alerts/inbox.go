@@ -66,6 +66,8 @@ type Config struct {
 	// State is what Save stored last. New fails with a StateError if it cannot be used.
 	State []byte
 	// Save stores the state durably. A change counts only once this has succeeded. Nil keeps it in memory.
+	// A StateError stops everything until a restart. StateUnconfirmed also says that the new state is in place.
+	// Any other error must mean that the old state is, and the next change tries again.
 	Save func([]byte) error
 	// Suspended is why nothing may be evaluated, or empty. The rules are then shown as turned off.
 	Suspended string
@@ -110,6 +112,7 @@ type Service struct {
 	rules   []*ruleState
 	through time.Time
 	trouble string // why evaluation has stopped for now
+	halted  string // why it has stopped until a restart
 	newID   func() string
 }
 
@@ -320,6 +323,7 @@ const (
 	errInvalid     refusal = "invalid_request"
 	errUnsaved     refusal = "not_saved"
 	errSuspended   refusal = "suspended"
+	errUnconfirmed refusal = "not_confirmed"
 )
 
 func (s *Service) act(id string, revision int64, action string, until, now time.Time) error {

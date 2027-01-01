@@ -265,6 +265,9 @@ test('suspended evaluation is said plainly and never looks like health', async p
   await halt('history_unavailable');
   assert.match(await text(p, '#inbox'), /Rules are not being checked since [\s\S]*history cannot be read[\s\S]*Cannot judge/);
   assert.equal((await titles(p)).length, 2); // open alerts stay
+  await p.click(row(DECODE)); assert.equal(await p.locator('[data-key=acknowledge]').count(), 1); // this one ends by itself
+  await halt('state_replaced');
+  assert.match(await text(p, '.al-detail'), /cannot be changed until rules are checked again/); assert.equal(await p.locator('[data-key=acknowledge], [data-key=snooze], [data-key=maintenance], [data-key^=rule-]').count(), 0);
   await halt('state_missing', { incidents: [], evaluated_through_utc: null });
   const all = await text(p, '#inbox');
   assert.match(all, /Rules are not being checked, so new problems are not shown\. There is no saved alert state[\s\S]*not a sign of health/); assert.doesNotMatch(all, /Watching|No open alerts|Within limits/);

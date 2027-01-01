@@ -45,8 +45,11 @@ const AlertModel = (() => {
     state_missing: 'There is no saved alert state. The operator has to restore it or create a new one.', state_damaged: 'The saved alert state is damaged. The operator has to restore it or create a new one.',
     state_incompatible: 'The saved alert state does not fit this version or its rules. The operator has to check both.', state_unsafe: 'Other accounts on the server could change the saved alert state. The operator has to correct its access rights.',
     state_in_use: 'Another process is using the saved alert state. The operator has to stop one of them.', state_ahead: 'The saved alert state is from a later time than the server clock. The operator has to check the clock.',
+    state_replaced: 'Someone changed the saved alert state while it was in use. The operator has to check it and restart the service.', state_unconfirmed: 'The disk did not confirm the last save. The operator has to check the disk and restart the service.',
     state_unwritable: 'The alert state cannot be saved, so nothing can be changed either. The operator has to check the disk.', history_unavailable: 'The stored history cannot be read.'
   };
+  // These two end by themselves. All others need a restart, and until then nobody can change anything.
+  const locked = data => data.evaluation.state !== 'running' && !['state_unwritable', 'history_unavailable'].includes(data.evaluation.reason);
   const suspended = data => data.evaluation.state === 'running' ? null : (Object.hasOwn(SUSPENDED, data.evaluation.reason) ? SUSPENDED[data.evaluation.reason] : 'The service gave no known reason.');
   function rule(r, now, halted = false) {
     if (halted) return { state: 'blocked', text: 'Not checked at the moment' };
@@ -77,6 +80,6 @@ const AlertModel = (() => {
   // The measurement that opened the incident. Later transitions, such as an acknowledgment, do not replace it.
   const opening = x => x.timeline.find(t => t.to === 'active')?.evidence ?? null; // null once it has expired
 
-  return { defaults, KIND, REASONS, SUSPENDED, suspended, MINUTE, ms, status, dedupe, select, rule, stale, pivot, value, limit, opening };
+  return { defaults, KIND, REASONS, SUSPENDED, suspended, locked, MINUTE, ms, status, dedupe, select, rule, stale, pivot, value, limit, opening };
 })();
 if (typeof module !== 'undefined') module.exports = AlertModel;

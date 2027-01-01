@@ -29,7 +29,7 @@ Without both flags the API has no alert routes and evaluates nothing.
 
 ## When evaluation is suspended
 
-The API keeps running. The page and `GET /api/alerts` give the reason, and nothing can be changed. A state is never created, repaired or replaced by itself, because that would hide lost alerts.
+The API keeps running. The page and `GET /api/alerts` give the reason, and nothing can be changed. A state is never created, repaired or replaced by itself, because that would hide lost alerts. This also holds while the API runs: it checks the file before every save, and a lost, replaced or exposed file stops evaluation until a restart. Evidence in the file does not expire while evaluation is suspended, so delete the file if that lasts.
 
 | Reason | What to do |
 | --- | --- |
@@ -39,7 +39,9 @@ The API keeps running. The page and `GET /api/alerts` give the reason, and nothi
 | `state_unsafe` | The file needs mode 0600 and the right owner. Links are refused. See step 2 for the directory |
 | `state_in_use` | Another API has the file open |
 | `state_ahead` | The state is more than 5 minutes ahead of the clock. Correct the clock |
-| `state_unwritable` | Check the disk. This one and the next end by themselves |
+| `state_replaced` | Someone replaced or edited the file while the API was using it. It is left as it is. Put the right file in place, then restart |
+| `state_unconfirmed` | The last save is in the file, but the disk did not confirm it. Check the disk, then restart. The API continues from what the file holds |
+| `state_unwritable` | Nothing was saved or changed. Check the disk. This one and the next end by themselves |
 | `history_unavailable` | The history could not be read. That is not taken for silence |
 
 ## Behavior
@@ -48,7 +50,9 @@ The API keeps running. The page and `GET /api/alerts` give the reason, and nothi
 - **After downtime** it catches up from the saved position, up to 24 hours at a time. What the history no longer has is unknown, so it is neither silence nor recovery. Open alerts stay open.
 - **The state file** is at most 16 MB and holds measurements, limits, opaque IDs and times. It holds no names, addresses or secrets. Evidence leaves it with the window it came from. Each save replaces the whole file. A power loss leaves the old or the new one.
 - **Reads** use their own history handle, one at a time. Four previews may wait and more get 429, so alerts and the overview cannot use up each other's places.
-- **A lock file** stays next to the state. Access rights are checked on Unix only.
+- **Two more names are reserved** next to the state: `PATH.lock`, which stays, and `PATH.staging`, which exists during a save. A leftover from a crash is removed at the next start. No other file is touched.
+- **Changing the file by hand** is safe only while the API is stopped. A change in the instant between the last check and the save cannot be seen. Only the same user or root could make it.
+- Access rights are checked on Unix only.
 - **Withdrawing data** from the history also takes the matching evidence out of the state at the next evaluation. To delete everything, stop the API and delete the state file.
 
 ## Checks

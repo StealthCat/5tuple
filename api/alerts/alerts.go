@@ -46,6 +46,7 @@ type Unit struct {
 	now       func() time.Time
 	slot      chan struct{} // one read at a time
 	queue     chan struct{}
+	log       *slog.Logger
 }
 
 // Open fails if the configuration is wrong. A state that cannot be used is no such failure:
@@ -64,7 +65,7 @@ func open(o Options, now func() time.Time) (*Unit, error) {
 	if err != nil {
 		return nil, errors.New("cannot open history for alerts")
 	}
-	u := &Unit{store: store, source: o.Source, retention: o.Retention, timeout: o.Timeout, now: now, slot: make(chan struct{}, 1), queue: make(chan struct{}, waiting)}
+	u := &Unit{log: o.Log, store: store, source: o.Source, retention: o.Retention, timeout: o.Timeout, now: now, slot: make(chan struct{}, 1), queue: make(chan struct{}, waiting)}
 	cfg := inbox.Config{Access: Access{o.Auth}, Log: o.Log, Rules: rules, History: u.preview, Retention: o.Retention, Timeout: o.Timeout, Now: now}
 	u.file, err = claim(o.State)
 	if err == nil {
@@ -134,11 +135,16 @@ func (u *Unit) Run(ctx context.Context) {
 	if u.file == nil {
 		return
 	}
+	log := false
 	t := time.NewTicker(poll)
 	defer t.Stop()
 	for {
 		for more := true; more && ctx.Err() == nil; {
 			more = u.step(ctx)
+		}
+		if why := u.inbox.Halted(); why != "" && !log {
+			log = true
+			u.log.Error("alert evaluation is suspended", "reason", why)
 		}
 		select {
 		case <-ctx.Done():
@@ -150,6 +156,9 @@ func (u *Unit) Run(ctx context.Context) {
 
 // step evaluates the next stretch and reports whether there is more to do right away.
 func (u *Unit) step(ctx context.Context) bool {
+	if u.inbox.Halted() != "" {
+		return false
+	}
 	now := u.now().UTC()
 	mark := now.Add(-delay).Truncate(time.Minute)
 	through, seen := u.inbox.Position()

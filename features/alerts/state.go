@@ -30,6 +30,8 @@ const (
 	StateInUse        = "state_in_use"
 	StateAhead        = "state_ahead"
 	StateUnwritable   = "state_unwritable"
+	StateReplaced     = "state_replaced"    // someone else changed the file while it was in use
+	StateUnconfirmed  = "state_unconfirmed" // the new state is in place, but the disk did not confirm it
 	HistoryFailed     = "history_unavailable"
 )
 
@@ -275,6 +277,7 @@ func (r *ruleState) restart(l limit, start, now time.Time, reason string) error 
 }
 
 // commit saves what a change left behind. If that fails, it goes back to the state before.
+// After a StateError nothing is saved or changed again until a restart.
 func (s *Service) commit(back []byte, now time.Time) error {
 	if s.cfg.Save == nil {
 		return nil
@@ -283,9 +286,16 @@ func (s *Service) commit(back []byte, now time.Time) error {
 	if err == nil {
 		err = s.cfg.Save(b)
 	}
+	var lost StateError
+	if errors.As(err, &lost) {
+		s.halted = string(lost)
+	}
+	if lost == StateUnconfirmed {
+		return errUnconfirmed // the file has the new state, so memory keeps it too
+	}
 	if err != nil {
-		if e := s.decode(back, now); e != nil {
-			err = errors.Join(err, e)
+		if s.decode(back, now) != nil {
+			s.halted = StateDamaged // cannot happen: it was encoded a moment ago
 		}
 		s.trouble = StateUnwritable
 		return errUnsaved
@@ -327,6 +337,9 @@ func (s *Service) Position() (through, seen time.Time) {
 func (s *Service) Advance(in Input) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.halted != "" {
+		return errSuspended
+	}
 	if s.cfg.Suspended != "" || len(s.rules) == 0 {
 		return nil
 	}
@@ -391,6 +404,13 @@ func (s *Service) withdraw(oldest time.Time) {
 			}
 		}
 	}
+}
+
+// Halted says why the state may not be changed again before a restart, or is empty.
+func (s *Service) Halted() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.halted
 }
 
 // Trouble says why evaluation cannot go on, until the next Advance succeeds.

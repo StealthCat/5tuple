@@ -56,7 +56,7 @@ Bodies are JSON, at most 4 KB. Errors are `{"error":"code"}` and never repeat in
 - **Evidence** is deleted with the oldest window it came from.
 - **Severity** is `warning` unless a rule is configured as `critical`. Notifications (#41) always send `warning`.
 - **Audit events** hold the time, an opaque actor and target, the action, the result and a fixed reason. They never hold names, limits or input. The operator must delete them within 7 days.
-- **Saved state** holds incidents, snoozes, maintenance, changed limits, evaluators and the position. A change counts only once it is saved. Deadlines are absolute, so downtime does not move them.
+- **Saved state** holds incidents, snoozes, maintenance, changed limits, evaluators and the position. A change counts only once it is saved. If the state is lost or a save is in doubt, nothing changes until a restart. Deadlines are absolute, so downtime does not move them.
 - **Changed configuration** is compared with the saved state at the start:
 
   | Change | Result |

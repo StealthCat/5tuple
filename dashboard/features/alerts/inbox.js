@@ -149,7 +149,7 @@ const AlertInbox = (() => {
       } }, x.kind === 'volume' ? 'Open traffic for this period' : 'Open collection for this period', FlowUI.icon('arrow'));
       const act = (action, text, tone = '') => button(text, tone, ev => send(ev.currentTarget, x, action), { 'data-key': action });
       const pick = el('select', { className: 'fw-input', id: 'al-snooze', 'data-key': 'snooze-time' }, DURATIONS.map(([m, t]) => new Option(t, m)));
-      const controls = !data.can.triage ? el('p', { className: 'fw-muted' }, 'Only an administrator can acknowledge or snooze alerts.')
+      const controls = M.locked(data) ? el('p', { className: 'fw-muted' }, 'Alerts cannot be changed until rules are checked again.') : !data.can.triage ? el('p', { className: 'fw-muted' }, 'Only an administrator can acknowledge or snooze alerts.')
         : x.phase === 'resolved' ? null : el('div', { className: 'fw-stack' },
           x.phase !== 'active' ? null : quiet ? el('p', { className: 'fw-muted' }, FAIL.maintenance) : act('acknowledge', 'Acknowledge', 'fw-button--primary'),
           state === 'snoozed' ? act('unsnooze', 'End snooze') : el('div', { className: 'fw-field' }, el('label', { htmlFor: 'al-snooze' }, 'Snooze for'), el('div', { className: 'fw-row' }, el('div', {}, pick), act('snooze', 'Snooze'))),

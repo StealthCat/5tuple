@@ -8,6 +8,9 @@ import (
 	"syscall"
 )
 
+// pins: an open file keeps its number, so a replacement can never pass for it.
+const pins = true
+
 // private reports whether only this account, or root, controls the file and none of the forbidden bits are set.
 func private(info fs.FileInfo, forbidden fs.FileMode) bool {
 	s, ok := info.Sys().(*syscall.Stat_t)
