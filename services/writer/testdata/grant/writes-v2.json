@@ -30,7 +30,7 @@
   {"name": "writer, before every insert and every retry", "expect": "one question for the generation of this process"},
   {"name": "record names another generation than at the start of the writer", "expect": "the writer ends, and its queue with it"},
   {"name": "same revision, other token", "expect": "the same"},
-  {"name": "rows that arrive within 60 seconds of the first permission", "expect": "dropped and counted, by the monotonic clock"},
+  {"name": "rows that arrive before the writer sees the run that it needs, and within 60 seconds after that", "expect": "dropped and counted, by the monotonic clock. See first_run"},
   {"name": "witness away", "expect": "nothing is sent, rows wait as long as they may, then are dropped and counted"},
   {"name": "maintain refused once", "expect": "no further promotion in this run, expiry has already run"},
   {"name": "promotion impossible for longer than the raw limit", "expect": "incoming and checking are empty in time"},
@@ -61,14 +61,14 @@
      "maintain, promotion": "the grant service answers 5tuple-promoting"
    },
    "ask": {
-     "request": "SELECT 1 with the session name, session_check=1 and close_session=1, by the same account. After 200, again, until the answer is 372",
+     "request": "SELECT 1 with the session name, session_check=1 and close_session=1, by the same account. After a complete 200, exactly once more, and that must give 372. Any 373 or second 200 ends the attempt",
      "names": "both names for 0 and for every opt-in in the policy table, also the active one",
      "enable": "for its account, after step 4 and before step 5",
      "maintain": "for its account, once for each opt-in and again after every start of the process, before its first promotion. Without it no run is complete, so the writer discards everything",
      "needs": "no new right, no lock while it asks, and no message to another program",
      "seconds_for_all_names": 5,
      "opt_ins_at_most": 100,
-     "history": "The list must be complete: the answer has as many rows as the database counted. If not, or with more opt-ins than allowed, there is no opt-in and no promotion"
+     "history": "The list must be complete: the answer has as many rows as the database counted. If not, or with more opt-ins than allowed, there is no opt-in and no promotion. A complete list does not prove that the database was never restored: see README.md, Not covered"
    },
    "mutations_sync": 1,
    "idle_is_no_proof": "The 5 seconds end only a session that nobody holds. A request that holds it does not expire, and its query ID may not be visible yet. So neither they nor the writer's 60 seconds prove anything. Only asking does"
@@ -76,7 +76,9 @@
  "session_answers": [
   {"answers": ["372"], "means": "there is none", "fresh_opt_in": true},
   {"answers": ["200 with the body 1", "372"], "means": "nobody held it, and it is closed", "fresh_opt_in": true},
-  {"answers": ["373", "200 with the body 1", "372"], "means": "its statement has just ended", "fresh_opt_in": true},
+  {"answers": ["373", "200 with the body 1", "372"], "means": "an old request held it. That it ends right afterwards does not save this attempt", "fresh_opt_in": false, "next_attempt": {"answers": ["200 with the body 1", "372"], "reads_again": ["record", "policy", "all names"], "fresh_opt_in": true}},
+  {"answers": ["200 with the body 1", "373"], "means": "another one took it in between", "fresh_opt_in": false},
+  {"answers": ["200 with the body 1", "200 with the body 1", "372"], "means": "the first close failed", "fresh_opt_in": false},
   {"answers": ["200 with the body 1", "200 with the body 1, and so on"], "means": "it does not close", "fresh_opt_in": false},
   {"answers": ["200 with another or no body"], "means": "the answer failed late", "fresh_opt_in": false},
   {"answers": ["200, cut short"], "means": "the answer failed late", "fresh_opt_in": false},
@@ -117,15 +119,35 @@
   {"without": "mutations_sync = 1", "order": ["ALTER TABLE hourly DELETE returns at once", "200 and 372"], "expect": "the deletion is not finished, although asking says so"}
  ],
  "policy_history": [
-  {"name": "100 opt-ins", "fresh_opt_in": true},
-  {"name": "101 opt-ins", "fresh_opt_in": false},
+  {"name": "100 opt-ins", "of": "maintain, when the newest one is active", "fresh_opt_in": true},
+  {"name": "101 opt-ins", "of": "maintain, when the newest one is active", "fresh_opt_in": false},
+  {"name": "99 opt-ins", "of": "enable, before it adds one", "fresh_opt_in": true},
+  {"name": "100 opt-ins", "of": "enable, before it adds one", "fresh_opt_in": false},
   {"name": "one row less than the database counted", "fresh_opt_in": false},
   {"name": "unreadable", "fresh_opt_in": false},
   {"name": "empty", "fresh_opt_in": false},
   {"name": "questions for all names take longer than 5 s together", "fresh_opt_in": false}
  ],
  "first_run": {
-   "rule": "At its first permission, and again after every start, the writer reads the newest run in the maintenance table, also if it lies in the future. It accepts rows only after a run that is later than that, by at least 1 ms, and its minute of discarding begins with that run",
+   "rule": "At its first permission, and again after every start, the writer reads the newest run in the maintenance table, also if it lies in the future. It accepts rows only after a run that is later than that, by at least 1 ms. Until it sees that run, it reads and drops everything, however long that takes. Then it drops for 60 more seconds, by the monotonic clock",
+   "discard": {
+     "times": "seconds of the monotonic clock. starts: the writer starts. sees: it finds the run that it needs. takes_from: the first time at which a row is kept",
+     "cases": [
+       {"name": "normal", "starts": 0, "sees": 2, "takes_from": 62},
+       {"name": "the run comes after more than a minute", "starts": 0, "sees": 90, "takes_from": 150},
+       {"name": "the writer restarts", "starts": 200, "sees": 205, "takes_from": 265},
+       {"name": "no such run", "starts": 0, "sees": null, "takes_from": null}
+     ],
+     "control": {"without": "waiting for that run", "case": "the run comes after more than a minute", "expect": "a row at 61 is kept"}
+   },
+   "freshness": {
+     "rule": "The writer ends when the newest run that it has seen is more than 300 seconds old. Once seen, a run only gets older, by the monotonic clock. Setting the wall clock back does not make it younger",
+     "cases": [
+       {"name": "no newer run", "run_age_when_first_seen_s": 10, "clock_set_back_s": 0, "ends_after_s": 290},
+       {"name": "no newer run, and the clock is set back", "run_age_when_first_seen_s": 10, "clock_set_back_s": 50, "ends_after_s": 290}
+     ],
+     "control": {"without": "the monotonic clock", "case": "no newer run, and the clock is set back", "expect": "it ends 50 seconds later"}
+   },
    "why": "The time of a run says nothing about its opt-in if the clock was set back",
    "cases": [
      {
@@ -207,7 +229,7 @@
  "one_maintain": {
    "lock": "exclusive, without waiting, on the read-only folder of the record itself, until the process ends. Close-on-exec. No other program locks that folder",
    "without_it": "expires and deletes, promotes nothing, records no complete run, and ends each run with an error",
-   "proves": "only that two live processes never promote at the same time. Database work that outlives its process is found by asking",
+   "proves": "only that two live processes never promote at the same time. The lock alone never permits a promotion: the old names and the active one are asked for first. Database work that outlives its process is found by asking",
    "cases": [
      {
        "name": "first process",
@@ -220,6 +242,26 @@
      {
        "name": "second process after the first was killed",
        "promotes": true
+     },
+     {
+       "name": "second process after the first was killed, but a promotion of the first from the same opt-in is still open in the database",
+       "gets_lock": true,
+       "promotes": false,
+       "then": "once that has ended, a later run asks again and promotes",
+       "control": {
+         "without": "asking, so that the lock alone permits",
+         "expect": "it asks the grant service for a promotion. Nothing is lost only because both use the same session, which gives 373"
+       }
+     },
+     {
+       "name": "second process after the first was killed, but a promotion of the first from an earlier opt-in is still open in the database",
+       "gets_lock": true,
+       "promotes": false,
+       "then": "once that has ended, a later run asks again and promotes",
+       "control": {
+         "without": "asking, so that the lock alone permits",
+         "expect": "new rows are lost"
+       }
      },
      {
        "name": "second process, while the first has started a child process and was killed",

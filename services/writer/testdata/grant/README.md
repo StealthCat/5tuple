@@ -121,17 +121,18 @@ So 10,000 losses leave one descriptor and no task, and nobody gets the exclusive
 
 ## Writes
 - **The writer belongs to one generation** from its start to its end. If the record names another one, the writer ends, and its queue with it.
-- **Its first 60 seconds:** it reads and drops everything from its first permission on. It never pauses, because then old rows would wait in the socket.
+- **It starts by discarding:** it reads and drops everything from its start on, until it sees a new enough run of `maintain`, and then for 60 more seconds. It never pauses, because then old rows would wait in the socket.
 - **Each insert carries the policy condition:** the newest revision is unique, on, and the one of this generation, with its start and its three limits.
 - **Every other statement that changes rows cannot carry a condition.** A free query ID does not help against one that the database has not read completely, and no waiting time does. So it runs in a database session whose name comes from the newest opt-in, and **a new opt-in asks for every old session by name before it takes any row:**
   - `enable` asks for its own account after step 4, `maintain` for its own before its first promotion and after every restart, then also for the active name.
-  - Only 372 means that no old statement can come through any more. After 200 comes a second question, which must give 372. **373, any other answer or none stops the opt-in.**
+  - Only 372 means that no old statement can come through any more. After a complete 200 comes exactly one second question, which must give 372. **373 at any point, a second 200, any other answer or none ends this attempt.** A later attempt is a new one: it reads the record, the policy and all names again.
   - **Expiry and every purge have their own name.** So they go on while an old promotion is held. If one of them is held itself, the run fails and says so.
-  - **At most 100 opt-ins and 5 seconds for all questions.** An incomplete list of names stops the opt-in too. The policy table never shrinks, so a lab ends after 100 opt-ins.
+  - **At most 100 opt-ins, and one limit of 5 seconds for all questions together.** `maintain` can check a history of 100, but `enable` refuses to add number 101. An empty or incomplete list of names stops the opt-in too. The policy table never shrinks, so a lab ends after 100 opt-ins.
+  - **A complete list does not prove that the database was never restored.** That needs the separate evidence of a fresh lab.
   - Two old programs can share a name. So each also sets a random parameter in its session, and its statement cannot run without it. Opening the name again does not bring that back.
   - See `deletion_session`, `session_answers`, `late_deletions`, `held_deletions`, `session_rules` and `policy_history`.
-- **The writer needs a run of its own opt-in,** later than every run that it found at its first permission, also in the future. See `first_run`.
-- **Only one `maintain` promotes.** It holds a lock on the folder of the record, which it has anyway. See `one_maintain`.
+- **The writer needs a run of its own opt-in,** later than every run that it found at its first permission, also in the future. It ends when the newest run is 5 minutes old, also if the clock is set back. See `first_run`.
+- **Only one `maintain` promotes.** It holds a lock on the folder of the record, which it has anyway. **The lock alone permits nothing:** a killed holder can leave a statement in the database, so asking for the old and active names comes first. See `one_maintain`.
 - **`maintain` deletes first.** It asks before each statement that moves or adds rows, and never for expiry.
 - **Expiry is 5 minutes early in every table,** also for rows that were never promoted or counted, and also without the service.
 - **A purge is verified** only after the policy is off, all three query IDs were free, the seven tables were emptied, all of that twice, and a final count of 0.
