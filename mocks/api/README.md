@@ -2,7 +2,7 @@
 
 Serves synthetic responses for the [read API](../../contracts/api/README.md), so pages can be built before the backend exists. It accepts loopback addresses only, reads no live data and has no sign-in. Use it for development only.
 
-From this directory, with Go 1.23 or later:
+From this directory, with Go 1.25 or later:
 
 ```sh
 go run .

@@ -16,7 +16,7 @@ Queries use `POST` with a JSON body because the [privacy policy](../../docs/arch
 
 ## Validate
 
-From this directory, with Go 1.23 or later:
+From this directory, with Go 1.25 or later:
 
 ```sh
 go test -count=1 ./...
