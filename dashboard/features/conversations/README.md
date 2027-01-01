@@ -25,6 +25,10 @@ node --require ./dashboard/tests/offline.js dashboard/features/conversations/tes
 
 Append `--update` to the second command to regenerate [desktop](screenshots/1440.png) and [phone](screenshots/390.png) captures.
 
-## Pending shared registration
+## Live registration
 
-Load conversations.css and then model.js and conversations.js after FlowApi, FlowHandoff and FlowFilters. Keep preview.html and tests out of the shell. Instantiate `FlowConversations.create(host, {api, handoff, investigate})` once with the live shell's shared handoff and broader Flows callback. Call `draw(view, shownEnd)` with the server-derived end minute and `leave()` on departure. The shell owns navigation, refresh and sign-out clearing. The dashboard runner entry uses `{ name: 'conversations', dir: 'features/conversations', unit: 'model.test.js', capture: 'flag' }` during the coordinated #1 pass.
+Open Conversations between Networks and Alerts in the live shell. Choose a single endpoint or bring one from Investigate. The page checks access before showing the form and again before each read. The shell owns the range, refresh, selection and sign-out clearing. The preview and its fixtures stay outside the live page.
+
+An expired or repeated cursor clears the result. A timeout and a service refusal have separate messages. A 503 can mean unavailable storage or a range above the pre-filter event limit. Neither error triggers a shorter search. Change the range explicitly to narrow it.
+
+The dashboard unit and browser runners include this feature. The browser suite also exercises the live shell with intercepted requests at 320, 390, 960, 961 and 1440 pixels. The live account suite holds a flow reply through cross-tab sign-out.
