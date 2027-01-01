@@ -20,7 +20,7 @@ import (
 
 const (
 	maxPause     = 24 * time.Hour // longest snooze or maintenance
-	maxIncidents = 500            // per rule
+	maxIncidents = 200            // per rule
 	maxRetention = 30 * 24 * time.Hour
 )
 
@@ -49,6 +49,8 @@ type Access interface {
 var (
 	ErrSignedOut = errors.New("not signed in")
 	ErrForbidden = errors.New("not permitted")
+	// ErrBusy is what a History returns when too many previews wait already.
+	ErrBusy = errors.New("too many requests")
 )
 
 type Config struct {
@@ -60,6 +62,13 @@ type Config struct {
 	Retention time.Duration
 	Timeout   time.Duration // for a preview
 	Now       func() time.Time
+
+	// State is what Save stored last. New fails with a StateError if it cannot be used.
+	State []byte
+	// Save stores the state durably. A change counts only once this has succeeded. Nil keeps it in memory.
+	Save func([]byte) error
+	// Suspended is why nothing may be evaluated, or empty. The rules are then shown as turned off.
+	Suspended string
 }
 
 type step struct {
@@ -83,6 +92,9 @@ type incident struct {
 type ruleState struct {
 	Rule
 	eval      *alerts.Evaluator
+	changed   bool  // the limits in force were set in the inbox
+	base      limit // the configured limits at that time
+	confirm   bool  // those no longer match, so the rule waits for an administrator
 	revision  int64
 	lastInput time.Time
 	quiet     time.Time // maintenance ends then
@@ -91,12 +103,13 @@ type ruleState struct {
 	incidents []*incident // oldest first. Only the last can be open
 }
 
-// Service is safe for concurrent use. State is in memory only.
+// Service is safe for concurrent use.
 type Service struct {
 	cfg     Config
 	mu      sync.Mutex
 	rules   []*ruleState
 	through time.Time
+	trouble string // why evaluation has stopped for now
 	newID   func() string
 }
 
@@ -138,12 +151,24 @@ func New(c Config) (*Service, error) {
 			return nil, errors.New("severity must be warning or critical")
 		}
 		p := policy(r.Kind, r.Threshold, r.Hold)
+		if c.Suspended != "" {
+			r.Enabled = false
+		}
 		p.Enabled = r.Enabled
 		e, err := alerts.New(p, r.Start)
 		if err != nil {
 			return nil, err
 		}
-		s.rules = append(s.rules, &ruleState{Rule: r, eval: e, revision: revision, quietRev: revision})
+		s.rules = append(s.rules, &ruleState{Rule: r, eval: e, base: limit{r.Threshold, r.Hold}, revision: revision, quietRev: revision})
+	}
+	if len(s.rules) > maxRules {
+		return nil, errors.New("at most 16 rules")
+	}
+	if c.State != nil {
+		if err := s.decode(c.State, c.Now()); err != nil {
+			return nil, err
+		}
+		s.expire(c.Now())
 	}
 	return s, nil
 }
@@ -168,11 +193,17 @@ func later(a, b time.Time) time.Time {
 func (s *Service) Observe(source string, w alerts.Window) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.observe(source, w)
+}
+
+func (s *Service) observe(source string, w alerts.Window) {
 	for _, r := range s.rules {
 		if r.Source == source {
 			r.wake(w.End)
 			r.lastInput = later(r.lastInput, w.End.UTC())
-			r.record(s, r.eval.Observe(w))
+			if !r.confirm {
+				r.record(s, r.eval.Observe(w))
+			}
 		}
 	}
 }
@@ -181,10 +212,16 @@ func (s *Service) Observe(source string, w alerts.Window) {
 func (s *Service) Tick(at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.tick(at)
+}
+
+func (s *Service) tick(at time.Time) {
 	s.through = later(s.through, at.UTC())
 	for _, r := range s.rules {
 		r.wake(at)
-		r.record(s, r.eval.Tick(at))
+		if !r.confirm {
+			r.record(s, r.eval.Tick(at))
+		}
 	}
 }
 
@@ -262,6 +299,13 @@ func (s *Service) expire(now time.Time) {
 				}
 			}
 		}
+		// The evaluator holds the newest window and its baseline. A gap this long ends both anyway.
+		if !r.lastInput.After(limit) {
+			r.eval.Rates = nil
+			if !r.eval.Evidence.Window.End.IsZero() {
+				r.eval.Evidence = alerts.Evidence{}
+			}
+		}
 	}
 }
 
@@ -274,6 +318,8 @@ const (
 	errChanged     refusal = "changed"
 	errMaintenance refusal = "maintenance"
 	errInvalid     refusal = "invalid_request"
+	errUnsaved     refusal = "not_saved"
+	errSuspended   refusal = "suspended"
 )
 
 func (s *Service) act(id string, revision int64, action string, until, now time.Time) error {
@@ -349,22 +395,21 @@ func (s *Service) change(id string, revision int64, threshold float64, hold time
 	if r == nil || !r.Enabled {
 		return errInvalid
 	}
-	p := policy(r.Kind, threshold, hold)
-	e, err := alerts.New(p, r.eval.At)
-	if err != nil {
+	if _, err := alerts.New(policy(r.Kind, threshold, hold), now); err != nil {
 		return errInvalid
 	}
 	if r.revision != revision {
 		return errChanged
 	}
-	if i := r.open(); i != nil {
-		i.add(step{at: now, to: alerts.Resolved, reason: "limits changed"})
+	start := r.eval.At
+	if r.confirm {
+		start = later(start, s.through) // nothing was judged while the rule waited
 	}
-	if !r.quiet.IsZero() {
-		e.SetQuiet(e.At, true)
+	l := limit{threshold, hold}
+	if r.restart(l, start, now, "limits changed") != nil {
+		return errInvalid
 	}
-	r.eval, r.pending, r.Threshold, r.Hold = e, nil, threshold, hold
-	r.revision++
+	r.base, r.changed = r.configured(), l != r.configured()
 	return nil
 }
 

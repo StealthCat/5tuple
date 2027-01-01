@@ -29,7 +29,7 @@ const AlertMock = (() => {
     return {
       audit, state, data,
       at: () => now, set: t => { now = t; },
-      alerts: signal => gate('alerts', signal, () => ({ ok: true, data: { now_utc: iso(now), evaluated_through_utc: data.evaluated_through_utc, can: { triage: admin(), rules: admin() }, rules: data.rules, incidents: data.incidents } })),
+      alerts: signal => gate('alerts', signal, () => ({ ok: true, data: { now_utc: iso(now), evaluated_through_utc: data.evaluated_through_utc, evaluation: data.evaluation, can: { triage: admin(), rules: admin() }, rules: data.rules, incidents: data.incidents } })),
       act: (body, signal) => gate('act', signal, () => {
         // Input never reaches the audit log, so an unknown action gets a fixed name.
         const name = ['acknowledge', 'snooze', 'unsnooze'].includes(body.action) ? body.action : 'act';

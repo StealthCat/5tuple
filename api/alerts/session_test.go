@@ -1,4 +1,4 @@
-package session
+package alerts
 
 import (
 	"bytes"
@@ -21,7 +21,7 @@ import (
 
 	"github.com/StealthCat/FlowWatch/api/auth"
 	inbox "github.com/StealthCat/FlowWatch/features/alerts"
-	"github.com/StealthCat/FlowWatch/features/alerts/internal/scene"
+	"github.com/StealthCat/FlowWatch/features/alerts/scene"
 	"github.com/StealthCat/FlowWatch/services/alerts"
 	"github.com/StealthCat/FlowWatch/services/summary"
 )
@@ -345,12 +345,12 @@ func TestLivePage(t *testing.T) {
 	windows.Play(shift, l.set, l.s.Observe, l.s.Tick, func(time.Time) {})
 	mux := http.NewServeMux()
 	mux.Handle("/api/", l.h)
-	mux.Handle("/", http.FileServer(http.Dir("../../../dashboard")))
+	mux.Handle("/", http.FileServer(http.Dir("../../dashboard")))
 	srv.Config.Handler = mux
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0) // the browser first probes the self-signed certificate
 	srv.StartTLS()
 	defer srv.Close()
-	cmd := exec.Command("node", "../../../dashboard/features/alerts/tests/live.js")
+	cmd := exec.Command("node", "../../dashboard/features/alerts/tests/live.js")
 	cmd.Env = append(os.Environ(), "ALERTS_URL="+l.origin, "ALERTS_ADMIN="+l.adminPass, "ALERTS_VIEWER="+l.viewPass)
 	out, err := cmd.CombinedOutput()
 	t.Logf("%s", out)

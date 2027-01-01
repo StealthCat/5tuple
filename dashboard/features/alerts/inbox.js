@@ -12,9 +12,13 @@ const AlertInbox = (() => {
   };
   const fail = kind => FAIL[kind] ?? 'The alert service did not answer. Nothing is known to have changed.';
   const STEP = { pending: 'Limit reached', active: 'Alert opened', acknowledged: 'Acknowledged', resolved: 'Recovered' };
-  const step = t => t.reason === 'limits changed' ? 'Closed because the limits changed, not because it recovered' : STEP[t.to];
+  const CLOSED = { 'limits changed': 'Closed because the limits changed, not because it recovered', 'rule turned off': 'Closed because the rule was turned off, not because it recovered' };
+  const step = t => CLOSED[t.reason] ?? STEP[t.to];
   const DURATIONS = [[30, '30 minutes'], [60, '1 hour'], [240, '4 hours'], [1440, '24 hours']];
   const GRID = { decode: [.05, .1, .2, .5], stall: [180, 300, 600, 1800], volume: [2, 3, 5, 10] }, HOLD = [0, 300, 600, 1800];
+
+  // The configured limit may not be one of the usual choices.
+  const offer = (usual, now) => [...new Set([...usual, now])].sort((a, b) => a - b);
 
   function el(tag, props = {}, ...kids) {
     const n = document.createElement(tag);
@@ -37,6 +41,7 @@ const AlertInbox = (() => {
     const names = () => [...new Set(data.rules.map(r => r.source_id))].sort();
     const source = id => 'Source ' + id.slice(-4); // opaque alias, never an address
     const time = utc => utc === null ? '–' : FlowView.formatter(view.zone, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(M.ms(utc));
+    const judge = (r, now) => M.rule(r, now, M.suspended(data) !== null);
     const range = () => ({ from: (end - view.minutes) * M.MINUTE, to: view.end === null ? Infinity : end * M.MINUTE });
 
     function tell(text, tone = 'bad') {
@@ -77,7 +82,9 @@ const AlertInbox = (() => {
       const out = [];
       const warn = text => out.push(el('div', { className: 'fw-notice fw-warn' }, FlowUI.icon('alert'), el('div', { className: 'fw-notice__body' }, text)));
       if (error) warn('Could not refresh. This list is from ' + time(data.now_utc) + ' and may be out of date.');
-      if (M.stale(data, now)) warn(data.evaluated_through_utc ? 'Rules were last checked at ' + time(data.evaluated_through_utc) + '. Newer problems are not shown.' : 'Rules have not run yet. Problems are not shown.');
+      const halted = M.suspended(data);
+      if (halted) warn('Rules are not being checked' + (data.evaluated_through_utc ? ' since ' + time(data.evaluated_through_utc) : '') + ', so new problems are not shown. ' + halted);
+      else if (M.stale(data, now)) warn(data.evaluated_through_utc ? 'Rules were last checked at ' + time(data.evaluated_through_utc) + '. Newer problems are not shown.' : 'Rules have not run yet. Problems are not shown.');
       const left = el('div', { className: 'fw-stack al-left' }, el('section', { className: 'fw-card', 'aria-labelledby': 'al-title' },
         el('div', { className: 'fw-row fw-row--between' }, el('h2', { id: 'al-title', tabIndex: -1, 'data-key': 'list' }, rows.length === 1 ? '1 alert' : rows.length + ' alerts'),
           button('Refresh', 'fw-button--quiet', () => load(), { 'data-key': 'refresh' })), filterBar(), outside ? el('p', { className: 'fw-muted' }, outside + (outside === 1 ? ' open alert is' : ' open alerts are') + ' outside this time range.') : null,
@@ -110,10 +117,11 @@ const AlertInbox = (() => {
 
     // No alerts is only good news when something was able to look.
     function empty(now) {
-      const states = data.rules.map(r => M.rule(r, now).state), watching = states.filter(s => s === 'watching' || s === 'open').length;
+      const states = data.rules.map(r => judge(r, now).state), watching = states.filter(s => s === 'watching' || s === 'open').length;
       const filtered = data.incidents.length && (filters.show !== 'open' || filters.severity !== 'all' || filters.source !== 'all');
       const [title, text] = filtered ? ['No alerts match', 'Change the filters or the time range.']
         : !states.some(s => s !== 'off') ? ['No rules are on', 'Nothing is being checked, so this is not a sign of health.']
+          : M.suspended(data) ? ['Rules are not being checked', 'This is not a sign of health.']
           : watching === 0 ? ['Nothing can be judged', 'Every rule is waiting for usable data. See the reasons below.']
             : M.stale(data, now) ? ['No alerts as of the last check', 'Newer problems would not appear here.']
               : ['No open alerts', watching + ' of ' + states.length + ' rules can judge right now.'];
@@ -124,7 +132,7 @@ const AlertInbox = (() => {
       return el('section', { className: 'fw-card', 'aria-labelledby': 'al-rules' }, el('div', { className: 'fw-row fw-row--between' }, el('h2', { id: 'al-rules' }, 'Rules'),
         data.can.rules ? button('Maintenance', 'fw-button--quiet', e => maintenance(e.currentTarget), { 'data-key': 'maintenance' }) : null),
       el('ul', { className: 'al-rules' }, data.rules.map(r => {
-        const s = M.rule(r, now);
+        const s = judge(r, now);
         return el('li', {}, el('div', {}, el('h3', {}, M.KIND[r.kind] + ' · ' + source(r.source_id)), el('p', { className: 'fw-muted' }, s.text + (s.state === 'maintenance' ? ' until ' + time(r.quiet_until_utc) : '') + '. ' + M.limit(r.kind, r.limits, format) + '.')),
           badge(RULE[s.state]), data.can.rules ? button('Try limits', 'fw-button--quiet', e => preview(r, e.currentTarget), { 'data-key': 'rule-' + r.id, 'aria-label': 'Try limits for ' + M.KIND[r.kind] + ', ' + source(r.source_id) }) : null);
       })));
@@ -201,13 +209,13 @@ const AlertInbox = (() => {
     }
 
     function preview(r, opener) {
-      const limit = el('select', { className: 'fw-input', id: 'al-limit' }, GRID[r.kind].map(v => new Option(M.value(r.kind, v, format), v))), hold = el('select', { className: 'fw-input', id: 'al-hold' }, HOLD.map(v => new Option(v ? format.duration(v) : 'At once', v)));
+      const limit = el('select', { className: 'fw-input', id: 'al-limit' }, offer(GRID[r.kind], r.limits.threshold).map(v => new Option(M.value(r.kind, v, format), v))), hold = el('select', { className: 'fw-input', id: 'al-hold' }, offer(HOLD, r.limits.hold_seconds).map(v => new Option(v ? format.duration(v) : 'At once', v)));
       const open = data.incidents.some(x => x.rule_id === r.id && x.phase !== 'resolved');
       const result = el('div', { className: 'fw-stack', role: 'status' }), message = el('p', { role: 'status' });
       let asked = 0, ready = null;
       limit.value = r.limits.threshold; hold.value = r.limits.hold_seconds;
       const body_ = () => ({ rule_id: r.id, threshold: +limit.value, hold_seconds: +hold.value });
-      const same = () => +limit.value === r.limits.threshold && +hold.value === r.limits.hold_seconds;
+      const same = () => r.reason !== 'limits need confirmation' && +limit.value === r.limits.threshold && +hold.value === r.limits.hold_seconds;
       const apply = button('Use these limits', 'fw-button--primary', async () => {
         if (!ready) return;
         FlowUI.setBusy(apply, true);
@@ -239,7 +247,7 @@ const AlertInbox = (() => {
       run();
     }
 
-    const phases = () => data ? data.incidents.map(x => M.status(x, clock())).join() + M.stale(data, clock()) + data.rules.map(r => M.rule(r, clock()).state).join() : '';
+    const phases = () => data ? data.evaluation.reason + data.incidents.map(x => M.status(x, clock())).join() + M.stale(data, clock()) + data.rules.map(r => judge(r, clock()).state).join() : '';
     return {
       refresh: load,
       draw(next, shownEnd) { view = next; end = shownEnd; draw(); },

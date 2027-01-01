@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/StealthCat/FlowWatch/features/alerts/internal/scene"
+	"github.com/StealthCat/FlowWatch/features/alerts/scene"
 	"github.com/StealthCat/FlowWatch/services/alerts"
 )
 
@@ -92,5 +92,16 @@ func TestReasonsAreExplained(t *testing.T) {
 	}
 	if found < len(unusable) {
 		t.Fatal("found only", found)
+	}
+}
+
+// Every reason for suspended evaluation must be explained on the page too.
+func TestSuspensionsAreExplained(t *testing.T) {
+	page, err := os.ReadFile("../../dashboard/features/alerts/model.js")
+	must(t, err)
+	for _, reason := range []string{StateMissing, StateDamaged, StateIncompatible, StateUnsafe, StateInUse, StateAhead, StateUnwritable, HistoryFailed} {
+		if !strings.Contains(string(page), reason+": '") {
+			t.Error(reason)
+		}
 	}
 }

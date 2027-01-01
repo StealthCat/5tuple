@@ -226,21 +226,59 @@ test('expired measurements say so', async p => {
   const d = await text(p, '.al-detail');
   assert.match(d, /measurements have expired/); assert.doesNotMatch(d, /Measured/);
 });
-test('contrast of visible text in both themes', async p => {
-  for (const colorScheme of ['light', 'dark']) {
-    await p.emulateMedia({ colorScheme }); await p.selectOption('#al-show', 'all'); await p.click(row(DECODE));
-    const low = await p.evaluate(() => {
-      const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
-      const rgba = c => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
-      const lum = c => { const [r, g, b] = c.map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
-      return [...document.querySelectorAll('#inbox *')].filter(n => n.offsetParent && [...n.childNodes].some(c => c.nodeType === 3 && c.data.trim()) && !n.matches('option,.fw-sr')).map(n => {
-        let b = n; while (b && rgba(getComputedStyle(b).backgroundColor)[3] < 255) b = b.parentElement;
-        const a = lum(rgba(getComputedStyle(n).color).slice(0, 3)), z = lum(rgba(getComputedStyle(b).backgroundColor).slice(0, 3));
-        return [(Math.max(a, z) + .05) / (Math.min(a, z) + .05), n.textContent.slice(0, 30)];
-      }).filter(([r]) => r < 4.5);
-    });
-    assert.deepEqual(low, [], colorScheme);
+// The page follows the saved theme, not the operating system, unless that theme is System.
+const THEMES = [['light', 'light'], ['light', 'dark'], ['dark', 'light'], ['oxblood', 'light'], ['system', 'light'], ['system', 'dark']];
+const theme = async (p, name) => { await p.evaluate(v => localStorage.setItem('flowwatch.theme', v), name); await p.reload(); await p.waitForSelector('.al-row'); assert.equal(await p.evaluate(() => document.documentElement.dataset.theme), name); };
+const contrast = (p, within) => p.evaluate(within => {
+  const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
+  const rgba = c => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
+  const lum = c => { const [r, g, b] = c.map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+  const all = [...document.querySelectorAll(within + ' *')].filter(n => n.getClientRects().length && !n.matches('option,.fw-sr,:disabled') && (n.matches('select') || [...n.childNodes].some(c => c.nodeType === 3 && c.data.trim()))).map(n => {
+    let b = n; while (b && rgba(getComputedStyle(b).backgroundColor)[3] < 255) b = b.parentElement;
+    const a = lum(rgba(getComputedStyle(n).color).slice(0, 3)), z = lum(rgba(getComputedStyle(b ?? document.documentElement).backgroundColor).slice(0, 3));
+    return [(Math.max(a, z) + .05) / (Math.min(a, z) + .05), n.textContent.slice(0, 30)];
+  });
+  return { seen: all.length, low: all.filter(([r]) => r < 4.5), back: getComputedStyle(document.body).backgroundColor };
+}, within);
+test('contrast of the page and every dialog in every theme', async p => {
+  const backs = {};
+  for (const [name, colorScheme] of THEMES) {
+    const where = name + ' on a ' + colorScheme + ' system', clear = async (within, least) => { const c = await contrast(p, within); assert.ok(c.seen >= least, where + ' ' + within + ' looked at ' + c.seen); assert.deepEqual(c.low, [], where + ' ' + within); return c.back; };
+    await p.emulateMedia({ colorScheme }); await theme(p, name);
+    await p.selectOption('#al-show', 'all'); await p.click(row(DECODE));
+    backs[name + ' ' + colorScheme] = await clear('#inbox', 60);
+    await p.click('[data-key=maintenance]'); await clear('#al-dialog[open]', 6); await p.keyboard.press('Escape');
+    await p.click('[data-key$="a1"]'); await p.waitForFunction(() => /Would have opened/.test(document.querySelector('dialog').innerText)); await clear('#al-dialog[open]', 9);
+    await p.selectOption('#al-limit', '0.05'); await p.selectOption('#al-hold', '0'); await p.waitForFunction(() => /2 alerts/.test(document.querySelector('dialog').innerText));
+    assert.ok(await p.isEnabled('dialog .fw-button--primary')); await clear('#al-dialog[open]', 11); await p.keyboard.press('Escape');
+    await p.click('[data-key$="a2"]'); await p.waitForFunction(() => /Cannot preview/.test(document.querySelector('dialog').innerText)); await clear('#al-dialog[open]', 9); await p.keyboard.press('Escape');
+    await edit(p, () => { preview.mock.data.evaluation = { state: 'suspended', reason: 'state_damaged' }; return preview.inbox.refresh(); }); await clear('#inbox', 60);
   }
+  // Proof that the themes were really different ones.
+  assert.equal(backs['light light'], backs['light dark']); assert.equal(backs['light light'], backs['system light']); assert.equal(backs['dark light'], backs['system dark']);
+  assert.equal(new Set([backs['light light'], backs['dark light'], backs['oxblood light']]).size, 3);
+});
+test('suspended evaluation is said plainly and never looks like health', async p => {
+  const halt = (reason, more = () => {}) => edit(p, `(() => { const d = preview.mock.data; d.evaluation = ${JSON.stringify({ state: 'suspended', reason })}; (${more})(d); return preview.inbox.refresh(); })()`);
+  await halt('history_unavailable');
+  assert.match(await text(p, '#inbox'), /Rules are not being checked since [\s\S]*history cannot be read[\s\S]*Cannot judge/);
+  assert.equal((await titles(p)).length, 2); // open alerts stay
+  await halt('state_missing', d => { d.incidents = []; d.evaluated_through_utc = null; });
+  const all = await text(p, '#inbox');
+  assert.match(all, /Rules are not being checked, so new problems are not shown\. There is no saved alert state[\s\S]*not a sign of health/); assert.doesNotMatch(all, /Watching|No open alerts|Within limits/);
+  await halt('<img src=x>'); assert.match(await text(p, '#inbox'), /no known reason/); assert.equal(await p.locator('#inbox img').count(), 0);
+});
+test('limits that need confirmation can be confirmed as they are', async p => {
+  await edit(p, () => { const r = preview.mock.data.rules[0]; r.reason = 'limits need confirmation'; return preview.inbox.refresh(); });
+  assert.match(await text(p, '.al-rules li'), /configured limits changed[\s\S]*Cannot judge/);
+  await p.click('[data-key$="a1"]'); await p.waitForFunction(() => /Would have/.test(document.querySelector('dialog').innerText));
+  await p.click('dialog .fw-button--primary');
+  await p.waitForFunction(() => /Limits changed/.test(document.querySelector('#inbox').innerText));
+});
+test('a configured limit outside the usual choices is offered', async p => {
+  await edit(p, () => { Object.assign(preview.mock.data.rules[0].limits, { threshold: .15, hold_seconds: 120 }); return preview.inbox.refresh(); });
+  await p.click('[data-key$="a1"]');
+  assert.deepEqual([await p.inputValue('#al-limit'), await p.inputValue('#al-hold')], ['0.15', '120']);
 });
 
 (async () => {
@@ -266,9 +304,9 @@ test('contrast of visible text in both themes', async p => {
     }
     if (update) {
       fs.mkdirSync(shots, { recursive: true });
-      const shoot = async (name, width, context, act) => { const s = await open({ context: { deviceScaleFactor: 2, ...context } }, { width, height: 900 }); await act?.(s.page); await s.page.mouse.move(1, 1); await s.page.screenshot({ path: path.join(shots, name + '.png'), fullPage: !name.startsWith('preview') }); await s.context.close(); };
+      const shoot = async (name, width, { theme: look = 'light', ...context }, act) => { const s = await open({ context: { deviceScaleFactor: 2, ...context } }, { width, height: 900 }); await theme(s.page, look); await act?.(s.page); await s.page.mouse.move(1, 1); await s.page.screenshot({ path: path.join(shots, name + '.png'), fullPage: !name.startsWith('preview') }); await s.context.close(); };
       const pick = p => p.click(row(DECODE));
-      await shoot('desktop-light', 1440, {}, pick); await shoot('desktop-dark', 1440, { colorScheme: 'dark' }, pick);
+      await shoot('desktop-light', 1440, {}, pick); await shoot('desktop-dark', 1440, { theme: 'dark' }, pick);
       await shoot('phone-list', 360, {}); await shoot('phone-evidence', 360, {}, pick); await shoot('forced-colors', 1440, { forcedColors: 'active' }, pick);
       await shoot('preview-limits', 768, {}, async p => { await p.click('[data-key$="a1"]'); await p.selectOption('#al-limit', '0.05'); await p.selectOption('#al-hold', '0'); await p.waitForFunction(() => /2 alerts/.test(document.querySelector('dialog').innerText)); });
     }

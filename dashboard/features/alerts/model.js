@@ -37,9 +37,19 @@ const AlertModel = (() => {
     'planned quiet period': 'Paused for maintenance', 'discontinuous coverage': 'Coverage was interrupted', 'unreliable counters': 'Counters contradict each other',
     'no accepted datagrams': 'No accepted datagrams to judge', 'unknown sampling': 'Sampling is unknown, so volume cannot be compared',
     'incomplete decoding': 'Decoding is incomplete, so volume cannot be compared', 'no decoded records': 'No decoded records to compare',
-    'sampling changed': 'Sampling changed. Collecting new history', 'insufficient history': 'Not enough history yet', 'waiting for input': 'Waiting for the first data'
+    'sampling changed': 'Sampling changed. Collecting new history', 'insufficient history': 'Not enough history yet', 'waiting for input': 'Waiting for the first data',
+    'limits need confirmation': 'The configured limits changed, and other limits had been set here. An administrator has to choose, using “Try limits”'
   };
-  function rule(r, now) {
+  // Why the service evaluates nothing. Each text says what to do, and none of it is about the network.
+  const SUSPENDED = {
+    state_missing: 'There is no saved alert state. The operator has to restore it or create a new one.', state_damaged: 'The saved alert state is damaged. The operator has to restore it or create a new one.',
+    state_incompatible: 'The saved alert state does not fit this version or its rules. The operator has to check both.', state_unsafe: 'Other accounts on the server could change the saved alert state. The operator has to correct its access rights.',
+    state_in_use: 'Another process is using the saved alert state. The operator has to stop one of them.', state_ahead: 'The saved alert state is from a later time than the server clock. The operator has to check the clock.',
+    state_unwritable: 'The alert state cannot be saved, so nothing can be changed either. The operator has to check the disk.', history_unavailable: 'The stored history cannot be read.'
+  };
+  const suspended = data => data.evaluation.state === 'running' ? null : (Object.hasOwn(SUSPENDED, data.evaluation.reason) ? SUSPENDED[data.evaluation.reason] : 'The service gave no known reason.');
+  function rule(r, now, halted = false) {
+    if (halted) return { state: 'blocked', text: 'Not checked at the moment' };
     if (r.phase === 'disabled') return { state: 'off', text: 'Turned off' };
     if (ms(r.quiet_until_utc) > now) return { state: 'maintenance', text: REASONS['planned quiet period'] };
     if (Object.hasOwn(REASONS, r.reason)) return { state: 'blocked', text: REASONS[r.reason] };
@@ -67,6 +77,6 @@ const AlertModel = (() => {
   // The measurement that opened the incident. Later transitions, such as an acknowledgment, do not replace it.
   const opening = x => x.timeline.find(t => t.to === 'active')?.evidence ?? null; // null once it has expired
 
-  return { defaults, KIND, REASONS, MINUTE, ms, status, dedupe, select, rule, stale, pivot, value, limit, opening };
+  return { defaults, KIND, REASONS, SUSPENDED, suspended, MINUTE, ms, status, dedupe, select, rule, stale, pivot, value, limit, opening };
 })();
 if (typeof module !== 'undefined') module.exports = AlertModel;

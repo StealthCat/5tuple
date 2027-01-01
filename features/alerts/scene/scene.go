@@ -1,4 +1,4 @@
-// Package scene plays one synthetic day for the tests. It ends at 14:00 UTC, moved by a shift.
+// Package scene is test support. It plays one synthetic day, here and in api/alerts. It ends at 14:00 UTC, moved by a shift.
 package scene
 
 import (

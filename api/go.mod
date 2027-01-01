@@ -16,6 +16,7 @@ require (
 )
 
 require (
+	github.com/StealthCat/FlowWatch v0.0.0
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
@@ -34,3 +35,5 @@ require (
 replace github.com/StealthCat/FlowWatch/contracts/api => ../contracts/api
 
 replace github.com/StealthCat/FlowWatch/services/summary => ../services/summary
+
+replace github.com/StealthCat/FlowWatch => ../

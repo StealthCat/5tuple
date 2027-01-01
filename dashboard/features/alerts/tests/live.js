@@ -1,5 +1,5 @@
 'use strict';
-// Run by features/alerts/page_test.go against the real service on loopback TLS. All data and accounts are made up.
+// Run by api/alerts/session_test.go against the real service on loopback TLS. All data and accounts are made up.
 const assert = require('node:assert/strict'), { chromium } = require('playwright');
 const { ALERTS_URL: origin, ALERTS_ADMIN: admin, ALERTS_VIEWER: viewer } = process.env;
 const page = origin + '/features/alerts/live.html';
