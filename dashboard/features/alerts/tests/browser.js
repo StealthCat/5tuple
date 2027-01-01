@@ -228,7 +228,8 @@ test('expired measurements say so', async p => {
 });
 // The page follows the saved theme, not the operating system, unless that theme is System.
 const THEMES = [['light', 'light'], ['light', 'dark'], ['dark', 'light'], ['oxblood', 'light'], ['system', 'light'], ['system', 'dark']];
-const theme = async (p, name) => { await p.evaluate(v => localStorage.setItem('flowwatch.theme', v), name); await p.reload(); await p.waitForSelector('.al-row'); assert.equal(await p.evaluate(() => document.documentElement.dataset.theme), name); };
+// No reload: a file:// page can read an older stored value right after one (#133).
+const theme = async (p, name) => { assert.equal(await p.evaluate(v => { localStorage.setItem('flowwatch.theme', v); dispatchEvent(new StorageEvent('storage', { key: 'flowwatch.theme' })); return document.documentElement.dataset.theme; }, name), name); await p.evaluate(() => preview.inbox.refresh()); };
 const contrast = (p, within) => p.evaluate(within => {
   const ctx = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true });
   const rgba = c => { ctx.clearRect(0, 0, 1, 1); ctx.fillStyle = c; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data]; };
@@ -244,6 +245,7 @@ test('contrast of the page and every dialog in every theme', async p => {
   const backs = {};
   for (const [name, colorScheme] of THEMES) {
     const where = name + ' on a ' + colorScheme + ' system', clear = async (within, least) => { const c = await contrast(p, within); assert.ok(c.seen >= least, where + ' ' + within + ' looked at ' + c.seen); assert.deepEqual(c.low, [], where + ' ' + within); return c.back; };
+    await edit(p, () => { preview.mock.data.evaluation = { state: 'running', reason: null }; });
     await p.emulateMedia({ colorScheme }); await theme(p, name);
     await p.selectOption('#al-show', 'all'); await p.click(row(DECODE));
     backs[name + ' ' + colorScheme] = await clear('#inbox', 60);
