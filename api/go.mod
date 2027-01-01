@@ -8,7 +8,7 @@ require (
 	github.com/alexedwards/argon2id v1.0.0
 	github.com/alexedwards/scs/v2 v2.9.0
 	github.com/coreos/go-oidc/v3 v3.22.0
-	github.com/go-jose/go-jose/v4 v4.1.8
+	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/gofrs/flock v0.13.2
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/term v0.49.0
@@ -16,6 +16,7 @@ require (
 )
 
 require (
+	github.com/StealthCat/FlowWatch v0.0.0
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect
@@ -34,3 +35,5 @@ require (
 replace github.com/StealthCat/FlowWatch/contracts/api => ../contracts/api
 
 replace github.com/StealthCat/FlowWatch/services/summary => ../services/summary
+
+replace github.com/StealthCat/FlowWatch => ../

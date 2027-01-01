@@ -11,6 +11,8 @@ import (
 )
 
 func TestLoopbackEntry(t *testing.T) {
+	t.Setenv("FLOWWATCH_FLOW_OUTPUT", "off")
+	t.Setenv("FLOWWATCH_DETAIL_STORAGE", "off")
 	dir := t.TempDir()
 	path := filepath.Join(dir, "history.db")
 	db, err := summary.Create(path, summary.Policy{Retention: time.Hour, MaxWindows: 10})
@@ -41,6 +43,11 @@ func TestLoopbackEntry(t *testing.T) {
 	if err := run(append(args, "-listen", "0.0.0.0:8443"), serve); err == nil {
 		t.Fatal("public bind")
 	}
+	t.Setenv("FLOWWATCH_FLOW_OUTPUT", "on")
+	t.Setenv("FLOWWATCH_DETAIL_STORAGE", "on")
+	t.Setenv("FLOWWATCH_READ_USER", "reader")
+	t.Setenv("FLOWWATCH_READ_PASSWORD", "fixture")
+	unset(t, "FLOWWATCH_READ_PASSWORD_FILE")
 	if err := run(append(args, "-detail-url", "http://example.invalid:8123", "-detail-retention", "24h"), serve); err == nil {
 		t.Fatal("external storage")
 	}

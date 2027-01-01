@@ -149,7 +149,15 @@ jobs:
       matrix:
         include:
           - module: api
-            required: TestIdleExpiry TestRevocation TestSignOutRace TestRoles TestRun
+            required: >-
+              TestIdleExpiry TestRevocation TestSignOutRace TestRoles TestRun
+              TestFromWindowToAudit TestRolesAndOrigin TestSessionEndsDuringAPreview
+              TestSessionOrAccountsLostDuringAList TestPreviewReadsNothingAfterASlowBody
+              TestRoleAndSessionLostDuringAnAction TestTwoAdministratorsAtOnce
+              TestLivePage TestPreviewFromSummaryHistory
+              TestFeedAcrossRestarts TestStateFile TestUnusableStateSuspends
+              TestAlertRoutes TestAlertsAndOverviewDoNotBlockEachOther
+              TestSavedViewRoutes TestPrivateRevocation
           - module: contracts/api
             required: TestExamples TestResponsesRejected TestRequests
           - module: mocks/api
@@ -173,6 +181,12 @@ jobs:
               TestSurelyNotStored TestOrderFollowsHostClock TestDeadline TestAdmission
               TestQueueLimitsAndAccounting TestWriteIsOffByDefault TestErrorsHideServerMessage
               TestContractCases TestFieldStates TestSchemaMatchesContract TestGatewayArguments
+              TestRowsSplitAnywhere TestConnectionCutAnywhere TestBadRowsBetweenGoodOnes
+              TestInputIsCleared TestBlockedRowsKeepTheirDeadlines TestReconnect
+              TestSecondOpenConnection TestOneTurnAndOneWaits TestPausedWriter TestPausedInsideRow
+              TestWaitingConnectionsAreBounded TestSilentConnection TestIdleListenerStops
+              TestListenerStopsUnderLoad TestListenerNormalStop TestListenerBackpressure
+              TestNoSocketWithoutPolicy TestSocketPath TestListenerProcess TestSocketUsers
               TestStore TestMigrationRecovery TestDatabaseCrash TestDiskPressure
               TestOutageThroughExpiry TestLostReply
               TestStore/changing_retention
@@ -182,6 +196,7 @@ jobs:
               TestStore/no_exporter_is_a_gateway_by_default
               TestOutageThroughExpiry/conflict_known_before_the_outage
               TestOutageThroughExpiry/conflict_arrives_during_the_outage
+              TestIdleConnection TestNoReplyIsNotRepeated TestMaintenanceAcrossIdleLimit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -205,6 +220,17 @@ jobs:
       - name: Vet
         working-directory: ${{ matrix.module }}
         run: go vet ./...
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.module == 'api'
+        with:
+          node-version: 24.24.0
+      - name: Install Chromium for the alert session test
+        if: matrix.module == 'api'
+        env:
+          PLAYWRIGHT_VERSION: 1.63.0
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - name: Verify ClickHouse storage module and require pinned Docker image
         if: matrix.module == 'services/writer'
         working-directory: storage/clickhouse
@@ -224,6 +250,9 @@ jobs:
           REQUIRED: ${{ matrix.required }}
         run: |
           flags=()
+          if [[ "${{ matrix.module }}" == api ]]; then
+            export NODE_PATH="$RUNNER_TEMP/pw/node_modules" ALERTS_BROWSER=1
+          fi
           if [[ "${{ matrix.module }}" == services/writer ]]; then
             export FLOWWATCH_INTEGRATION=1
             flags=(-parallel=2 -skip '^TestMeasure$')
@@ -261,6 +290,59 @@ jobs:
         run: |
           docker ps -aq --filter 'name=^/flowwatch-store-test-[0-9]+-[0-9]+$' \
             | xargs --no-run-if-empty docker rm -fv
+
+  sign-in:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PLAYWRIGHT_VERSION: 1.63.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the Go version from the Dockerfile
+        id: go
+        run: |
+          version=$(grep -oP '^FROM golang:\K[0-9.]+' Dockerfile)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+      - name: Verify modules
+        run: |
+          openssl version
+          for module in api services/summary; do
+            (cd "$module" && test -s go.mod && test -s go.sum && go mod download && go mod verify) || exit 1
+          done
+      - name: Install the test browser outside the checkout
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Sign in against the real services over loopback TLS
+        working-directory: dashboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$RUNNER_TEMP/sign-in.txt"
+          trap 'rm -f -- "$log"' EXIT
+          NODE_PATH="$RUNNER_TEMP/pw/node_modules" node account/live/tests/real.js >"$log" 2>/dev/null
+          grep '^ok  ' "$log" | cmp -s - /dev/fd/3 3<<'STEPS'
+          ok  the demo signs in to nothing
+          ok  signed-out overview, sign-in link, wrong password, sign-in, overview with data
+          ok  two profiles: viewer and administrator see and may do different things
+          ok  sign-out with a late answer, Back and Forward stay empty, the other profile stays signed in
+          ok  another tab of the same browser clears too
+          ok  only a click extends the session, once, and never its absolute end
+          ok  a session that ended at the service clears the live page
+          ok  ended session and unavailable service
+          ok  throttled by the real service
+          STEPS
+          tail -n 1 "$log" | grep -Ex 'Live sign-in works against the real service\. [1-9][0-9]* API requests\.'
 
   dashboard:
     runs-on: ubuntu-24.04
@@ -305,7 +387,7 @@ jobs:
   # One stable name to require in branch protection.
   ci:
     if: always()
-    needs: [collector, modules, image, contract, flow-contract, dashboard, lab]
+    needs: [collector, modules, image, contract, flow-contract, dashboard, lab, sign-in]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

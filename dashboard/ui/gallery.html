@@ -4,18 +4,19 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FlowWatch component gallery</title>
+<title>5Tuple component gallery</title>
 <link rel="icon" href="mark.svg">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="components.css">
 <script src="ui.js"></script>
+<script src="graphics.js"></script>
 <script defer src="gallery.js"></script>
 </head>
 <body>
 <a class="fw-skip" href="#main">Skip to content</a>
 <header class="fw-header">
   <div class="fw-header__bar">
-    <a class="fw-brand" href="#main"><img src="mark.svg" alt="">FlowWatch</a>
+    <a class="fw-brand" href="#main"><img src="mark.svg" alt="">5Tuple</a>
     <nav class="fw-nav" aria-label="Gallery">
       <a href="#actions" aria-current="true">Actions</a>
       <a href="#forms">Forms</a>
@@ -99,11 +100,11 @@
     <section class="fw-card" aria-labelledby="card-h">
       <div class="fw-row fw-row--between"><h2 id="card-h">Decoded records</h2><ul class="fw-legend"><li>Observed</li><li class="fw-legend--prior">Prior hour</li></ul></div>
       <p class="fw-total" data-count="1661100"></p>
-      <svg id="sample" viewBox="0 0 480 120" width="100%" height="120" preserveAspectRatio="none" role="img" aria-label="Synthetic sample: observed records rise to a peak, stop at a gap, then resume below the prior hour.">
-        <path class="fw-trace fw-trace--prior" d="M0 82 60 78 120 86 180 74 240 80 300 70 360 82 420 76 480 80"/>
-        <path class="fw-trace" d="M0 90 60 84 120 80 180 52 220 12 260 48 280 60M320 88 380 92 430 86 480 90"/>
+      <svg id="sample" viewBox="0 0 100 30" width="100%" height="120" preserveAspectRatio="none" role="img" aria-label="Twelve five-minute intervals. The eighth is missing.">
+        <path class="fw-trace fw-trace--prior" d="M0 18H25V15H50V17H75V14H100"/>
+        <path class="fw-trace"/>
       </svg>
-      <p class="fw-muted">Solid is observed, dashed is prior. A break is missing data.</p>
+      <p class="fw-muted">Each step spans five minutes. The break is a missing window.</p>
     </section>
     <section class="fw-card" aria-labelledby="col-h">
       <div class="fw-row fw-row--between"><h2 id="col-h">Collector</h2><span class="fw-badge fw-warn"><span data-fw-icon="alert"></span>Partial</span></div>

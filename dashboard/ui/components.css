@@ -30,6 +30,7 @@ main:focus { outline: 0; }
 .fw-nav { display: flex; flex-wrap: wrap; gap: 0 26px; }
 .fw-nav a, .fw-nav span { position: relative; display: inline-flex; align-items: center; min-height: 74px; padding: 0 4px; color: inherit; font-size: var(--fw-size-body); font-weight: 600; text-decoration: none; }
 .fw-nav a:hover { text-decoration: underline; }
+.fw-nav a { transition: color var(--fw-fast); }
 .fw-nav [aria-current] { color: var(--fw-header-active); }
 .fw-nav [aria-current]::after { content: ""; position: absolute; inset: auto 0 0; height: 3px; border-radius: 4px 4px 0 0; background: currentColor; }
 .fw-nav [aria-disabled="true"] { font-weight: 400; font-style: italic; cursor: not-allowed; }
@@ -113,6 +114,14 @@ textarea.fw-input { min-height: 88px; resize: vertical; }
 /* Data marks: solid observed, dashed prior, hatched gap. #12 builds the chart. */
 .fw-trace { fill: none; stroke: var(--fw-observed); stroke-width: 2.7; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .fw-trace--prior { stroke: var(--fw-prior); stroke-width: 1.9; stroke-dasharray: 5 5; }
+.fw-spark { display: block; width: 100%; height: 36px; color: var(--fw-observed); }
+.fw-spark path { fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+@media (prefers-reduced-motion: no-preference) {
+  .fw-enter, .fw-dialog[open], .fw-nav [aria-current]::after {
+    animation: fw-enter var(--fw-enter) var(--fw-ease);
+  }
+  @keyframes fw-enter { from { opacity: .6; transform: translateY(4px); } }
+}
 .fw-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 0; padding: 0; list-style: none; color: var(--fw-text-2); font-size: var(--fw-size-small); }
 .fw-legend li { display: flex; align-items: center; gap: 7px; }
 .fw-legend li::before { content: ""; width: 19px; border-top: 3px solid var(--fw-observed); }
@@ -144,4 +153,5 @@ textarea.fw-input { min-height: 88px; resize: vertical; }
   .fw-strip i { background: CanvasText; forced-color-adjust: none; }
   .fw-strip .fw-strip--lost { background: Canvas; border-color: CanvasText; }
   .fw-trace { stroke: CanvasText; }
+  .fw-spark path { stroke: CanvasText; }
 }

@@ -17,12 +17,17 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
   const problems = [];
   async function visit(options, media) {
     const context = await browser.newContext({ viewport: DESKTOP, colorScheme: 'light', locale: 'en-US', ...options });
+    // The named drawings exercise the device scheme via an explicit System choice.
+    await context.addInitScript(() => localStorage.setItem('flowwatch.theme', 'system'));
     const page = await context.newPage();
     page.on('pageerror', (e) => problems.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
     page.on('request', (r) => { if (!r.url().startsWith(folder)) problems.push('request ' + r.url()); });
     if (media) await page.emulateMedia(media);
     await page.goto(url);
+    assert.equal(await page.inputValue('#theme'), 'system');
+    if (!media?.forcedColors) assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
+      options?.colorScheme === 'dark' ? 'rgb(8, 19, 39)' : 'rgb(243, 246, 246)');
     return page;
   }
   const plot = (id) => `#${id} .fc-plot`;

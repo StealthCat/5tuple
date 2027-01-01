@@ -1,0 +1,48 @@
+/* Dark study only. Keep the viewer's spacing, motion and system color settings. */
+[data-study="navy"] {
+  --fw-page: #081327;
+  --fw-panel: #10223e;
+  --fw-rule: #263f62;
+  --fw-text: #f0f7ff;
+  --fw-text-2: #bbcee9;
+  --fw-soft: #143665;
+  --fw-control: #7f9bc3;
+
+  --fw-header: #061023;
+  --fw-header-text: #dceaff;
+  --fw-header-active: #82cfff;
+  --fw-header-focus: #ffe099;
+
+  --fw-action: #8edbff;
+  --fw-on-action: #071830;
+  --fw-focus: #90caff;
+
+  --fw-observed: #61b1ff;
+  --fw-prior: #c8a7ff;
+
+  --fw-good: #84ebba;
+  --fw-good-fill: #103a35;
+  --fw-warn: #ffda91;
+  --fw-warn-fill: #382d21;
+  --fw-bad: #ffaca8;
+  --fw-bad-fill: #461f32;
+  --fw-neutral: #c7dcff;
+  --fw-neutral-fill: #223957;
+
+  --fw-mark-1: #c7efff;
+  --fw-mark-2: #93deff;
+  --fw-mark-3: #63bfff;
+  --fw-mark-4: #489bff;
+  --fw-mark-5: #407dfa;
+}
+
+@media (prefers-contrast: more) {
+  [data-study="navy"] {
+    --fw-rule: #bcd5f6;
+    --fw-control: #f0f7ff;
+    --fw-text-2: #e0edff;
+    --fw-focus: #bddeff;
+    --fw-observed: #96d7ff;
+    --fw-prior: #decbff;
+  }
+}

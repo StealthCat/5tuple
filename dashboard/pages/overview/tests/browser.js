@@ -51,6 +51,8 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         const f = path.join(root, url.pathname);
         return fs.existsSync(f) ? route.fulfill({ contentType: TYPES[path.extname(f)], body: fs.readFileSync(f) }) : route.fulfill({ status: 404 });
       }
+      // The live shell reports a person's own clicks and keys, and looks at the session. Exactly these requests, and only there.
+      if (['POST /api/session/activity', 'GET /api/session'].includes(request.method() + ' ' + url.pathname + url.search) && !request.postData() && page.url().startsWith(LIVE)) return route.fulfill({ json: { name: 'synthetic-viewer', role: 'viewer', permissions: ['read_summary'], idle_ends_utc: '2026-12-02T02:00:00Z', ends_utc: '2026-12-02T02:00:00Z' } });
       const op = url.pathname.slice('/api/v1/'.length), body = request.postDataJSON(), shift = api.minutes * MIN;
       if (url.search || request.method() !== (body ? 'POST' : 'GET')) api.problems.push('unexpected request form');
       api.calls.push({ op, body });
@@ -111,20 +113,83 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     }],
     ['detail profile shows health, rate, comparison and rankings', async open => {
       const t = await open();
-      assert.match(await t.lead(), /Nothing unusual/);
+      assert.match(await t.lead(), /No warning from the latest/);
       assert.match(await t.text('.traffic'), /0\.12 records\/s/); assert.match(await t.text('.traffic'), /423 decoded records.*1\.7% above the previous period/s);
       assert.match(await t.text('.traffic'), /Observed/i); assert.match(await t.text(), /Nothing is estimated/);
       assert.match(await t.text('.collector'), /Up to date/); assert.match(await t.text('.collector'), /20 s ago/);
+      assert.match(await t.text('.ov-coverage'), /100%[\s\S]*1 h of 1 h/);
+      assert.match(await t.text('.ov-arrivals'), /0\.15 datagrams\/s[\s\S]*9 datagrams in 1 min/);
       assert.match(await t.text('.top'), /Port 443\s*308 · 72\.8%/); assert.match(await t.text('.top'), /TCP \(6\)/); assert.match(await t.text('.top'), /192\.0\.2\.14/);
       assert.equal(t.count('windows'), 2); assert.equal(t.count('rankings'), 3);
       const order = await t.page.$$eval('#page section', s => s.map(x => x.className.split(' ').pop()));
       assert.deepEqual(order, ['fw-good', 'traffic', 'collector', 'top']);
     }],
+    ['live coverage, missing intervals and reduced motion survive refresh', async open => {
+      const t = await open({ url: LIVE, scenario: 'gaps', reducedMotion: 'reduce' });
+      const p = t.page;
+      assert.match(await t.text('.ov-coverage'), /93\.3%[\s\S]*56 min of 1 h/);
+      assert.ok((await p.getAttribute('.ov-arrivals path', 'd')).split('M').length > 2);
+      assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
+      await p.focus('#ov-compare');
+      await t.pass(1);
+      await until(async () => /13:01 to 14:01/.test(await t.range()), 'refresh');
+      assert.equal(await p.evaluate(() => document.activeElement.id), 'ov-compare');
+      assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
+    }],
+    ['wall-clock coverage survives whole windows crossing the end and overlapping', async open => {
+      const results = [];
+      for (const [extra, overlap] of [[60, false], [240, false], [240, true]]) {
+        const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+          // Keep the 13:48–13:52 gap. Extend the last window beyond 14:00,
+          // or extend an earlier window into the following four.
+          const row = data.rows.at(overlap ? -6 : -1);
+          row.end_utc = new Date(Date.parse(row.end_utc) + extra * 1000).toISOString();
+          row.covered_seconds += extra;
+          data.totals.covered_seconds += extra;
+        });
+        const t = await open({ url: LIVE, scenario: 'gaps', edit });
+        results.push([await t.text('.ov-coverage'), await t.text('.ov-lead'), await t.text('.fw-total'),
+          await t.page.getAttribute('.ov-coverage circle:nth-child(2)', 'stroke-dasharray')]);
+      }
+      assert.deepEqual(results.map(r => r[0].split('\n')[0]), ['93.3%', '93.3%', '93.3%']);
+      for (const [label, lead, , arc] of results) {
+        assert.match(label, /56 min of 1 h/);
+        assert.match(lead, /4 min without data/);
+        assert.ok(Math.abs(parseFloat(arc) - 100 * 56 / 60) < 1e-9);
+      }
+      assert.deepEqual(results.map(r => r[2]), ['0.12 records/s', '0.11 records/s', '0.11 records/s']);
+    }],
+    ['truncated gaps suppress the ring and comparison without hiding the measured rate', async open => {
+      const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+        data.coverage.gaps_truncated = true;
+      });
+      const t = await open({ url: LIVE, scenario: 'gaps', edit });
+      assert.match(await t.lead(), /Time coverage is unknown/);
+      assert.doesNotMatch(await t.text('.ov-lead'), /4 min without data/);
+      assert.match(await t.text('.ov-coverage'), /Unknown/);
+      assert.equal(await t.page.locator('.ov-coverage svg').count(), 0);
+      assert.match(await t.text('.traffic'), /0\.12 records\/s[\s\S]*Comparison unavailable/);
+    }],
+    ['pending time counts against coverage separately from actual missing time', async open => {
+      const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+        const last = data.rows.pop();
+        data.totals.windows--;
+        data.totals.covered_seconds -= last.covered_seconds;
+        for (const k of Object.keys(last.counts)) data.totals.counts[k] = String(BigInt(data.totals.counts[k]) - BigInt(last.counts[k]));
+        const { source_id, start_utc, end_utc } = last;
+        data.coverage.gaps.push({ source_id, start_utc, end_utc, reason: 'not_yet' });
+        data.coverage.reasons.push('not_yet');
+      });
+      const t = await open({ url: LIVE, scenario: 'gaps', edit });
+      assert.match(await t.text('.ov-coverage'), /91\.7%[\s\S]*55 min of 1 h[\s\S]*1 min not yet received/);
+      assert.match(await t.text('.ov-lead'), /4 min without data/);
+      assert.match(await t.range(), /13:00 to 13:59/);
+    }],
     ['aggregate profile and viewers never ask for detail', async open => {
       for (const scenario of ['aggregate', 'viewer']) {
         const t = await open({ scenario });
         assert.ok(await t.page.isHidden('.top')); assert.equal(t.count('rankings'), 0);
-        assert.match(await t.lead(), /Nothing unusual/); assert.match(await t.text('.collector'), /130/);
+        assert.match(await t.lead(), /No warning from the latest/); assert.match(await t.text('.collector'), /130/);
       }
     }],
     ['each state leads with its own message', async open => {
@@ -132,6 +197,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         ['signed-out', /Sign in/, /has ended/], ['error', /not available/, /Try again/], ['timeout', /took too long/, /Try again/], ['throttled', /Too many requests/, /Trying again in/]]) {
         const t = await open({ scenario, ready: false });
         await t.leadIs(title); assert.match(await t.text(), detail, scenario);
+        if (['empty', 'signed-out', 'error', 'timeout'].includes(scenario)) {
+          assert.equal(await t.page.locator('.ov-arrivals path, .ov-coverage circle').count(), 0, scenario);
+        }
         if (scenario !== 'gaps') assert.doesNotMatch(await t.text('.traffic'), /\b0 records/, scenario);
       }
     }],
@@ -147,7 +215,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const n = t.api.calls.length; t.api.edit = undefined;
       await t.page.selectOption('#preset', '60'); await t.page.clock.runFor(80000);
       assert.equal(t.api.calls.length, n); assert.equal(await t.page.locator('.ov-lead button').count(), 0);
-      t.api.minutes = 1; await t.page.clock.runFor(12000); await t.leadIs(/Nothing unusual/);
+      t.api.minutes = 1; await t.page.clock.runFor(12000); await t.leadIs(/No warning from the latest/);
     }],
     ['slow answers never leave old numbers under a new range', async open => {
       const g = gate((op, body) => op.startsWith('windows') && minutesOf(body) === 15), t = await open({ edit: g.edit });
@@ -168,7 +236,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       await t.pass(1); await t.leadIs(/Can’t reach/);
       assert.match(await t.text('.ov-lead'), /Showing data loaded up to 1 Dec, 14:00 UTC/); assert.match(await t.text('.traffic'), /423/); assert.match(await t.text('.collector'), /Unknown/);
       const n = t.api.calls.length; await t.pass(3); assert.ok(t.api.calls.length - n <= 4, 'retries back off');
-      t.api.down = false; await t.page.click('.ov-lead button'); await t.leadIs(/Nothing unusual/); await t.settled();
+      t.api.down = false; await t.page.click('.ov-lead button'); await t.leadIs(/No warning from the latest/); await t.settled();
       assert.match(await t.range(), /13:04 to 14:04/); assert.match(await t.text('.collector'), /Up to date/);
     }],
     ['live follows the service clock, whatever the browser believes', async open => {
@@ -281,15 +349,22 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       // An answer for a range that is no longer asked for says nothing about this one.
       const g = gate((op, body) => op.startsWith('windows') && minutesOf(body) === 15), t = await open({ edit: async (...a) => { const r = await g.edit(...a); return a[0].startsWith('windows') && minutesOf(a[1]) === 15 ? out : r; } });
       await t.page.selectOption('#preset', '15'); await until(() => g.held.length === 2, 'old range'); await t.page.selectOption('#preset', '60'); await t.settled(); g.held.forEach(r => r()); await new Promise(r => setTimeout(r, 60));
-      assert.match(await t.lead(), /Nothing unusual/);
+      assert.match(await t.lead(), /No warning from the latest/);
     }],
     ['rankings refused or failing leave the rest alone', async open => {
       const refused = await open({ edit: async (op, body, ask) => op.startsWith('rankings') ? { status: 403, data: { error: 'forbidden' } } : ask() });
-      assert.ok(await refused.page.isHidden('.top')); assert.match(await refused.lead(), /Nothing unusual/);
+      assert.ok(await refused.page.isHidden('.top')); assert.match(await refused.lead(), /No warning from the latest/);
       const failing = await open({ edit: async (op, body, ask) => op.startsWith('rankings') && body.dimension === 'address' ? { status: 503, data: { error: 'unavailable' } } : ask() });
       assert.match(await failing.text('.top'), /Port 443/); assert.match(await failing.text('.top'), /not available/); assert.match(await failing.text('.traffic'), /423/);
     }],
     ['changed volume and decode problems lead', async open => {
+      const combined = await open({ edit: alter(op => op.startsWith('windows'), (d, b) => {
+        if (!newest(b)) d.totals.counts.records = '200';
+        else for (const r of d.rows) Object.assign(r.counts, { datagrams: '20', rejected: '0', missing_template: '2' });
+      }) });
+      await combined.leadIs(/could not be decoded/);
+      assert.equal(await combined.text('.ov-lead li'),
+        'Traffic is 2.1 times the previous period. This can be normal. Changed sampling can cause it too.');
       const louder = await open({ edit: alter((op, b) => op.startsWith('windows') && !newest(b), d => { d.totals.counts.records = '200'; }) });
       await louder.leadIs(/Traffic is 2\.1 times the previous period/); assert.match(await louder.text('.ov-lead'), /can be normal/); assert.match(await louder.text('.ov-lead'), /Investigate/);
       const broken = await open({ edit: alter((op, b) => op.startsWith('windows') && newest(b), d => { for (const r of d.rows) Object.assign(r.counts, { datagrams: '20', rejected: '0', missing_template: '2' }); }) });
@@ -302,7 +377,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['nothing is called unusual or fine before the comparison is in', async open => {
       const g = gate((op, body) => op.startsWith('windows') && !newest(body)), t = await open({ edit: g.edit, ready: false });
       await until(async () => /423/.test(await t.text('.traffic')), 'chart'); assert.match(await t.lead(), /Loading/);
-      g.held.forEach(r => r()); await t.leadIs(/Nothing unusual/);
+      g.held.forEach(r => r()); await t.leadIs(/No warning from the latest/);
     }],
     ['a failed comparison leaves the chart', async open => {
       const t = await open({ edit: async (op, body, ask) => op.startsWith('windows') && !newest(body) ? { status: 504, data: { error: 'timeout' } } : ask() });
@@ -335,16 +410,24 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['live shell: shows both profiles by the service clock', async open => {
       for (const [scenario, skew, width] of [['healthy', -1, 1280], ['healthy', 1, 390], ['aggregate', 0, 1280], ['viewer', 0, 1280]]) {
         const t = await open({ url: LIVE, scenario, skew: skew * 60 * MIN, viewport: { width, height: 900 } });
-        assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /Nothing unusual/); assert.equal(await t.page.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
+        assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /No warning from the latest/); assert.equal(await t.page.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
         await t.pass(1); await until(async () => /13:01–14:01/.test(await t.text('#period')) && /13:01 to 14:01/.test(await t.range()), 'next minute');
         assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-        if (update && width === 1280 && scenario === 'healthy') { const s = await open({ url: LIVE }); await shoot(s.page, 'live-shell'); }
+        if (update && width === 1280 && scenario === 'healthy') {
+          for (const colorScheme of ['light', 'dark']) {
+            const s = await open({ url: LIVE, colorScheme });
+            await s.page.evaluate(() => FlowUI.setTheme('system'));
+            assert.equal(await s.page.evaluate(() => getComputedStyle(document.body).backgroundColor),
+              colorScheme === 'light' ? 'rgb(243, 246, 246)' : 'rgb(8, 19, 39)');
+            await shoot(s.page, colorScheme === 'light' ? 'live-shell' : 'live-shell-dark');
+          }
+        }
       }
     }],
     ['live shell: waits for the service and starts by itself', async open => {
       const t = await open({ url: LIVE, down: true, ready: false }); await t.leadIs(/Can’t reach/);
       assert.ok(await t.page.isHidden('.controls')); assert.match(await t.text('#period'), /Waiting/);
-      t.api.down = false; await t.page.clock.runFor(16000); await t.settled(); assert.ok(await t.page.isVisible('.controls')); assert.match(await t.lead(), /Nothing unusual/);
+      t.api.down = false; await t.page.clock.runFor(16000); await t.leadIs(/No warning from the latest/); await t.settled(); assert.ok(await t.page.isVisible('.controls'));
     }],
     ['live shell: drill-down and Back keep filter, range and other history keys', async open => {
       const t = await open({ url: LIVE, edit: (op, body, ask) => op === 'flows/query' ? { status: 503, data: { error: 'unavailable' } } : ask() }), p = t.page, state = () => p.evaluate(() => history.state);
@@ -359,9 +442,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     }],
     ['live shell: another page stops retries, and tidying a link keeps history keys', async open => {
       const t = await open({ url: LIVE }), p = t.page;
-      t.api.down = true; await t.pass(1); await t.leadIs(/Can’t reach/); await p.click('nav [data-page="collector"]:visible'); await until(async () => /not connected yet/.test(await t.text()), 'other page');
-      const n = t.api.calls.length; await p.clock.runFor(120000); assert.equal(t.api.calls.length, n, 'no retry for a page that is not shown');
-      t.api.down = false; await p.evaluate(() => history.replaceState({ ...history.state, other: 7 }, '', '#page=overview')); await p.reload(); await t.settled();
+      t.api.down = true; await t.pass(1); await t.leadIs(/Can’t reach/); await p.click('nav [data-page="collector"]:visible'); await until(async () => /Can’t reach/.test(await t.text('#health')), 'other page');
+      t.api.down = false; await p.clock.runFor(120000); await until(() => t.count('windows') > 2, 'the collector page retries'); assert.equal(t.count('rankings'), 3, 'no retry for a page that is not shown');
+      await p.evaluate(() => history.replaceState({ ...history.state, other: 7 }, '', '#page=overview')); await p.reload(); await t.settled();
       assert.match(p.url(), /minutes=60/); assert.equal(await p.evaluate(() => history.state.other), 7);
     }],
     ['live shell: only its own policy allows requests, and only to its origin', async open => {
@@ -407,7 +490,11 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     if (how === 'stale') data.freshness = { ...data.freshness, state: 'stale' };
     return a;
   };
-  async function shoot(page, name) { fs.mkdirSync(shots, { recursive: true }); await page.evaluate(() => document.activeElement.blur()); await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true }); }
+  async function shoot(page, name) {
+    fs.mkdirSync(shots, { recursive: true });
+    await page.evaluate(() => document.activeElement.blur());
+    await page.screenshot({ path: path.join(shots, name + '.png'), fullPage: true, animations: 'disabled' });
+  }
 
   try {
     // Each check has its own pages, so a few can run at once.

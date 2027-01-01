@@ -30,13 +30,23 @@ type Config struct {
 	SummaryRetention time.Duration
 	Detail           *ClickHouse // nil keeps detail switched off
 	Timeout          time.Duration
+	// Routes adds private routes behind the same sign-in. Each handler checks its own permission.
+	Routes []func(*http.ServeMux)
 }
 
 type service struct {
 	Config
-	pages       snapshots
-	historySlot chan struct{}
-	slots       chan struct{}
+	pages                   snapshots
+	historySlot             chan struct{}
+	summaryPool, detailPool capacity
+}
+
+type capacity struct {
+	admission, slots chan struct{}
+}
+
+func bounded(admit, active int) capacity {
+	return capacity{make(chan struct{}, admit), make(chan struct{}, active)}
 }
 
 type span struct {
@@ -66,7 +76,13 @@ func New(cfg Config) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &service{Config: cfg, historySlot: make(chan struct{}, 1), slots: make(chan struct{}, 4), pages: newSnapshots()}
+	// Two concurrent overviews request six rankings and four windows.
+	// Reserve one of four active queries for status and windows so
+	// stalled detail reads cannot starve summaries.
+	s := &service{
+		Config: cfg, pages: newSnapshots(), historySlot: make(chan struct{}, 1),
+		summaryPool: bounded(4, 1), detailPool: bounded(6, 3),
+	}
 	mux := http.NewServeMux()
 	cfg.Auth.Register(mux)
 	for _, op := range api {
@@ -82,6 +98,9 @@ func New(cfg Config) (http.Handler, error) {
 			return nil, errors.New("unexpected permission")
 		}
 		mux.HandleFunc(op.Method+" "+op.Path, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, op, perm) })
+	}
+	for _, add := range cfg.Routes {
+		add(mux)
 	}
 	return cfg.Auth.Protect(mux), nil
 }
@@ -120,6 +139,10 @@ func fail(w http.ResponseWriter, err error) {
 
 func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Operation, p auth.Permission) {
 	w.Header().Set("Content-Type", "application/json")
+	pool := s.summaryPool
+	if p == auth.ReadDetail {
+		pool = s.detailPool
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), s.Timeout)
 	defer cancel()
 	if err := s.Auth.Allowed(ctx, p); err != nil {
@@ -136,8 +159,8 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 		return
 	}
 	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+	case pool.admission <- struct{}{}:
+		defer func() { <-pool.admission }()
 	default:
 		w.Header().Set("Retry-After", "1")
 		fail(w, failure{429, "too_many_requests"})
@@ -184,6 +207,13 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 	page, err := s.pages.open(id, op.ID, body, q.Cursor)
 	if err != nil {
 		fail(w, err)
+		return
+	}
+	select {
+	case pool.slots <- struct{}{}:
+		defer func() { <-pool.slots }()
+	case <-ctx.Done():
+		fail(w, ctx.Err())
 		return
 	}
 	out, err := s.query(ctx, op.ID, p, role, q, page)

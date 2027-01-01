@@ -44,6 +44,8 @@ const hash = '#page=overview&minutes=60&zone=UTC';
 
     await page.goto(url);
     assert.equal(page.url(), url + hash);
+    assert.equal(await page.title(), 'Network overview · 5Tuple');
+    assert.equal(await page.getByRole('link', { name: '5Tuple', exact: true }).getAttribute('href'), hash);
     // Keep both occurrences of 01:30 distinct, even if just one field changes.
     const ny = 'America/New_York';
     for (const hour of ['05', '06']) {

@@ -1,4 +1,4 @@
-# FlowWatch lab
+# 5Tuple lab
 
 Black-box validation of the IPFIX collector on a disposable Linux Docker host. The lab generates its own IPFIX v10 messages, sends them over loopback, and compares the collector's stdout with [summary v1](../docs/summary-v1.md). All traffic is synthetic. Nothing here shows how a real gateway behaves.
 
@@ -22,7 +22,7 @@ Other modes:
 
 - `--compose-file PATH` names the Compose file explicitly.
 - `--command "./collector"` tests a local binary without Docker. Non-root and log-size checks are marked `UNTESTED`, so integration is at best `PARTIAL`.
-- `--stub` runs the Compose checks against the stand-in in `stub/`. This tests the lab, not FlowWatch, and integration stays `UNTESTED`.
+- `--stub` runs the Compose checks against the stand-in in `stub/`. This tests the lab, not 5Tuple, and integration stays `UNTESTED`.
 - `--interval N` sets the window length in seconds (default 3).
 
 ## Requirements

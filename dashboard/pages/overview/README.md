@@ -6,7 +6,11 @@ Answers three questions on one screen: is collection healthy, what changed, and 
 |---|---|
 | ![Overview, light theme](screenshots/desktop-light.png) | ![Overview on a phone](screenshots/phone-light.png) |
 
-Also: [desktop, dark](screenshots/desktop-dark.png), [phone, dark](screenshots/phone-dark.png), [aggregate profile](screenshots/aggregate.png), [forced colors](screenshots/forced-colors.png).
+See the shell in [light](screenshots/live-shell.png) and [dark](screenshots/live-shell-dark.png) themes, plus [desktop, dark](screenshots/desktop-dark.png), [phone, dark](screenshots/phone-dark.png), [aggregate profile](screenshots/aggregate.png) and [forced colors](screenshots/forced-colors.png).
+
+The collector ring measures distinct time in the full query. `OverviewModel.timeCoverage({ q, data })` clips gaps for the selected source to that interval and subtracts their union once. Pending time reduces the share but is labeled separately from missing time. A current collector can still have missing history. Both comparison periods must meet the coverage threshold. If there are no observations, the gap list is truncated or an average has unlocated missing time, coverage is unknown and the comparison is withheld.
+
+Rates still divide counts by the sum of measured window durations, including whole windows that cross the end or overlap. The datagram trace uses up to 2,000 complete raw windows with known gap bounds. Bucket averages, truncated gap lists and partial windows keep the main chart and omit this miniature. The traffic chart uses its existing keyboard and pointer controls.
 
 ## Try it
 
@@ -50,8 +54,9 @@ These are starting points, not proof of a fault. Equal sampling can't be proven 
 `read-api/decode.js` holds the rule for decoding problems, for this page and the collector page. It uses no DOM and no network.
 
 ```js
-FlowDecode.DEFAULTS            // { decodeShare: 0.05, decodeDatagrams: 100, decodeSeconds: 600, decodeWindows: 3 }
-FlowDecode.judge(rows, limits) // window rows, oldest first; to judge an earlier time, pass the rows up to it
+FlowDecode.DEFAULTS              // { decodeShare: 0.05, decodeDatagrams: 100, decodeSeconds: 600, decodeWindows: 3 }
+FlowDecode.judge(rows, limits)   // window rows, oldest first
+FlowDecode.history(rows, limits) // the same for every row, each judged with the rows up to it, in one pass
 // null                                   too little evidence
 // { inconsistent: true, from, to }       a row reports more problems than accepted datagrams
 // { share, sustained, templates, seconds, from, to, last }

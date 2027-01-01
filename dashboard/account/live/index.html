@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Account · 5Tuple</title>
+<link rel="icon" href="../../ui/mark.svg">
+<link rel="stylesheet" href="../../ui/tokens.css">
+<link rel="stylesheet" href="../../ui/components.css">
+<link rel="stylesheet" href="live.css">
+<script src="../../ui/ui.js"></script>
+<script defer src="../../read-api/client.js"></script>
+<script defer src="session.js"></script>
+<script defer src="live.js"></script>
+</head>
+<body>
+<header class="fw-header"><div class="fw-header__bar">
+  <span class="fw-brand"><img src="../../ui/mark.svg" alt="">5Tuple</span>
+  <span class="fw-header__tools">Live service</span>
+</div></header>
+<main class="fw-main fw-stack">
+  <section class="fw-card" id="card" aria-labelledby="title" aria-busy="true">
+    <h1 id="title" tabindex="-1">Checking your session</h1>
+    <p id="host" class="fw-muted"></p>
+    <div id="message" role="alert"></div>
+    <div id="news" role="status"></div>
+    <form id="login" class="fw-stack" method="post" novalidate hidden>
+      <div class="fw-field"><label for="username">Username</label>
+        <input class="fw-input" id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" aria-describedby="message"></div>
+      <div class="fw-field"><label for="password">Password</label>
+        <div class="secret"><input class="fw-input" id="password" name="password" type="password" autocomplete="current-password" aria-describedby="message">
+          <button class="fw-button" id="reveal" type="button" aria-controls="password" aria-pressed="false">Show</button></div></div>
+      <button class="fw-button fw-button--primary" id="submit">Sign in</button>
+      <details><summary>Need help signing in?</summary>
+        <p>Ask the person who runs this 5Tuple service. They can set a new password on the host.</p></details>
+    </form>
+    <div id="account" class="fw-stack" hidden>
+      <dl class="fw-metrics">
+        <div><dt>Username</dt><dd id="name"></dd></div>
+        <div><dt>Role</dt><dd id="role"></dd></div>
+        <div><dt>Flow detail</dt><dd id="detail"></dd></div>
+        <div><dt>Signs out if unused</dt><dd id="idle"></dd></div>
+        <div><dt>Signs out at the latest</dt><dd id="ends"></dd></div>
+      </dl>
+      <div class="actions">
+        <a class="fw-button fw-button--primary" id="open" href="../../shell/live.html">Open overview</a>
+        <button class="fw-button" id="stay" type="button">Stay signed in</button>
+        <button class="fw-button" id="leave" type="button">Sign out</button>
+      </div>
+    </div>
+    <button class="fw-button" id="again" type="button" hidden>Try again</button>
+  </section>
+  <footer class="fw-muted"><a href="../../index.html">Open offline viewer</a>
+    <label>Theme <select class="fw-input" data-fw-theme><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label></footer>
+</main>
+</body>
+</html>

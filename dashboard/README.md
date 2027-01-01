@@ -2,14 +2,19 @@
 
 `index.html` is the whole dashboard. Open it in a current browser, then choose or drop a JSON Lines file of [summary v1](../docs/summary-v1.md) rows. **Load synthetic demo** shows invented data under a permanent label.
 
-There is no build, server, dependency or stored state. The file is read in the browser, and the page's content security policy blocks network requests.
+There is no build, server or dependency. The browser reads the file in memory, and the page's content security policy blocks network requests.
+
+**Theme** starts in Navy. Choose Oxblood for dark red, Light for a light background or System to follow the device between Light and Navy. The same control works with the keyboard. Only the theme choice is saved. Reloading never restores traffic or an imported filename.
+
+When you open `index.html` directly, the browser can return an earlier theme or no saved choice on reload. The viewer uses the choice it receives and falls back to Navy if none is available. If storage is blocked, a change lasts for the current page only.
 
 If you save output from Compose, use `--no-log-prefix`. Lines with a service-name prefix are not valid JSON. Keep live logs out of Git.
 
 ## Reading it
 
 - **Times** are UTC. Preset ranges count back from the newest window in the file, not from now. A window that touches the range is counted whole, never prorated.
-- **Zero and gaps** differ. A line on the baseline is a window that reported zero records. A gray band is time with no usable window, so the value is unknown. Breaks shorter than one second are treated as timestamp rounding.
+- **Zero and gaps** differ. A line on the baseline is a window that reported zero records. A hatched band is time with no usable window, so the value is unknown. Breaks shorter than one second are treated as timestamp rounding.
+- **Inspect peak** selects the highest decoded rate. **Inspect first gap** selects the first missing interval. Tap the plot or use arrows, Home, End and Escape. The dashed average divides total records by the duration of usable windows. The receipt strip shows one mark per usable window up to 100 windows. Short outlines mean no exporter datagrams. Miniature plots show rates per second for up to 2,000 windows. The full chart and table remain available for larger files.
 - **Last receipt window** is the latest one with datagrams from the configured exporter. Datagrams from other sources do not count.
 - **Stale** means the newest window ended more than three typical windows ago, with a two-minute minimum.
 
@@ -58,10 +63,13 @@ On Windows, set `$env:NODE_PATH` to the equivalent absolute `node_modules` path 
 | Shared UI | ui/tests/ui.test.js | ui/tests/browser.js |
 | Onboarding | onboarding/tests/source.test.js | onboarding/tests/browser.js |
 | Account | account/tests/session.test.js | account/tests/browser.js |
+| Live account, and sign-in, activity and sign-out across the live shell | account/live/tests/session.test.js | account/live/tests/browser.js |
 | Shell | shell/tests/view.test.js | shell/tests/browser.js |
 | Table | Covered in browser | table/tests/browser.js |
 | Charts | charts/tests/model.test.js | charts/tests/browser.js |
 | Overview, read API client and live shell | pages/overview/tests/model.test.js | pages/overview/tests/browser.js |
+| Collector health, and sign-out across the live pages | pages/health/tests/model.test.js | pages/health/tests/browser.js |
+| Alerts, alone and in the live shell | features/alerts/tests/model.test.js | features/alerts/tests/browser.js |
 
 Every test entry listed above is required. The runner prints each entry and stops on the first failure, including a missing component directory or test file.
 
@@ -73,8 +81,12 @@ To intentionally refresh tracked PNGs after reviewing a visual change, run `npm 
 
 All use synthetic data.
 
-| Desktop | Mobile |
-|---|---|
-| ![Desktop demo, light theme](screenshots/demo-desktop-light.png) | ![Mobile demo, dark theme](screenshots/demo-mobile-dark.png) |
+| Palette | Desktop | Phone |
+|---|---|---|
+| Navy (default) | [Overview](screenshots/demo-desktop-dark.png) | [Overview](screenshots/demo-mobile-dark.png) |
+| Oxblood | [Overview](screenshots/demo-desktop-oxblood.png) | [Overview](screenshots/demo-mobile-oxblood.png) |
+| Light | [Overview](screenshots/demo-desktop-light.png) | [Overview](screenshots/demo-mobile-light.png) |
 
-Also in `screenshots/`: the demo in the opposite themes, an all-idle file and an unsupported schema.
+![Desktop demo in Navy with a zero interval and two hatched gaps](screenshots/demo-desktop-dark.png)
+
+Also available are an [all-idle file](screenshots/all-idle-desktop.png) and an [unsupported schema](screenshots/unsupported-schema-mobile.png).

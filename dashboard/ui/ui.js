@@ -1,7 +1,6 @@
-// FlowWatch interface behavior. Load in <head> without defer so the saved theme applies before first paint.
+// 5Tuple interface behavior. Load in <head> without defer so the saved theme applies before first paint.
 var FlowUI = (function () {
   'use strict';
-  var KEY = 'flowwatch.theme';
 
   // --- Formatting. Unknown is never shown as zero. ---
   var UNKNOWN = 'Unknown';
@@ -42,22 +41,44 @@ var FlowUI = (function () {
   };
   if (typeof document === 'undefined') return { format: format };
 
-  // --- Theme. Only the word "light" or "dark" is stored; system stores nothing. ---
-  function clean(value) { return value === 'light' || value === 'dark' ? value : 'system'; }
-  function apply(value) {
-    if (value === 'system') document.documentElement.removeAttribute('data-theme');
-    else document.documentElement.setAttribute('data-theme', value);
-    document.querySelectorAll('[data-fw-theme]').forEach(function (s) { s.value = value; });
+  function installTheme() {
+    var key = 'flowwatch.theme';
+    // Preserve the existing dark control value and saved choices. Dark now means Navy.
+    var choices = { dark: 'Navy', oxblood: 'Oxblood', light: 'Light', system: 'System' };
+    function clean(value) {
+      return Object.hasOwn(choices, value) ? value : 'dark';
+    }
+    function saved() {
+      try { return clean(localStorage.getItem(key)); } catch { return 'dark'; }
+    }
+    function apply(value) {
+      document.documentElement.dataset.theme = value;
+      document.querySelectorAll('[data-fw-theme]').forEach(function (select) { select.value = value; });
+    }
+    function setTheme(value) {
+      value = clean(value);
+      // An explicit System selection must survive reloads. No key means Navy.
+      try { localStorage.setItem(key, value); } catch { /* Keep the in-page choice. */ }
+      apply(value);
+    }
+    apply(saved());
+    document.addEventListener('DOMContentLoaded', function () {
+      document.querySelectorAll('[data-fw-theme]').forEach(function (select) {
+        select.replaceChildren(...Object.entries(choices).map(function ([id, label]) {
+          return new Option(label, id);
+        }));
+      });
+      apply(saved());
+    });
+    document.addEventListener('change', function (event) {
+      if (event.target.matches('[data-fw-theme]')) setTheme(event.target.value);
+    });
+    addEventListener('storage', function (event) {
+      if (event.key === key || event.key === null) apply(saved());
+    });
+    return setTheme;
   }
-  function saved() { try { return clean(localStorage.getItem(KEY)); } catch (e) { return 'system'; } }
-  function setTheme(value) {
-    value = clean(value);
-    // Storage can be blocked. The theme then lasts until the page closes.
-    try { if (value === 'system') localStorage.removeItem(KEY); else localStorage.setItem(KEY, value); } catch (e) { /* see above */ }
-    apply(value);
-  }
-  apply(saved());
-  addEventListener('storage', function (e) { if (e.key === KEY || e.key === null) apply(saved()); });
+  var setTheme = installTheme();
 
   // --- Icons: 24-unit grid, always decorative. Put the meaning in text beside them. ---
   var ICONS = {
@@ -129,10 +150,8 @@ var FlowUI = (function () {
     if (open) openDialog(document.getElementById(open.dataset.fwOpen), open);
     else if (close) close.closest('dialog').close();
   }, true);
-  document.addEventListener('change', function (e) { if (e.target.matches('[data-fw-theme]')) setTheme(e.target.value); });
   document.addEventListener('DOMContentLoaded', function () {
     document.querySelectorAll('[data-fw-icon]').forEach(function (n) { n.replaceWith(icon(n.dataset.fwIcon)); });
-    apply(saved());
   });
 
   return { format: format, setTheme: setTheme, icon: icon, openDialog: openDialog, setBusy: setBusy, setError: setError };

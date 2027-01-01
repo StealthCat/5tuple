@@ -21,7 +21,7 @@ const usage = `usage: flowwatch-store COMMAND
   enable      turn storage on, or change retention: -raw-hours N -hourly-days N -daily-days N
   gateway     confirm that an exporter is a shared gateway: -verify ID, or take that back: -remove ID
   disable     block reads and delete all stored data
-  write       store flow v1 JSON Lines from standard input
+  write       store flow v1 JSON Lines from standard input, or from a private socket: -socket PATH
   maintain    enforce expiry and update rollups until stopped, or once with -once
   reconcile   compare totals between tiers
   size        estimate disk space: -records-per-second N, and the retention flags of enable`
@@ -48,7 +48,7 @@ func run(ctx context.Context, args []string) error {
 	var p policy
 	var once, block bool
 	var s sizing
-	var verify, remove string
+	var verify, remove, path string
 	switch args[0] {
 	case "size":
 		flags.Float64Var(&s.RecordsPerSecond, "records-per-second", 0, "average observed flow records per second (required)")
@@ -68,6 +68,7 @@ func run(ctx context.Context, args []string) error {
 		flags.BoolVar(&once, "once", false, "run once and exit")
 	case "write":
 		flags.BoolVar(&block, "block", false, "when the queue is full, slow the input down until an event reaches its deadline, instead of dropping it at once")
+		flags.StringVar(&path, "socket", "", "absolute path of a Unix socket to create and read, instead of standard input")
 	case "migrate", "disable", "reconcile":
 	default:
 		return errors.New(usage)
@@ -80,6 +81,9 @@ func run(ctx context.Context, args []string) error {
 	}
 	if args[0] == "gateway" && (verify == "") == (remove == "") {
 		return errors.New("give either -verify or -remove")
+	}
+	if block && path != "" {
+		return errors.New("-block and -socket exclude each other: rows would age in the socket")
 	}
 	if args[0] == "write" {
 		// Checked before anything touches the database.
@@ -125,7 +129,7 @@ func run(ctx context.Context, args []string) error {
 	case "maintain":
 		return maintainLoop(ctx, newMaintainer(db), once)
 	}
-	return write(ctx, db, block)
+	return write(ctx, db, block, path)
 }
 
 func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
@@ -150,7 +154,8 @@ func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
 	}
 }
 
-func write(ctx context.Context, db *client, block bool) error {
+// write stores rows from standard input, or from the socket if path is set.
+func write(ctx context.Context, db *client, block bool, path string) error {
 	w, err := newWriter(db)
 	if err != nil {
 		return err
@@ -159,38 +164,25 @@ func write(ctx context.Context, db *client, block bool) error {
 	if _, err := w.permitted(ctx); err != nil {
 		return err
 	}
-	defer func() {
-		w.settle()
-		report("writer", w.metrics())
-	}()
-
-	reading, stopReading := context.WithCancel(ctx)
-	defer stopReading()
-	read := make(chan error, 1)
-	go func() { read <- w.read(reading, os.Stdin) }()
-
-	// After a stop signal, what is queued gets five seconds to be written.
-	sending, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { done <- w.run(sending) }()
-	tick := time.NewTicker(time.Minute)
-	defer tick.Stop()
-	for {
+	source := func(ctx context.Context) error {
+		read := make(chan error, 1)
+		go func() { read <- w.read(ctx, os.Stdin) }()
 		select {
-		case err := <-done:
-			stopReading()
-			if err != nil {
-				return err
-			}
-			return <-read
-		case <-ctx.Done():
-			close(w.stop)
-			time.AfterFunc(5*time.Second, cancel)
-			<-done
+		case err := <-read:
+			return err
+		case <-ctx.Done(): // the read may never return
 			return nil
-		case <-tick.C:
-			report("writer", w.metrics())
 		}
 	}
+	if path != "" {
+		s, err := openSocket(path)
+		if err != nil {
+			return err
+		}
+		source = func(ctx context.Context) error { return w.serve(ctx, s) }
+	}
+	err = w.pump(ctx, source)
+	w.settle()
+	report("writer", w.metrics())
+	return err
 }

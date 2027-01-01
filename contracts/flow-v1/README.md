@@ -6,7 +6,7 @@ This directory is a specification and offline checker for **synthetic data**. It
 
 ## Validate
 
-From this directory with Go 1.23 or later, run the separate module explicitly. Root tests skip nested modules.
+From this directory with Go 1.25 or later, run the separate module explicitly. Root tests skip nested modules.
 
 ```sh
 go test -count=1 ./...

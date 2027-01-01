@@ -46,11 +46,12 @@ type flowOutput struct {
 	epoch     atomic.Uint32 // grows when the sink may have missed capabilities
 	scratch   []event       // receive loop only
 
-	mu    sync.Mutex
-	ring  []event
-	head  int
-	count int
-	wake  chan struct{}
+	mu      sync.Mutex
+	ring    []event
+	head    int
+	count   int
+	writing net.Conn // the last connection that write waited for
+	wake    chan struct{}
 
 	stop chan struct{}
 	done chan struct{}
@@ -191,10 +192,31 @@ func (o *flowOutput) queued() int {
 }
 
 // close discards the queue. Stopping is also how detail is turned off, so
-// nothing more may be sent afterwards.
+// nothing more may be sent afterwards. A write that waits for the sink ends at
+// once. What the socket has taken by then still counts as sent.
 func (o *flowOutput) close() {
+	o.mu.Lock()
 	close(o.stop)
+	if o.writing != nil {
+		o.writing.SetWriteDeadline(time.Unix(1, 0))
+	}
+	o.mu.Unlock()
 	<-o.done
+}
+
+// allow sets the deadline for the next write. After close it refuses, so that
+// it cannot undo the deadline set there.
+func (o *flowOutput) allow(conn net.Conn, limit time.Time) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	select {
+	case <-o.stop:
+		return false
+	default:
+	}
+	o.writing = conn
+	conn.SetWriteDeadline(limit)
+	return true
 }
 
 // run sends batches until close. A report goes to the log every interval.
@@ -324,7 +346,9 @@ func (o *flowOutput) write(conn net.Conn, buf []byte, batch []event, since *time
 				limit, stalled = batch[i].expires, false
 			}
 		}
-		conn.SetWriteDeadline(limit)
+		if !o.allow(conn, limit) {
+			return lines, false
+		}
 		n, err := conn.Write(buf)
 		if n > 0 {
 			lines += bytes.Count(buf[:n], []byte("\n"))
@@ -335,11 +359,6 @@ func (o *flowOutput) write(conn net.Conn, buf []byte, batch []event, since *time
 		if len(buf) == 0 {
 			*since = time.Time{}
 			return lines, true
-		}
-		select {
-		case <-o.stop:
-			return lines, false
-		default:
 		}
 		if !errors.Is(err, os.ErrDeadlineExceeded) || stalled && n == 0 {
 			return lines, false

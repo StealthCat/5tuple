@@ -25,6 +25,7 @@
     <blob_storage_log remove="1"/>
     <opentelemetry_span_log remove="1"/>
     <crash_log remove="1"/>
+    <iceberg_metadata_log remove="1"/>
     <s3queue_log remove="1"/>
     <background_schedule_pool_log remove="1"/>
     <mysql_port remove="1"/>

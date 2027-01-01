@@ -84,7 +84,12 @@ func newClient(rawURL, user, password string) (*client, error) {
 	if user == "" {
 		return nil, errors.New("FLOWWATCH_CLICKHOUSE_USER is required")
 	}
+	// One connection per request. ClickHouse closes idle ones after a time of its own choosing.
+	// A request sent at that moment gets no reply, and nobody can tell whether it was carried out.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
 	return &client{url: strings.TrimSuffix(u.String(), "/") + "/", user: user, password: password, http: &http.Client{
+		Transport:     transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }

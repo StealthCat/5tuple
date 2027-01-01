@@ -283,6 +283,7 @@ func (s *Service) changeAccount(w http.ResponseWriter, r *http.Request) {
 		verifier, err = s.hash(r.Context(), *in.Password)
 	}
 	var x account
+	var revoke bool
 	if err == nil {
 		err = s.adminUpdate(r, func(list []account) ([]account, error) {
 			i := slices.IndexFunc(list, func(y account) bool { return y.ID == r.PathValue("id") })
@@ -299,12 +300,17 @@ func (s *Service) changeAccount(w http.ResponseWriter, r *http.Request) {
 			if in.Password != nil {
 				x.Verifier = verifier
 			}
+			resetByOther := in.Password != nil && x.ID != s.actor(r)
+			revoke = resetByOther || x.Role != list[i].Role || x.Disabled && !list[i].Disabled
 			if x != list[i] {
 				x.Stamp = rand.Text()
 			}
 			list[i] = x
 			return list, nil
 		})
+	}
+	if err == nil && revoke && s.revokePrivate != nil {
+		s.revokePrivate(x.ID)
 	}
 	if s.finish(w, err, s.actor(r), "change_account", x.ID) {
 		reply(w, http.StatusOK, viewOf(x))
@@ -321,6 +327,9 @@ func (s *Service) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		id = list[i].ID
 		return slices.Delete(list, i, i+1), nil
 	})
+	if err == nil && s.revokePrivate != nil {
+		s.revokePrivate(id)
+	}
 	if s.finish(w, err, s.actor(r), "delete_account", id) {
 		w.WriteHeader(http.StatusNoContent)
 	}

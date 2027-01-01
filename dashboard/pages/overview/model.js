@@ -52,19 +52,70 @@ const OverviewModel = (() => {
   }
 
   const perSecond = t => t.covered_seconds > 0 ? Number(t.counts.records) / t.covered_seconds : null;
-  const covered = ({ q, data }) => data.totals.covered_seconds * 1000 / (q.to - q.from);
   const idle = c => BigInt(c.records) === 0n && BigInt(c.datagrams) === 0n;
+
+  // Windows are charged whole by start, even across the end or on overlap.
+  // Only the service's gap list describes distinct wall time for the source.
+  // Return seconds, or null when an exact share cannot be established.
+  function timeCoverage({ q, data }) {
+    const { from, to } = q, source = q.body.source_id, info = data.coverage;
+    if (!(from < to) || !data.rows.length || !(data.totals.covered_seconds > 0) ||
+        info.state === 'none' || info.gaps_truncated || !Array.isArray(info.gaps)) return null;
+    const gaps = [];
+    for (const g of info.gaps) {
+      if (g.source_id !== source) continue;
+      const start = Date.parse(g.start_utc), end = Date.parse(g.end_utc);
+      if (!(start < end)) return null;
+      if (start < to && end > from) gaps.push({ start: Math.max(from, start), end: Math.min(to, end), reason: g.reason });
+    }
+    if (info.state === 'partial' && !gaps.length) return null;
+    gaps.sort((a, b) => a.start - b.start);
+    function union(list, a = from, b = to) {
+      let ms = 0, cursor = a;
+      for (const gap of list) {
+        if (gap.start >= b) break;
+        ms += Math.max(0, Math.min(b, gap.end) - Math.max(cursor, gap.start));
+        cursor = Math.max(cursor, gap.end);
+      }
+      return ms;
+    }
+
+    // An average alone cannot locate a hole. An explicitly bounded gap can,
+    // including a pending tail inside the last, still-filling bucket.
+    if (q.bucket) {
+      for (const row of data.rows) {
+        const a = Math.max(from, Date.parse(row.start_utc)), b = Math.min(to, Date.parse(row.end_utc));
+        const short = b - a - row.covered_seconds * 1000;
+        if (short >= 1000 && short - union(gaps, a, b) >= 1000) return null;
+      }
+    }
+    const duration = (to - from) / 1000, covered = duration - union(gaps) / 1000;
+    const missing = union(gaps.filter(g => g.reason === 'missing')) / 1000;
+    const pending = union(gaps.filter(g => g.reason === 'missing' || g.reason === 'not_yet')) / 1000 - missing;
+    return { duration, covered, missing, pending };
+  }
 
   // Change of the average rate as a ratio, or null and the reason a ratio would mislead.
   function change(now, before, o = DEFAULTS) {
     if (!before?.data) return { ratio: null, why: before?.why || 'failed' };
-    if (covered(now) < o.coverage || covered(before) < o.coverage) return { ratio: null, why: 'coverage' };
+    const periods = [timeCoverage(now), timeCoverage(before)];
+    if (periods.includes(null)) return { ratio: null, why: 'coverage_unknown' };
+    if (periods.some(t => t.covered / t.duration < o.coverage)) return { ratio: null, why: 'coverage' };
     const records = x => BigInt(x.data.totals.counts.records), sampled = x => BigInt(x.data.totals.counts.sampling) > 0n;
     if (records(before) === 0n) return { ratio: null, why: records(now) === 0n ? 'both_idle' : 'was_idle' };
     if (records(before) < BigInt(o.volumeRecords)) return { ratio: null, why: 'too_little' };
     // Sampled against unsampled is no comparison. Equal sampling can't be proven from windows.
     if (records(now) > 0n && sampled(now) !== sampled(before)) return { ratio: null, why: 'sampling' };
     return { ratio: perSecond(now.data.totals) / perSecond(before.data.totals) };
+  }
+
+  /* The last sustained decode problem before the newest judgement, or null. It is confirmed as over only by enough evidence from
+     after it. Silence, missing time and too little data confirm nothing. */
+  function earlier(history, o) {
+    const at = history.findLastIndex(d => d?.sustained);
+    if (at < 0) return null;
+    const ended = history[at].last;
+    return { ended, over: history.slice(at + 1).some(d => d && !d.inconsistent && d.from >= ended && d.share < o.decodeShare) };
   }
 
   /* What to look at, most urgent first. The first entry leads the page.
@@ -75,23 +126,26 @@ const OverviewModel = (() => {
     if (freshness.state === 'empty') { add('warn', 'nothing_stored'); return out; }
     if (freshness.state === 'stale') add('bad', 'data_stopped', { last: Date.parse(freshness.newest_window_end_utc) });
     if (!now) { add('warn', 'range_unknown'); return out; }
-    const { data, q } = now;
-    if (data.coverage.state === 'none') {
+    const { data } = now;
+    if (data.coverage.state === 'none' || !data.rows.length) {
       if (!(live && freshness.state === 'stale')) add('warn', 'range_unknown');
       return out;
     }
-    const d = Decode.judge(data.rows, o);
+    const history = Decode.history(data.rows, o), d = history.at(-1) ?? null, past = d?.sustained || d?.inconsistent ? null : earlier(history, o);
     // Evidence older than the newest window: nothing usable has arrived since, so it may or may not continue.
     if (d?.inconsistent) add('warn', 'inconsistent_counts', d);
     else if (d?.sustained) add('warn', d.templates ? 'missing_templates' : 'unreadable_input', { ...d, quiet: Date.parse(data.rows.at(-1).end_utc) > d.to });
-    const reasons = data.coverage.reasons;
-    if (reasons.includes('missing')) add('warn', 'time_missing', { seconds: Math.max(0, Math.round((q.to - q.from) / 1000 - data.totals.covered_seconds)) });
+    const time = timeCoverage(now);
+    if (!time) add('warn', 'coverage_unknown');
+    else if (time.missing > 0) add('warn', 'time_missing', { seconds: time.missing });
     if (idle(data.totals.counts)) add('info', 'idle');
     else {
       const c = change(now, before, o);
       if (c.why === 'was_idle' || c.ratio && (c.ratio >= o.volumeRatio || c.ratio <= 1 / o.volumeRatio)) add('info', 'volume_changed', c);
     }
-    if (!out.length) add('good', 'nothing_unusual');
+    // An all-clear needs newest evidence of its own. Otherwise say what is not known.
+    if (past && !(past.over && (d || out.length))) out.push({ level: 'warn', code: 'recovery_unknown', ended: past.ended });
+    if (!out.length) add('good', 'nothing_unusual', past ? { ended: past.ended, from: d.from, to: d.to } : {});
     return out;
   }
 
@@ -127,6 +181,6 @@ const OverviewModel = (() => {
     return key === 'dst_port' ? 'Port ' + value : String(value);
   }
 
-  return { MIN, HOUR, DAY, DEFAULTS, DIMENSIONS, COMPARE, utc, windowsQuery, priorQuery, rankings, change, findings, perSecond, busiest, settled, backoff, same, narrow, widen, label, memory };
+  return { MIN, HOUR, DAY, DEFAULTS, DIMENSIONS, COMPARE, utc, windowsQuery, priorQuery, rankings, timeCoverage, change, findings, perSecond, busiest, settled, backoff, same, narrow, widen, label, memory };
 })();
 if (typeof module !== 'undefined') module.exports = OverviewModel;

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
-<title>Network overview · FlowWatch</title>
+<title>Network overview · 5Tuple</title>
 <link rel="icon" href="../ui/mark.svg">
 <link rel="stylesheet" href="../ui/tokens.css">
 <link rel="stylesheet" href="../ui/components.css">
@@ -13,7 +13,10 @@
 <link rel="stylesheet" href="../charts/chart.css">
 <link rel="stylesheet" href="../pages/overview/overview.css">
 <link rel="stylesheet" href="../pages/flows/flows.css">
+<link rel="stylesheet" href="../pages/health/health.css">
+<link rel="stylesheet" href="../features/alerts/inbox.css">
 <script src="../ui/ui.js"></script>
+<script defer src="../ui/graphics.js"></script>
 <script defer src="view.js"></script>
 <script defer src="../charts/model.js"></script>
 <script defer src="../charts/chart.js"></script>
@@ -24,6 +27,12 @@
 <script defer src="../pages/overview/overview.js"></script>
 <script defer src="../pages/flows/model.js"></script>
 <script defer src="../pages/flows/flows.js"></script>
+<script defer src="../pages/health/model.js"></script>
+<script defer src="../pages/health/health.js"></script>
+<script defer src="../features/alerts/model.js"></script>
+<script defer src="../features/alerts/client.js"></script>
+<script defer src="../features/alerts/inbox.js"></script>
+<script defer src="../account/live/session.js"></script>
 <script defer src="live.js"></script>
 <script defer src="shell.js"></script>
 </head>
@@ -34,13 +43,15 @@
     <button id="menu" class="tool" aria-label="Open navigation" aria-haspopup="dialog" aria-controls="drawer" data-fw-open="drawer">
       <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
     </button>
-    <a class="fw-brand" data-page="overview" href="#page=overview"><img src="../ui/mark.svg" alt="">FlowWatch</a>
+    <a class="fw-brand" data-page="overview" href="#page=overview"><img src="../ui/mark.svg" alt="">5Tuple</a>
     <nav class="fw-nav" aria-label="Main">
       <a data-page="overview" href="#page=overview"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview</a>
       <a data-page="investigate" href="#page=investigate"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M5 10h2l2-3 2 6 2-3h2"/></svg>Investigate</a>
+      <a data-page="alerts" href="#page=alerts"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>Alerts</a>
       <a data-page="collector" href="#page=collector"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.1M7 17h.1"/></svg>Collector</a>
     </nav>
     <div class="fw-header__tools">
+      <a class="tool account" href="../account/live/index.html">Account</a>
       <button class="tool" id="source" data-fw-open="sources" aria-haspopup="dialog">
         <svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v7L4 19q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8"/></svg>Data source
       </button>
@@ -69,7 +80,8 @@
   <div id="announcement" class="fw-sr" role="status"></div>
   <div id="overview"></div>
   <div id="flows" hidden></div>
-  <p id="later" class="fw-card" hidden></p>
+  <div id="health" hidden></div>
+  <div id="alerts" class="fw-stack" hidden></div>
 </main>
 
 <dialog class="fw-dialog" id="drawer" aria-labelledby="drawer-title">
@@ -83,7 +95,7 @@
   <div class="fw-row fw-row--between"><h2 id="sources-title">Data source</h2>
     <button class="fw-button fw-button--icon" data-fw-close aria-label="Close"><span data-fw-icon="close"></span></button>
   </div>
-  <p>This page asks only the FlowWatch service it was opened from.</p>
+  <p>This page asks only the 5Tuple service it was opened from.</p>
   <a class="fw-button" href="../index.html">Open offline viewer <span data-fw-icon="file"></span></a>
 </dialog>
 <dialog class="fw-dialog" id="preferences" aria-labelledby="preferences-title">
