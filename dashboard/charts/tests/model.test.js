@@ -121,9 +121,35 @@ test('reads summary and query rows, one source and no octets', () => {
   const row = { start: T, end: T + MIN, seconds: 60, records: 120, datagrams: 6, octets: 9e6, sampling: 1 };
   assert.deepEqual(M.fromSummary([row], 'records'), [{ start: T, end: T + MIN, seconds: 60, count: 120, sampled: true }]);
   const q = (id) => ({ source_id: id, start_utc: '2026-12-01T00:00:00Z', end_utc: '2026-12-01T00:01:00Z', covered_seconds: 60, windows: 1, counts: { records: '18446744073709551616', datagrams: '6', octets: '9', sampling: '0' } });
-  assert.deepEqual(M.fromQuery([q('a')], 'records'), [{ start: T, end: T + MIN, seconds: 60, count: 18446744073709551616n, sampled: false }]);
+  assert.deepEqual(M.fromQuery([q('a')], 'records'), [{ start: T, end: T + MIN, seconds: 60, windows: 1, count: 18446744073709551616n, sampled: false }]);
   assert.throws(() => M.fromQuery([q('a'), q('b')], 'records'), /one source/);
   for (const bad of ['octets', 'bandwidth', 'constructor']) assert.throws(() => M.fromSummary([row], bad), /not/);
+});
+
+test('rows that add up several windows are averages, whatever their length', () => {
+  const H = 60 * MIN, rows = (size, windows, n = 4) => Array.from({ length: n }, (_, i) => ({ start: T + i * size, end: T + (i + 1) * size, seconds: size / 1000, count: 100, windows }));
+  assert.equal(M.prepare(rows(5 * MIN, 1)).average, '', 'a real 5-minute window');
+  assert.equal(M.prepare(rows(5 * MIN, undefined)).average, '', 'offline viewer rows');
+  assert.equal(M.prepare(rows(5 * MIN, 5)).average, '5 min average');
+  assert.equal(M.prepare(rows(24 * H, 1440)).average, '1 d average');
+  // One bucket that holds a single window does not turn the rest back into windows.
+  const mixed = rows(H, 60); mixed[0].windows = 1; mixed[0].seconds = 60;
+  assert.equal(M.prepare(mixed).average, '1 h average');
+  const data = M.prepare(rows(H, 60)), one = M.build(data, T, T + 4 * H, 0), two = M.build(data, T, T + 4 * H, 2 * H);
+  assert.deepEqual(M.notes(one[0]), ['A 1 h average']);
+  assert.deepEqual(M.notes(two[0]), ['Combines 2 rows, each a 1 h average']);
+  assert.deepEqual(M.notes(M.build(data, T, T + 6 * H, 0).at(-1)), ['No usable data for 2 h']);
+});
+
+test('an average reaching past the range is partial, not missing data', () => {
+  const H = 60 * MIN, row = (i, seconds) => ({ start: T + i * H, end: T + (i + 1) * H, seconds, count: 3600, windows: seconds / 60 });
+  const from = T + 15 * MIN, to = T + 2.5 * H;
+  const items = M.build(M.prepare([row(0, 2700), row(1, 3600), row(2, 1800)]), from, to, 0, { from, to });
+  assert.deepEqual(items.map((p) => [p.gap, p.partial, p.holed, p.highPartial]), [[undefined, true, false, true], [undefined, false, false, false], [undefined, true, false, true]]);
+  assert.deepEqual(M.notes(items[2]), ['A 1 h average', 'Partial: covers 30 min of 1 h']);
+  // Ten minutes really missing before the end are still reported.
+  const short = M.build(M.prepare([row(1, 3600), row(2, 1200)]), T + H, to, 0, { from: T + H, to }).at(-1);
+  assert.deepEqual([short.holed, short.inside], [true, 10 * MIN]);
 });
 
 test('scales start at zero, cover the maximum and label distinctly', () => {
