@@ -4,7 +4,7 @@
 
 5Tuple helps you understand what your gateway reports over IPFIX. Follow the rate of decoded records, spot missing templates and tell a quiet interval from a gap in collection. What you can see depends on the gateway’s export settings, sampling and coverage.
 
-[Try the demo](#try-the-offline-demo) · [Pilot runbook](docs/pilot.md) · [Roadmap](https://github.com/StealthCat/5tuple/issues/1) · [Release checklist](https://github.com/StealthCat/5tuple/issues/47)
+[Quick start](docs/release/quick-start.md) · [Setup guide](docs/release/setup.md) · [Try the demo](#try-the-offline-demo) · [Pilot runbook](docs/pilot.md) · [Roadmap](https://github.com/StealthCat/5tuple/issues/1) · [Release checklist](https://github.com/StealthCat/5tuple/issues/47)
 
 ![Desktop viewer showing 9,324 synthetic records, two hatched gaps and a separate stretch of zero activity](docs/images/traffic-overview.png)
 
