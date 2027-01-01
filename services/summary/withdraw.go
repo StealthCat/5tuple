@@ -12,11 +12,12 @@ import (
 
 // Withdraw marks everything in an existing history that ended at or before until as expired,
 // for all sources, and deletes it in the same transaction. It returns the mark that now applies
-// and the number of windows deleted. If it fails, the file holds what it held before.
+// and the number of windows deleted, after reading both results back. Otherwise it returns an
+// error. Discard the copy then: an interrupted commit may or may not have taken effect.
 //
 // It is for a history restored from an older copy, before anything else uses it. It cannot tell
 // whether path is such a copy. The mark only moves forward, so an earlier until changes
-// nothing, and the retention stays as it is.
+// nothing, but the copy is still checked up to its own mark. The retention stays as it is.
 func Withdraw(ctx context.Context, path string, until time.Time) (time.Time, int64, error) {
 	s, err := openExisting(path, time.Now)
 	if err != nil {
@@ -68,6 +69,9 @@ func (s *Store) withdraw(ctx context.Context, until time.Time) (mark time.Time, 
 		return mark, 0, err
 	}
 	if !until.After(s.floor) {
+		if err := s.verify(ctx, tx, s.floor); err != nil {
+			return mark, 0, err
+		}
 		return s.floor, 0, nil
 	}
 	if _, err := tx.ExecContext(ctx, "UPDATE policy SET floor_ns = ?", until.UnixNano()); err != nil {
@@ -76,8 +80,32 @@ func (s *Store) withdraw(ctx context.Context, until time.Time) (mark time.Time, 
 	if deleted, err = purge(ctx, tx, until); err != nil {
 		return mark, 0, err
 	}
+	if err := s.verify(ctx, tx, until); err != nil {
+		return mark, 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return mark, 0, err
 	}
 	return until.UTC(), deleted, nil
+}
+
+// verify reads back what the transaction would leave. A statement that succeeds may still have
+// done nothing, and a copy may contradict its own mark.
+func (s *Store) verify(ctx context.Context, tx *sql.Tx, mark time.Time) error {
+	policy := s.policy
+	if err := s.loadPolicy(ctx, tx, s.now()); err != nil {
+		return err
+	}
+	if s.floor.UnixNano() != mark.UnixNano() || s.policy != policy {
+		return errors.New("history file: the change did not take effect")
+	}
+	var left bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM windows WHERE end_ns <= ?1)
+		OR EXISTS (SELECT 1 FROM problems WHERE minute_ns <= ?1)`, mark.UnixNano()).Scan(&left); err != nil {
+		return err
+	}
+	if left {
+		return errors.New("history file: it still holds data that has expired")
+	}
+	return nil
 }

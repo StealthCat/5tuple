@@ -103,7 +103,8 @@ This deletes every window of every source that ended at or before `TIME`, and a 
 - **Limits count until they were replaced.** Three days that were extended to 30 at noon on the 10th give noon on the 7th. Use the latest time of all limits and withdrawals, also of those that failed.
 - It refuses a missing file and a `TIME` in the future. An earlier `TIME` than before changes nothing.
 - If another program is writing, it waits up to five seconds at each step, then refuses. It does not notice a program that is idle.
-- A failed or interrupted run changes no stored window. Discard that copy and start from a new one.
+- Before it reports success, it reads back the mark and checks that no window or problem count is left up to it. It refuses a copy that fails this check, also for an earlier `TIME`.
+- **A run that was killed or cut off leaves either the original or the finished copy,** and nothing tells you which. After that, and after any error, discard the copy and the files that start with its name, and start from a new one.
 
 No other FlowWatch program runs this command. Until recovery is approved, use it on synthetic files only.
 

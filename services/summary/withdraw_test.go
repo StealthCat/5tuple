@@ -3,6 +3,7 @@ package summary
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -285,8 +286,8 @@ func TestWithdrawFailsWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.Close()
-		if _, _, err := withdrawAt(c, path, at(-5)); err == nil {
-			t.Error("accepted")
+		if _, _, err := withdrawAt(c, path, at(-5)); err == nil || !strings.Contains(err.Error(), "broken") {
+			t.Errorf("%v, want the trigger's error", err)
 		}
 		same(t, c, path, start)
 	})
@@ -323,6 +324,87 @@ func TestWithdrawFailsWhole(t *testing.T) {
 			s.db.Exec("ROLLBACK")
 			same(t, c, path, start)
 			withdrawn(t, c, path, at(-5), at(-5), 6)
+		})
+	}
+}
+
+// SQLite reports success for a statement that a trigger ignores. Only what is stored counts.
+func TestWithdrawChecksTheResult(t *testing.T) {
+	ignore := func(when string) string {
+		return "CREATE TRIGGER planted BEFORE " + when + " BEGIN SELECT RAISE(IGNORE); END"
+	}
+	const left, lost = "still holds data", "did not take effect"
+	type test struct {
+		sql, want string
+		until     time.Time
+	}
+	insert := func(end int) string {
+		return fmt.Sprintf("INSERT INTO windows SELECT source, %d, %d, seconds, counts FROM windows LIMIT 1", at(end).UnixNano(), at(end-1).UnixNano())
+	}
+	count := func(minute int) string {
+		return fmt.Sprintf("INSERT INTO problems VALUES ('%s', %d, 'not_json', 1)", src, at(minute).UnixNano())
+	}
+	// Every copy is at -20 and holds windows at -10 and 0, and problem counts at -10 and 0.
+	for name, c := range map[string]test{
+		"mark ignored":                      {ignore("UPDATE ON policy"), lost, at(-5)},
+		"window deletion ignored":           {ignore("DELETE ON windows"), left, at(-5)},
+		"problem deletion ignored":          {ignore("DELETE ON problems"), left, at(-5)},
+		"only the edge window ignored":      {ignore("DELETE ON windows WHEN old.end_ns = " + fmt.Sprint(at(-10).UnixNano())), left, at(-10)},
+		"only the edge problem ignored":     {ignore("DELETE ON problems WHEN old.minute_ns = " + fmt.Sprint(at(-10).UnixNano())), left, at(-10)},
+		"mark changed again":                {"CREATE TRIGGER planted AFTER DELETE ON windows BEGIN UPDATE policy SET floor_ns = floor_ns - 1; END", lost, at(-5)},
+		"retention changed":                 {"CREATE TRIGGER planted AFTER DELETE ON windows BEGIN UPDATE policy SET retention_ns = retention_ns + 1; END", lost, at(-5)},
+		"old window, equal time":            {insert(-25), left, at(-20)},
+		"old window, earlier time":          {insert(-25), left, at(-30)},
+		"old window, time before its end":   {insert(-20), left, at(-60)},
+		"old problem, equal time":           {count(-25), left, at(-20)},
+		"old problem, earlier time":         {count(-20), left, at(-30)},
+		"control, later time":               {"SELECT 1", "", at(-5)},
+		"control, equal time":               {"SELECT 1", "", at(-20)},
+		"control, earlier time":             {"SELECT 1", "", at(-30)},
+		"control, data just after":          {insert(-19) + ";" + count(-19), "", at(-20)},
+		"old data, deleted by later time":   {insert(-25) + ";" + count(-25), "", at(-5)},
+		"old data, and deletion ignored":    {insert(-25) + ";" + ignore("DELETE ON windows"), left, at(-5)},
+		"old problem, and deletion ignored": {count(-25) + ";" + ignore("DELETE ON problems"), left, at(-5)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, clk, path := newStore(t, week)
+			add(t, s, src, window(-10, 1), window(0, 2))
+			s.Close()
+			withdrawn(t, clk, path, at(-20), at(-20), 0)
+			s, err := openAt(path, clk.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(count(-10) + ";" + count(0) + ";" + c.sql); err != nil {
+				t.Fatal(err)
+			}
+			s.Close()
+			if c.want != "" {
+				var mark time.Time
+				var n int64
+				unchanged(t, name, path, c.want, func() (err error) { mark, n, err = withdrawAt(clk, path, c.until); return err })
+				check(t, "reported", []any{mark, n}, []any{time.Time{}, int64(0)})
+				return
+			}
+			for range 2 { // and a retry
+				mark, _, err := withdrawAt(clk, path, c.until)
+				if err != nil {
+					t.Fatal(err)
+				}
+				check(t, "mark", mark, later(c.until, at(-20)))
+			}
+			s, err = openAt(path, clk.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			check(t, "stored mark", s.floor, later(c.until, at(-20)))
+			check(t, "retention", s.policy, week)
+			r := ends(t, path, clk.now)
+			check(t, "the last window stays", r[len(r)-1], 0.0)
+			if n := rowsIn(t, s, "problems"); n < 1 {
+				t.Error("the last problem count is gone")
+			}
 		})
 	}
 }
