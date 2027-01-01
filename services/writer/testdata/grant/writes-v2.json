@@ -1,4 +1,4 @@
-{"version": 2, "query_ids": ["5tuple-insert", "5tuple-maintain", "5tuple-policy"], "condition": "the newest revision is unique, on, and the one of this generation",
+{"version": 2, "query_ids": ["5tuple-insert", "5tuple-maintain", "5tuple-policy"], "condition": "the newest revision is unique, on, and the one of this generation, with its start and its three limits",
  "same_query_id":[
   {"name": "free again within the limit", "replies": ["216", "stored"], "between": "none", "expect": "stored once", "sent": 2},
   {"name": "taken for longer than 1 second", "replies": ["216, for more than 1 second"], "between": "none", "expect": "not stored, this attempt fails", "sent": null},
@@ -35,4 +35,31 @@
   {"name": "maintain refused once", "expect": "no further promotion in this run, expiry has already run"},
   {"name": "promotion impossible for longer than the raw limit", "expect": "incoming and checking are empty in time"},
   {"name": "complete run recorded before this opt-in", "expect": "does not count as fresh"},
-  {"name": "witness away for a whole run", "expect": "no complete run is recorded"}]}
+  {"name": "witness away for a whole run", "expect": "no complete run is recorded"},
+  {"name": "rows that waited in the socket or a queue before the first permission", "expect": "read, dropped and counted. Never kept for later"},
+  {"name": "limits changed under the same revision, writer", "expect": "the writer ends, and its queue with it"},
+  {"name": "limits changed under the same revision, maintain", "expect": "no further promotion. Expiry goes on with the shorter of both limits"},
+  {"name": "start changed under the same revision", "expect": "as another grant: nothing is stored or promoted"},
+  {"name": "every hour nearly due and the service away", "expect": "expiry as in early_expiry, no promotion, no complete run"}],
+ "deletion_session":{
+  "seconds": 5,
+  "rule": "Every statement without the policy condition runs in a database session of its own, which must already exist. Open it, then look at the record or ask the service, then send. The database refuses the statement once the session has been idle for its time",
+  "writer_discards_seconds": 60,
+  "why": "A query ID that is free says nothing about a statement that has not been sent. But one from before the withdrawal is refused long before the first row of a new opt-in is accepted"},
+ "late_deletions":[
+  {"program": "maintain", "statement": "TRUNCATE checking after a complete admission", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "TRUNCATE checking once its oldest hour is due", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "purge after a withdrawal, any of the seven tables", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
+  {"program": "disable", "statement": "purge after a withdrawal, any of the seven tables", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "ALTER TABLE incoming MOVE PARTITION TO checking", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost if it runs between the last insert of an admission and the emptying of checking"}},
+  {"program": "maintain", "statement": "DROP expired partition", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "no new rows are lost, if the clock was right"}, "note": "Without the session it hits only hours from before the new opt-in, unless the clock was wrong"},
+  {"program": "maintain", "statement": "delete totals of unverified gateways", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new totals are lost if the gateway has been verified since"}},
+  {"program": "maintain", "statement": "INSERT INTO maintenance (complete run)", "stopped": "before it is sent", "meanwhile": "complete withdrawal and a new opt-in", "expect": "stores nothing. A complete run from before the opt-in does not count for it either", "control": {"without": "policy condition", "expect": "a run is recorded. It has its own time, which is before the opt-in, so the writer still does not start"}}],
+ "early_expiry":[
+  {"table": "incoming", "rows": "not promoted", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},
+  {"table": "checking", "rows": "promotion stopped halfway", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},
+  {"table": "events", "rows": "not counted yet", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},
+  {"table": "events", "rows": "counted", "grant_service": "permits", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},
+  {"table": "conflicts", "rows": "any", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},
+  {"table": "hourly", "rows": "any", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},
+  {"table": "daily", "rows": "any", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}}]}

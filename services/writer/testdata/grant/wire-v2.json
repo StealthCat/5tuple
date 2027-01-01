@@ -1,4 +1,4 @@
-{"version": 2, "server_name": "grant", "server_directory": "/run/grant-server", "port": 9443, "attempt": "00112233445566778899aabbccddeeff", "witnessed": "A", "places": {"all": 16, "unidentified": 6}, "limits": {"question_bytes": 128, "answer_bytes": 128, "seconds_to_question": 1, "seconds_to_answer": 1},
+{"version": 2, "server_name": "grant", "server_directory": "/run/grant-server", "port": 9443, "attempt": "00112233445566778899aabbccddeeff", "witnessed": "A", "places": {"all": 16, "unidentified": 6}, "limits": {"question_bytes": 128, "answer_bytes": 128, "client_seconds_in_all": 1, "service_seconds_to_question": 1, "service_seconds_to_answer": 1, "completion_seconds_from_admission": 45},
  "roles":[
   {"role": "api", "name": "urn:5tuple:lab:grant-client", "directory": "/run/grant-client", "trust_file": "client_ca", "places": 6, "questions": ["5tuple-grant"]},
   {"role": "disable", "name": "urn:5tuple:lab:grant-disable", "directory": "/run/grant-disable", "trust_file": "disable_ca", "places": 1, "questions": ["5tuple-drained"]},
@@ -106,4 +106,46 @@
   {"name": "second connection of a role with one place", "steps": [["identified", "writer", true], ["ask", "writer", false], ["ask", "maintain", true]]},
   {"name": "unidentified connections shut out every role", "steps": [["silent", 1, true], ["silent", 1, true], ["silent", 1, true], ["silent", 1, true], ["silent", 1, true], ["silent", 1, true], ["ask", "disable", false], ["ask", "enable", false], ["ask", "writer", false], ["ask", "maintain", false]], "note": "Closed, never open. Each of them ends after 1 second"},
   {"name": "a completed answer frees its place", "steps": [["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["complete", 0, true], ["hold", "api", true], ["hold", "api", false]]},
-  {"name": "a lost answer frees its place, but not the admission lock", "steps": [["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["lose", 0, true], ["hold", "api", true]], "admission_lock_free_after_all_others_complete": false}]}
+  {"name": "a lost answer frees its place, but not the admission lock", "steps": [["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["hold", "api", true], ["lose", 0, true], ["hold", "api", true]], "admission_lock_free_after_all_others_complete": false}],
+ "api_revisions":[
+  {"name": "refusal", "revision": "0", "format_v1_valid": true, "may_allow": false},
+  {"name": "lowest", "revision": "1", "format_v1_valid": true, "may_allow": true},
+  {"name": "highest opt-in", "revision": "9223372036854775807", "format_v1_valid": true, "may_allow": true},
+  {"name": "one above it", "revision": "9223372036854775808", "format_v1_valid": true, "may_allow": false},
+  {"name": "highest number", "revision": "18446744073709551615", "format_v1_valid": true, "may_allow": false}],
+ "server_identities":[
+  {"name": "right", "issuer": "service", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": true},
+  {"name": "issuer of a role", "issuer": "writer", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "issuer unknown", "issuer": "unknown", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "signed by itself", "issuer": "itself", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "issued through an intermediate", "issuer": "intermediate of service", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "another name", "issuer": "service", "dns": ["other"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "no name", "issuer": "service", "dns": [], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "second DNS name", "issuer": "service", "dns": ["grant", "other"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "the same name twice", "issuer": "service", "dns": ["grant", "grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "name in capitals", "issuer": "service", "dns": ["GRANT"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "role name added", "issuer": "service", "dns": ["grant"], "uris": ["urn:5tuple:lab:grant-client"], "ips": [], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "IP address added", "issuer": "service", "dns": ["grant"], "uris": [], "ips": ["127.0.0.1"], "purposes": ["server"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "client purpose only", "issuer": "service", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["client"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "both purposes", "issuer": "service", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server", "client"], "ca": false, "validity": "now", "accepted": false},
+  {"name": "no purpose", "issuer": "service", "dns": ["grant"], "uris": [], "ips": [], "purposes": [], "ca": false, "validity": "now", "accepted": false},
+  {"name": "is an issuer itself", "issuer": "service", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": true, "validity": "now", "accepted": false},
+  {"name": "expired", "issuer": "service", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "expired", "accepted": false},
+  {"name": "not valid yet", "issuer": "service", "dns": ["grant"], "uris": [], "ips": [], "purposes": ["server"], "ca": false, "validity": "future", "accepted": false}],
+ "server_connections":[
+  {"name": "no TLS", "accepted": false},
+  {"name": "TLS 1.2", "accepted": false},
+  {"name": "client has no server_ca", "accepted": false},
+  {"name": "client's server_ca holds two issuers", "accepted": false}],
+ "completion_times":[
+  {"name": "completed after 44 s", "completed_after_s": 44, "place_free_after_s": 44, "drained": true},
+  {"name": "completed after 46 s", "completed_after_s": 46, "place_free_after_s": 45, "drained": false, "control": {"without": "45 s from admission", "expect": "drained"}},
+  {"name": "write held for 90 s, then completed", "completed_after_s": 90, "place_free_after_s": 45, "drained": false, "control": {"without": "45 s from admission", "expect": "the place is taken for 90 s, and then drained"}},
+  {"name": "completion byte by byte, one per second from 20 s on", "completed_after_s": 67, "place_free_after_s": 45, "drained": false, "note": "Bytes never extend the time"},
+  {"name": "service needs 10 s to send the answer, completed 36 s later", "completed_after_s": 46, "place_free_after_s": 45, "drained": false, "note": "The time starts at admission, before the files are read, not with the answer"},
+  {"name": "completion before the answer", "completed_after_s": 0, "drained": false}],
+ "question_times":[
+  {"name": "quick", "seconds": {"name lookup": 0.1, "handshake": 0.1, "answer": 0.1, "end of stream": 0.1}, "caller_limit_s": null, "accepted": true},
+  {"name": "slow in all, no part longer than 1 s", "seconds": {"name lookup": 0.3, "handshake": 0.3, "answer": 0.3, "end of stream": 0.3}, "caller_limit_s": null, "accepted": false},
+  {"name": "end of the stream too late", "seconds": {"name lookup": 0, "handshake": 0, "answer": 0.1, "end of stream": 1}, "caller_limit_s": null, "accepted": false},
+  {"name": "caller has less time", "seconds": {"name lookup": 0.1, "handshake": 0.1, "answer": 0.1, "end of stream": 0.1}, "caller_limit_s": 0.2, "accepted": false}]}

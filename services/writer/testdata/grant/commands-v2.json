@@ -1,4 +1,4 @@
-{"version": 2, "highest_opt_in_revision": "9223372036854775807", "highest_revision": "18446744073709551615",
+{"version": 2, "highest_opt_in_revision": "9223372036854775807", "highest_revision": "18446744073709551615", "drain_seconds_in_all": 60,
  "policy_rows":[
   {"name": "on", "rows": [["5", false], ["7", true]], "on": true},
   {"name": "off", "rows": [["7", true], ["8", false]], "on": false},
@@ -23,18 +23,19 @@
   {"name": "at the end, already tied", "rows": [["18446744073709551615", true], ["18446744073709551615", false]], "clock_ns": "1798735490000000000", "opt_in_revision": null, "withdrawal_revision": "18446744073709551615", "withdrawal_may_finish": false},
   {"name": "no rows", "rows": [], "clock_ns": "1798735490000000000", "opt_in_revision": null, "withdrawal_revision": "1798735490000000000", "withdrawal_may_finish": true}],
  "policy_on_races":[
-  {"name": "paused before it is sent, then withdrawn", "steps": ["opt-in reads the policy", "withdrawal", "opt-in sends \"policy on\""], "policy_on_afterwards": false, "control": {"without": "condition on the rows seen"}},
-  {"name": "the same, clock set back and prepared revision unreadable", "steps": ["opt-in reads the policy", "clock set back", "withdrawal without the prepared revision", "opt-in sends \"policy on\""], "policy_on_afterwards": false, "control": {"without": "condition on the rows seen"}},
-  {"name": "running in the database during the withdrawal", "steps": ["opt-in sends \"policy on\"", "withdrawal waits until 5tuple-policy is free", "withdrawal looks at the newest row again"], "policy_on_afterwards": false, "control": {"without": "query ID check"}},
-  {"name": "two opt-ins that saw the same policy", "steps": ["both read the policy", "first prepares", "second finds another token and stops", "first goes on"], "control": {"without": "token check"}, "opt_ins_that_succeed_at_most": 1}],
+  {"name": "paused before it is sent, then withdrawn", "steps": ["opt-in reads the policy", "withdrawal", "opt-in sends \"policy on\""], "policy_on_afterwards": false, "note": "The withdrawal knows the prepared revision and takes a higher one, so this holds even without the condition"},
+  {"name": "the same, clock set back and prepared revision unreadable", "steps": ["opt-in reads the policy", "clock set back", "withdrawal without the prepared revision", "opt-in sends \"policy on\""], "policy_on_afterwards": false, "control": {"without": "condition on the rows seen", "expect": "policy on"}},
+  {"name": "running in the database during the withdrawal", "steps": ["opt-in sends \"policy on\"", "withdrawal waits until 5tuple-policy is free", "withdrawal looks at the newest row again"], "policy_on_afterwards": false, "note": "As above, this holds even without the check"},
+  {"name": "the same, clock set back and prepared revision unreadable, while it runs", "steps": ["opt-in reads the policy", "clock set back", "opt-in sends \"policy on\", and the database has checked its condition", "withdrawal without the prepared revision", "withdrawal waits until 5tuple-policy is free", "withdrawal looks at the newest row again"], "policy_on_afterwards": false, "control": {"without": "query ID check", "expect": "policy on"}},
+  {"name": "two opt-ins that saw the same policy", "steps": ["both read the policy", "first prepares", "second finds another token and stops", "first goes on"], "opt_ins_that_succeed_at_most": 1, "record_still_names_the_first": true, "control": {"without": "token check", "expect": "the record names the second preparation, and the first fails"}}],
  "enable":[
-  {"step": 1, "does": "checks that the record is off, the live folder empty, the newest policy off and unique, all seven tables empty, and the clock not behind any of them", "fails_or_stops_here": "refused, nothing changed", "record": "off", "live": "empty", "policy": "off", "allow_store_promote_possible": false},
+  {"step": 1, "does": "checks that the record is off and current, the live folder empty, the admission lock free, the newest policy off and unique, all seven tables empty, and the clock not behind any of them", "fails_or_stops_here": "refused, nothing changed", "record": "off", "live": "empty", "policy": "off", "allow_store_promote_possible": false},
   {"step": 2, "does": "record prepared", "fails_or_stops_here": "not confirmed, run disable", "record": "off or prepared", "live": "empty", "policy": "off", "allow_store_promote_possible": false},
   {"step": 3, "does": "live folder prepared", "fails_or_stops_here": "not confirmed, run disable", "record": "prepared", "live": "empty or prepared", "policy": "off", "allow_store_promote_possible": false},
   {"step": 4, "does": "asks 5tuple-prepared, without a lock", "fails_or_stops_here": "not confirmed, run disable", "record": "prepared", "live": "prepared", "policy": "off", "allow_store_promote_possible": false},
-  {"step": 5, "does": "policy on, only if the rows are still those seen, then reads it back, without a lock", "fails_or_stops_here": "not confirmed, run disable", "record": "prepared", "live": "prepared", "policy": "off or on", "allow_store_promote_possible": false},
+  {"step": 5, "does": "policy on, only if the rows are still those seen, then reads it back and compares revision, start and all three limits, without a lock", "fails_or_stops_here": "not confirmed, run disable", "record": "prepared", "live": "prepared", "policy": "off or on", "allow_store_promote_possible": false},
   {"step": 6, "does": "live folder grant, under the local lock, after looking at token and markers", "fails_or_stops_here": "detail may be active, run disable now", "record": "prepared", "live": "prepared or grant", "policy": "on", "allow_store_promote_possible": false},
-  {"step": 7, "does": "record enabled, under the same lock, then looks for markers again", "fails_or_stops_here": "detail may be active, run disable now", "record": "prepared or enabled", "live": "grant", "policy": "on", "allow_store_promote_possible": true},
+  {"step": 7, "does": "reads the policy back again and compares the same, then record enabled, under the same lock, then looks for markers again", "fails_or_stops_here": "detail may be active, run disable now", "record": "prepared or enabled", "live": "grant", "policy": "on", "allow_store_promote_possible": true},
   {"step": 8, "does": "asks 5tuple-active, without a lock", "fails_or_stops_here": "detail may be active, run disable now", "record": "enabled", "live": "grant", "policy": "on", "allow_store_promote_possible": true}],
  "enable_failures":[
   {"name": "directory sync of step 7 fails after the rename", "expect": "detail may be active, run disable now"},
@@ -70,4 +71,26 @@
   {"name": "stated as new, but a row is stored", "before": "missing", "fails": [], "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "withdrawn", "flag": "-fresh-lab", "rows_in_seven_tables": 1},
   {"name": "stated as new, but a grant is in the live folder", "before": "missing", "fails": [], "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "withdrawn", "flag": "-fresh-lab", "live": "grant that no witness saw"},
   {"name": "stated as new, but an earlier disable was interrupted", "before": "withdrawn", "fails": [], "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "withdrawn", "flag": "-fresh-lab"},
-  {"name": "disable-durable", "command": "disable-durable", "before": "enabled", "fails": [], "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "withdrawn"}]}
+  {"name": "disable-durable", "command": "disable-durable", "before": "enabled", "fails": [], "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "withdrawn"},
+  {"name": "old off restored, answer still held", "before": "off", "fails": [], "off": "older than the last opt-in", "answer": "held", "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "withdrawn", "control": {"without": "off is current and exclusive lock", "expect": "access_fenced and exit_zero"}},
+  {"name": "old off restored, answer was lost", "before": "off", "fails": [], "off": "older than the last opt-in", "answer": "lost", "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "withdrawn", "control": {"without": "off is current and exclusive lock", "expect": "access_fenced and exit_zero"}},
+  {"name": "old off restored, answer was lost, service died", "before": "off", "fails": ["witness"], "off": "older than the last opt-in", "answer": "lost", "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "withdrawn", "control": {"without": "off is current", "expect": "access_fenced and exit_zero"}, "note": "The lock is free, which proves nothing"},
+  {"name": "already off, but the admission lock is held", "before": "off", "fails": [], "off": "current", "answer": "held by a neighbour", "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "off", "control": {"without": "exclusive lock", "expect": "access_fenced and exit_zero"}, "note": "No grant is open. It stays off, and enable refuses while the lock is held"}],
+ "off_rules":{
+  "exclusive lock": "The exclusive admission lock is taken within the drain's 60 s, also if the record is already off. It is held until disable ends",
+  "off is current": "The newest policy is off and unique, and every opt-in in the policy table began before the withdrawal time of the off record. So disable never writes an off that is not later than the last opt-in"},
+ "enable_refusals":[
+  {"name": "off is older than the last opt-in", "when": "step 1", "expect": "refused, nothing changed", "control": {"without": "off is current", "expect": "a new grant although the last one was never drained"}},
+  {"name": "the admission lock is held", "when": "step 1", "expect": "refused, nothing changed"},
+  {"name": "raw limit changed under the same revision", "when": "after step 5", "expect": "not confirmed, run disable", "control": {"without": "comparison of the limits", "expect": "enabled with limits that nobody asked for"}},
+  {"name": "raw limit changed under the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
+  {"name": "hourly limit changed under the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
+  {"name": "daily limit changed under the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
+  {"name": "start changed under the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
+  {"name": "second row with the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
+  {"name": "newer policy", "when": "right before step 7", "expect": "detail may be active, run disable now"}],
+ "drain":[
+  {"name": "at once", "lock_free_after_s": 0, "answer_after_s": 0.1, "confirmed": true, "ends_after_s": 0.1},
+  {"name": "lock free shortly before the end", "lock_free_after_s": 59, "answer_after_s": 0.5, "confirmed": true, "ends_after_s": 59.5},
+  {"name": "lock free shortly before the end, slow answer", "lock_free_after_s": 59.5, "answer_after_s": 0.9, "confirmed": false, "ends_after_s": 60, "control": {"without": "one limit for everything", "expect": "confirmed after 60.4 s"}},
+  {"name": "lock never free", "lock_free_after_s": null, "answer_after_s": null, "confirmed": false, "ends_after_s": 60}]}

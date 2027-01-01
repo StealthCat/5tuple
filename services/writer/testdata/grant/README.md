@@ -2,7 +2,7 @@
 
 Synthetic cases for [issue 171](https://github.com/StealthCat/5tuple/issues/171). All tokens, times and IDs are made up. There are no keys, certificates, addresses or host IDs.
 
-**For disposable labs with synthetic data only.** Test identities are made inside the test and deleted afterwards, also when it fails or is interrupted.
+**For disposable labs with synthetic data only.** Test identities are made inside the test and deleted afterwards, also when it fails or is interrupted. **A hard kill (SIGKILL) skips every cleanup in the program itself.** So a second program, which notices that the first has ended, must delete the keys too, and a test must check that nothing is left.
 
 **A case that is not listed as permitted is refused. If something is uncertain, details stay closed.**
 
@@ -19,7 +19,9 @@ Synthetic cases for [issue 171](https://github.com/StealthCat/5tuple/issues/171)
 
 `control` names one rule to leave out, and what must then go wrong. If it does not, the test proves nothing. `FAILING CONTROL` marks a hole that stays open.
 
-**Tested so far:** a small reference program agrees with every record, identity, place, revision and service case, and every service control fails at the step that is named. Nothing here was run against a product, real folders, TLS or ClickHouse.
+**Tested with this file:** a small reference program agrees with every record, identity, place, revision, time and service case. Every service control fails at the step that is named, **counted from 0**. Small models confirm the controls of the policy races and of the order around a lost answer. This says nothing about a product, TLS or ClickHouse.
+
+**Changed after the [review](https://github.com/StealthCat/5tuple/issues/44#issuecomment-8291990865) of `5783663`:** no expected result of an earlier case. Two controls of `policy_on_races` moved to a situation where they can fail. New are four service cases, the certificate of the service, all time limits, an old `off` record, changed limits, late deletions and early expiry.
 
 ## Record and live folder
 The record keeps format version 1. The live folder holds the same bytes as the record, under the same name `detail.json`.
@@ -33,7 +35,11 @@ The record keeps format version 1. The live folder holds the same bytes as the r
 | `changing` | No longer written | Unknown. It never proves that nothing was allowed |
 
 - **Preparation ID:** the SHA-256 of the whole `prepared` line.
-- **Marker:** a file named `withdrawn-<13 digits>`. It is made by renaming `detail.json`, so its content still names the generation. It counts more than any record. An empty one, or two that disagree, leaves the generation unknown.
+- **Marker:** a file named `withdrawn-<13 digits>`. It counts more than any record.
+  - **If there is a `detail.json`, it is renamed.** So the marker still holds the line, and names the generation.
+  - **If there is none, an empty file is created.** It names no generation.
+  - Two markers that disagree leave the generation unknown. Any other name that starts with `withdrawn-` means a damaged folder: nothing is allowed.
+- **`off` is current** only if every opt-in in the policy table began before its withdrawal time, and the newest policy is off and unique. An older one proves nothing, see `off_rules` in `commands-v2.json`.
 - **Empty live folder:** nothing in it but `admission.lock`.
 
 ## Roles
@@ -50,6 +56,7 @@ One service, `grant:9443`, on the existing internal network. TLS 1.3 only, no se
 
 - **Each role has its own issuer.** Issuer, name and question are checked together. The certificate comes directly from that issuer, has exactly that one name, and serves only clients.
 - **Each client has its own read-only folder** with `cert`, `key` and `server_ca`, read for every question. Without it, only the question fails.
+- **Every client checks the service** in the same way: directly from the issuer in `server_ca`, exactly the one DNS name `grant`, for servers only, and valid now. See `server_identities`.
 - **The service** has `cert` and `key` in `/run/grant-server`, and one file with one issuer per role. It reads them once, at the start. A role without a valid file is refused. If two roles share an issuer, the service does not start.
 - **16 places in all,** without borrowing or waiting. A connection moves from "not identified" to its role in one step, or is closed. A completion uses its own connection and needs no further place.
 
@@ -64,9 +71,11 @@ One service, `grant:9443`, on the existing internal network. TLS 1.3 only, no se
 | `5tuple-store` | `5tuple-storing` | Generation |
 | `5tuple-promote` | `5tuple-promoting` | Generation |
 
-- **An answer counts only** if it has exactly these bytes, followed by the orderly end of the stream, within 1 second from the start of the name lookup.
+- **An answer counts only** if it has exactly these bytes, followed by the orderly end of the stream. **All of it together has 1 second,** from the start of the name lookup, or less if the caller has less. The service's own limits never extend that.
 - **Everything else means no.** A refusal is the end of the stream without any bytes. There is no retry inside a question and no stored answer.
 - **These answers need no completion** and cannot block the drain. Only the API's answers can.
+- **Revisions:** `wire-v1.json` still says which numbers can be read, up to 2^64 - 1. But only 1 to 2^63 - 1 may ever be allowed, by the service and by the API. See `api_revisions`.
+- **The API has 45 seconds** from admission, which is before the files are read, until its completion has arrived. Bytes do not extend that, and no other limit of the API gets longer because of it. After that the answer counts as lost, and a later completion changes nothing.
 
 ## Service
 The rules are in `service-v2.json`. In short, it answers for a grant only if it has seen everything from the start:
@@ -82,7 +91,7 @@ The rules are in `service-v2.json`. In short, it answers for a grant only if it 
 |---|---|
 | `start s`, `kill s`, `see s` | The service starts, ends abruptly, or looks again. Without the lock on the folder, `see` is a new try to start |
 | `asleep s` | It looks only when it is asked |
-| `record …`, `live …` | The file now holds this line. `live empty` also removes markers, `live marker` turns the file into one |
+| `record …`, `live …` | The file now holds this line. `live …` also removes markers, `live marker` turns the file into one. **Only `live beside A` leaves the marker,** and writes grant A next to it |
 | `lock`, `unlock` | `disable` tries to get the exclusive admission lock, or releases it |
 | `allow s x`, `complete x`, `lose x`, `complete-wrong x` | An API answer named `x` goes out, and how it ends |
 | `allow-slow s x`, `answer x` | The service has read the files, and sends the answer only later |
@@ -91,21 +100,32 @@ The rules are in `service-v2.json`. In short, it answers for a grant only if it 
 | `copy s` | A second environment with its own copies and its own service. `copy` at the end: only there |
 | `foreign-owner` | A neighbour holds the lock on the live folder |
 
-**An API answer that did not end with its own completion** keeps the admission lock until the service exits. Its place becomes free.
+**An API answer that did not end with its own completion** keeps the admission lock until the service exits. Its place becomes free, **in this order:**
+1. The first lost answer's lock becomes the latch.
+2. The lock of every later one is closed.
+3. The place is free.
+
+So 10,000 losses leave one descriptor and no task, and nobody gets the exclusive lock in between. Only the end of the process clears the latch: no completion, withdrawal or new opt-in does.
+
+**Every descriptor of the service is close-on-exec,** or a child process would keep its lock after it is gone.
 
 ## `enable` and `disable`
-- **`enable` holds no lock while it asks,** and never goes on after a failure. From step 6 on, every failure is reported as "detail may be active".
+- **`enable` holds no lock while it asks the service,** and never goes on after a failure. It compares revision, start and all three limits with the database after step 5 and once more right before step 7. From step 6 on, every failure is reported as "detail may be active".
 - **The highest revision of an opt-in is 2^63 - 1.** So a withdrawal always has a higher one left.
 - **`disable` closes first:** the marker in the live folder needs no lock. Then it waits at most 1 second for the record lock, or puts a marker there too. Only after that does it read keys, or use the database or the service.
-- **Drain:** at most 60 seconds for the exclusive lock on `admission.lock`, then one question. Afterwards it checks again that the withdrawal, the generation and the lock file are still the same.
+- **Drain: 60 seconds for everything together:** the exclusive lock on `admission.lock`, one question, and the check that the withdrawal, the generation and the lock file are still the same.
+- **Already off:** `disable` still takes that lock, within the same 60 seconds, and looks whether `off` is current. If it is older than the last opt-in, `access_fenced` is false, and the record becomes `withdrawn` without a generation. A free lock alone proves nothing, because the service may have died.
 - **The marker in the live folder is volatile,** so `request_recorded` stays false if nothing could be written to the record's folder.
-- **`-fresh-lab`:** only for a test harness that has just made all folders and the database itself. It replaces nothing but the drain of a grant that never existed, and only if record, live folder, policy and all seven tables are empty.
+- **`-fresh-lab`:** only for a test harness that has just made all folders and the database itself. It replaces nothing but the drain of a grant that never existed, and only if record, live folder, policy and all seven tables are empty. **The flag and the empty contents prove nothing:** a restored, empty target looks the same. The evidence is that the harness made them, so nobody else may use the flag, and it is no way out of a failed recovery.
 - **`disable-durable`** has neither the live folder nor keys. It never confirms the fence and always ends with an error.
 
 ## Writes
 - **The writer belongs to one generation** from its start to its end. If the record names another one, the writer ends, and its queue with it.
-- **Each insert carries the policy condition:** the newest revision is unique, on, and the one of this generation.
+- **Its first 60 seconds:** it reads and drops everything from its first permission on. It never pauses, because then old rows would wait in the socket.
+- **Each insert carries the policy condition:** the newest revision is unique, on, and the one of this generation, with its start and its three limits.
+- **Every other statement that changes rows cannot carry a condition.** A free query ID does not help against one that has not been sent yet. So it runs in a database session that ends after 5 seconds without use, and the database refuses it afterwards. New rows come after 60 seconds at the earliest. See `deletion_session` and `late_deletions`.
 - **`maintain` deletes first.** It asks before each statement that moves or adds rows, and never for expiry.
+- **Expiry is 5 minutes early in every table,** also for rows that were never promoted or counted, and also without the service.
 - **A purge is verified** only after the policy is off, all three query IDs were free, the seven tables were emptied, all of that twice, and a final count of 0.
 
 ## Not covered
