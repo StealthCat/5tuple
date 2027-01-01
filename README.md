@@ -42,7 +42,7 @@ The [viewer guide](dashboard/README.md) explains how the calculations work and h
 
 5Tuple is in development. The [collector](collector/README.md) and offline viewer support a single-gateway pilot. By default the collector writes aggregate counts. Review the [privacy boundaries](docs/architecture/privacy.md) and [pilot runbook](docs/pilot.md) before collecting traffic. Detailed storage is off by default.
 
-The [service-backed overview](dashboard/pages/overview/README.md) and [flow explorer](dashboard/pages/flows/README.md) are separate from this demo. The explorer requires an authorized session and an API with flow detail available. Follow the [roadmap](https://github.com/StealthCat/5tuple/issues/1) for integration and release progress.
+On a running service, [sign in to 5Tuple](dashboard/account/live/README.md) to open the [network overview](dashboard/pages/overview/README.md). Choose **Account** to check your role and session expiry or sign out. The [flow explorer](dashboard/pages/flows/README.md) requires permission to view flow detail and an API that provides it. Follow the [roadmap](https://github.com/StealthCat/5tuple/issues/1) for integration and release progress.
 
 ## Development
 

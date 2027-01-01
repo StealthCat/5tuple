@@ -8,7 +8,11 @@ const SOURCE = '0'.repeat(31) + '1', ADMIN = ['synthetic-admin', 'synthetic admi
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 const until = async (check, what) => { for (let i = 0; i < 300; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 50)); } throw new Error('Timed out: ' + what); };
 const free = () => new Promise(done => { const s = net.createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => done(port)); }); });
-let api, front, browser;
+// The API takes no query, so nothing private can end up in an address. Looks at the raw request target, because a parsed path has lost its query.
+const hasQuery = target => target.includes('?');
+// Whole origins, because https://127.0.0.1:1234 is also the start of https://127.0.0.1:12345.
+const watch = (page, origin, problems) => page.on('request', q => new URL(q.url()).origin === origin || problems.push('request elsewhere'));
+let api, front, browser, queried = false; // only whether, never what
 const stop = () => new Promise(done => { if (!api || api.exitCode !== null || api.signalCode) return done(); api.once('exit', done); api.kill(); });
 
 (async () => {
@@ -31,6 +35,7 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   front = https.createServer({ key: fs.readFileSync(at('key')), cert: ca }, (q, r) => {
     const u = new URL(q.url, ORIGIN);
     if (u.pathname.startsWith('/api/')) {
+      if (hasQuery(q.url)) { queried = true; q.resume(); r.writeHead(400); return r.end(); } // neither forwarded nor recorded
       const up = https.request({ host: '127.0.0.1', port: inner, path: q.url, method: q.method, headers: q.headers, ca }, a => { seen.push([q.method, u.pathname, a.statusCode]); r.writeHead(a.statusCode, a.headers); a.pipe(r); });
       up.on('error', () => { if (!r.headersSent) r.writeHead(502); r.end(); }); return q.pipe(up);
     }
@@ -43,7 +48,7 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   browser = await chromium.launch();
   const problems = [], SHELL = ORIGIN + '/shell/live.html', LIVE = ORIGIN + '/account/live/index.html';
   async function profile() {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } }), open = async url => { const p = await context.newPage(); p.on('pageerror', e => problems.push(e.message)); p.on('console', m => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && problems.push(m.text())); p.on('request', q => q.url().startsWith(ORIGIN) || problems.push('request elsewhere')); await p.goto(url); return p; };
+    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } }), open = async url => { const p = await context.newPage(); p.on('pageerror', e => problems.push(e.message)); p.on('console', m => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && problems.push(m.text())); watch(p, ORIGIN, problems); await p.goto(url); return p; };
     return { context, open };
   }
   const title = (p, s) => until(async () => await p.locator('#title').innerText().catch(() => '') === s, 'title ' + s), says = (p, re) => until(async () => re.test(await p.locator('main').innerText().catch(() => '')), re);
@@ -52,6 +57,12 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   async function signIn(p, [name, password]) { await title(p, 'Sign in'); await p.fill('#username', name); await p.fill('#password', password); await p.press('#password', 'Enter'); }
   const ranking = { range: { from_utc: new Date(now - 3600000).toISOString().replace('.000', ''), to_utc: new Date(now).toISOString().replace('.000', '') }, dimension: 'protocol' };
   const step = s => console.log('ok  ' + s);
+
+  // Both safeguards must notice what they are for. The second page is answered here, so nothing leaves for the other port.
+  const c = await profile(), control = await c.open(ORIGIN + '/nothing-here'), noticed = [];
+  for (const target of ['/api/session?synthetic=1', '/api/session?']) { queried = false; assert.equal(await ask(control, target), 400); assert.ok(queried, 'query'); } assert.equal(seen.length, 0); queried = false;
+  const fake = await c.context.newPage(); watch(fake, 'https://127.0.0.1:1234', noticed); await fake.route('**/*', q => new URL(q.request().url()).port === '1234' ? q.fulfill({ contentType: 'text/html', body: '' }) : q.abort());
+  await fake.goto('https://127.0.0.1:1234/'); assert.equal(noticed.length, 0); await fake.evaluate(() => fetch('https://127.0.0.1:12345/').catch(() => {})); assert.equal(noticed.length, 1); await c.context.close();
 
   // The offline demo on the same origin stays apart: no request, no session.
   const d = await profile(), demo = await d.open(ORIGIN + '/account/index.html'); await demo.fill('#username', 'alex'); await demo.fill('#password', 'synthetic-demo-only'); await demo.press('#password', 'Enter'); await demo.locator('#private').waitFor();
@@ -89,6 +100,18 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   await va.click('#leave'); await says(va, /You are signed out/); await until(async () => /Sign in/.test(await viewer.locator('#overview').innerText().catch(() => '')) && !/\d[\d,]{3,}/.test(await viewer.innerText('#overview')), 'other tab to clear');
   step('another tab of the same browser clears too');
 
+  // A person's own click moves the idle end at the service. Looking, reloading and script events do not. The absolute end stays.
+  const times = p => p.evaluate(async () => { const s = await (await fetch('/api/session')).json(); return [s.idle_ends_utc, s.ends_utc]; }), acts = () => seen.filter(([m, p]) => m === 'POST' && p === '/api/session/activity').length;
+  await signIn(va, VIEWER); await va.waitForURL(SHELL + '**'); await loaded(va); const began = await times(va), sent = acts(); await va.waitForTimeout(1100);
+  await va.evaluate(() => { document.getElementById('toggle').click(); document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); dispatchEvent(new PopStateEvent('popstate')); }); await va.reload(); await loaded(va); assert.deepEqual([await times(va), acts()], [began, sent]);
+  await va.click('#toggle'); await until(() => acts() === sent + 1, 'activity'); for (let i = 0; i < 5; i++) await va.click('#toggle'); const after = await times(va); assert.ok(Date.parse(after[0]) > Date.parse(began[0])); assert.equal(after[1], began[1]); assert.equal(acts(), sent + 1);
+  step('only a click extends the session, once, and never its absolute end');
+
+  // An ended session is found by the next click, although the paused page asks for nothing itself.
+  await va.reload(); await loaded(va); if (await va.innerText('#toggle') === 'Pause') { await va.evaluate(() => document.getElementById('toggle').click()); await loaded(va); } await stop(); await start(); assert.match(await va.innerText('#overview'), /\d[\d,]{3,}/);
+  await va.keyboard.press('Shift'); await says(va, /Sign in/); assert.doesNotMatch(await va.innerText('main'), /\d[\d,]{3,}/); await va.goto(LIVE);
+  step('a session that ended at the service clears the live page');
+
   // Sessions live in memory: a restart ends them. Then the service is away.
   await signIn(va, VIEWER); await va.waitForURL(SHELL + '**'); await loaded(va); await stop(); await start(); const ended = await b.open(LIVE); await title(ended, 'Sign in'); await va.reload(); await says(va, /Sign in/);
   await stop(); await ended.reload(); await says(ended, /not available/); await start(); await ended.click('#again'); await title(ended, 'Sign in');
@@ -97,6 +120,6 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   await signIn(ended, VIEWER); await says(ended, /Too many attempts\. Try again in/); assert.ok(await ended.isDisabled('#submit'));
   step('throttled by the real service');
   for (const c of [a, b]) for (const p of c.context.pages()) { assert.doesNotMatch(p.url(), /synthetic|password/); assert.deepEqual(await p.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]); }
-  assert.deepEqual(problems, []); assert.ok(seen.every(([, p]) => !p.includes('?')));
+  assert.deepEqual(problems, []); assert.ok(!queried, 'a query reached the API address');
   console.log('Live sign-in works against the real service. ' + seen.length + ' API requests.');
 })().catch(e => { console.error(e); process.exitCode = 1; }).finally(async () => { await browser?.close(); front?.closeAllConnections(); front?.close(); await stop(); fs.rmSync(tmp, { recursive: true, force: true }); });

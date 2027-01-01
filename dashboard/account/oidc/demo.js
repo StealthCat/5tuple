@@ -10,7 +10,7 @@ const title = byId('title');
 const notice = byId('notice');
 
 function render(message = '', signedIn = false) {
-  title.textContent = signedIn ? 'Signed in as a viewer' : 'Sign in to FlowWatch';
+  title.textContent = signedIn ? 'Signed in as a viewer' : 'Sign in to 5Tuple';
   end.hidden = !signedIn;
   scenario.disabled = signedIn;
   local.hidden = byId('help').hidden = signedIn;
@@ -26,7 +26,7 @@ scenario.value = 'off';
 scenario.addEventListener('change', () => render());
 managed.addEventListener('click', () => {
   if (scenario.value === 'viewer') {
-    render('You can view traffic summaries. Signing out here ends only your FlowWatch session.', true);
+    render('You can view traffic summaries. Signing out here ends only your 5Tuple session.', true);
     title.focus();
   } else {
     render(scenario.value === 'outage'

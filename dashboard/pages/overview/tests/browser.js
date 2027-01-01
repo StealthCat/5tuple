@@ -51,6 +51,8 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         const f = path.join(root, url.pathname);
         return fs.existsSync(f) ? route.fulfill({ contentType: TYPES[path.extname(f)], body: fs.readFileSync(f) }) : route.fulfill({ status: 404 });
       }
+      // The live shell reports a person's own clicks and keys, and looks at the session. Exactly these requests, and only there.
+      if (['POST /api/session/activity', 'GET /api/session'].includes(request.method() + ' ' + url.pathname + url.search) && !request.postData() && page.url().startsWith(LIVE)) return route.fulfill({ json: { name: 'synthetic-viewer', role: 'viewer', permissions: ['read_summary'], idle_ends_utc: '2026-12-02T02:00:00Z', ends_utc: '2026-12-02T02:00:00Z' } });
       const op = url.pathname.slice('/api/v1/'.length), body = request.postDataJSON(), shift = api.minutes * MIN;
       if (url.search || request.method() !== (body ? 'POST' : 'GET')) api.problems.push('unexpected request form');
       api.calls.push({ op, body });
@@ -414,6 +416,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         if (update && width === 1280 && scenario === 'healthy') {
           for (const colorScheme of ['light', 'dark']) {
             const s = await open({ url: LIVE, colorScheme });
+            await s.page.evaluate(() => FlowUI.setTheme('system'));
+            assert.equal(await s.page.evaluate(() => getComputedStyle(document.body).backgroundColor),
+              colorScheme === 'light' ? 'rgb(243, 246, 246)' : 'rgb(8, 19, 39)');
             await shoot(s.page, colorScheme === 'light' ? 'live-shell' : 'live-shell-dark');
           }
         }
