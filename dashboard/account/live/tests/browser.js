@@ -131,7 +131,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       }
     },
     'live shell: every sign-in and account link leads to this page': async open => {
-      for (const view of ['overview', 'investigate', 'collector', 'alerts']) {
+      for (const view of ['overview', 'investigate', 'devices', 'collector', 'alerts']) {
         const t = await open({ live: true, url: SHELL + '#page=' + view }); await t.shown(t.page, /Sign in/);
         const hrefs = await t.page.getByRole('link', { name: /Sign in|Account/, includeHidden: true }).evaluateAll(all => all.map(a => a.href)); assert.ok(hrefs.length >= 2); assert.ok(hrefs.every(h => h === PAGE));
         await t.page.locator(view === 'investigate' ? '.fw-header' : 'main').getByRole('link', { name: view === 'investigate' ? 'Account' : 'Sign in' }).click(); await t.page.waitForURL(PAGE); await t.title('Sign in');
@@ -145,17 +145,17 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const [a, b] = [await phone.page.locator('.account').boundingBox(), await phone.page.locator('#source').boundingBox()]; assert.ok(a.height >= 40 && (b.x - a.x - a.width >= 8 || b.y >= a.y + a.height), 'targets apart'); if (update) for (const [name, size] of [['live-shell-phone', { width: 390, height: 844 }], ['live-shell-desktop', { width: 1280, height: 900 }]]) { await phone.page.setViewportSize(size); await pause(300); await phone.page.screenshot({ path: path.join(shots, name + '.png') }); }
     },
     'live shell: sign-out in another tab clears everything at once, whatever is still on its way': async open => {
-      for (const view of ['overview', 'investigate', 'collector', 'alerts']) {
+      for (const view of ['overview', 'investigate', 'devices', 'collector', 'alerts']) {
         const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); await p.click('#settings'); const themes = await p.locator('#theme option').evaluateAll(all => all.map(o => o.value)); assert.equal(themes.length, 4); await p.selectOption('#theme', 'oxblood'); await p.keyboard.press('Escape'); const look = () => p.evaluate(() => [document.documentElement.dataset.theme, document.getElementById('theme').value]), chosen = await look(); assert.equal(chosen[1], 'oxblood');
         const range = { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }; assert.ok(await p.evaluate(range => FlowLive.investigate({ range, filter: { address: ['192.0.2.14'] } }), range)); await t.shown(p, /observed records/);
-        if (view !== 'investigate') { await p.click('.fw-nav [data-page="' + view + '"]'); await t.shown(p, { overview: PRIVATE, collector: /datagrams/, alerts: /Source 0001/ }[view]); }
+        if (view !== 'investigate') { await p.click('.fw-nav [data-page="' + view + '"]'); await t.shown(p, { overview: PRIVATE, devices: /192\.0\.2/, collector: /datagrams/, alerts: /Source 0001/ }[view]); }
         const account = await t.open(PAGE); await until(async () => await account.innerText('#title') === 'Signed in', 'account');
         // A read with private data is held, and so is the page that comes after, so what is left of this one can be seen.
         let held = []; t.service.edit = (m, path, body) => path === '/api/alerts' ? new Promise(go => held.push(() => go([200, alertService('admin').list()]))) : path.startsWith('/api/v1/') ? new Promise(go => held.push(() => go([200, reads(path, body, t.service.now)]))) : undefined;
         await p.click('#toggle'); await p.click('#range'); await p.click('#picker [type=submit]'); if (view === 'alerts') await p.click('[data-key=refresh]'); await until(() => held.length, 'read on its way'); await p.click('#range');
         let next, first = true; await p.route(SHELL + '**', route => { if (!first) return route.fallback(); first = false; return new Promise(go => { next = () => { go(); return route.fallback(); }; }); }); const was = await p.evaluate(() => {
           window.before = true; const c = new BroadcastChannel('test'); // how the old page says what it still holds
-          c.onmessage = e => { if (e.data !== 'look') return; const dialogs = document.querySelectorAll('dialog[open]').length; dispatchEvent(new PopStateEvent('popstate')); const drill = FlowLive.investigate({ range: { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }, filter: {} }); c.postMessage([document.documentElement.outerHTML, FlowLive.handoff.get().filter, dialogs, [...document.querySelectorAll('#overview, #flows, #health, #alerts')].every(n => n.hidden), window.before, drill]); };
+          c.onmessage = e => { if (e.data !== 'look') return; const dialogs = document.querySelectorAll('dialog[open]').length; dispatchEvent(new PopStateEvent('popstate')); const drill = FlowLive.investigate({ range: { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }, filter: {} }); c.postMessage([document.documentElement.outerHTML, FlowLive.handoff.get().filter, dialogs, [...document.querySelectorAll('#overview, #flows, #devices, #health, #alerts')].every(n => n.hidden), window.before, drill]); };
           return FlowLive.handoff.get().filter.address?.[0];
         }); assert.equal(was, '192.0.2.14');
         await account.bringToFront(); await account.click('#leave'); await until(async () => /You are signed out/.test(await account.innerText('body')), 'signed out'); await until(() => next, 'reload');
@@ -187,7 +187,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     },
     'live shell: a paused page nobody is at clears itself when the session ends': async open => {
       const range = { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' };
-      for (const view of ['overview', 'investigate', 'collector']) {
+      for (const view of ['overview', 'investigate', 'devices', 'collector']) {
         const t = await open({ live: true, url: SHELL + '#page=' + view, signedIn: true }), p = t.page; await t.shown(p, view === 'collector' ? /datagrams/ : view === 'investigate' ? /observed records/ : PRIVATE);
         await p.evaluate(() => document.getElementById('toggle').click()); if (view === 'investigate') { await p.evaluate(range => FlowLive.investigate({ range, filter: { address: ['192.0.2.14'] } }), range); await t.shown(p, /192\.0\.2/); }
         await p.evaluate(() => { window.before = true; }); await t.pass(120); t.service.edit = (m, path) => m === 'GET' && path === '/api/session' ? 'down' : undefined; await t.pass(65); t.service.edit = undefined; // not reaching the service proves nothing
@@ -237,6 +237,15 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         const t = await open({ live: true, url: SHELL, signedIn: true, edit: (m, path) => path.startsWith('/api/session') ? 'down' : undefined }), p = t.page; t.service.idle = T0 + 7200000; await t.shown(p, PRIVATE); await p.evaluate(() => { window.before = true; }); if (reads === 'fail') t.service.edit = () => 'down';
         await t.pass(15 * 60, 10); await p.keyboard.press('Shift'); await p.evaluate(go => { if (go) location.hash = location.hash.replace('minutes=60', 'minutes=15'); document.dispatchEvent(new Event('resume')); }, reads === 'work'); await t.pass(14 * 60, 10); await t.shown(p, PRIVATE); const acts = t.acts(); assert.equal(acts, 1); // sent, but never confirmed, so it moves nothing
         await t.pass(75, 5); await closed(t); await t.pass(95); await closed(t); assert.equal(t.acts(), acts);
+      }
+    },
+    'live shell: addresses on the page or on their way are gone when the session ends': async open => {
+      for (const reading of [false, true]) {
+        const t = await open({ live: true, url: SHELL + '#page=devices', signedIn: true }), p = t.page, toggle = () => p.evaluate(() => document.getElementById('toggle').click()), held = []; await t.shown(p, /192\.0\.2/);
+        await p.evaluate(() => { window.before = true; }); await toggle(); await t.pass(29 * 60 + 25, 10); await t.shown(p, /192\.0\.2/);
+        t.service.edit = (m, path, body) => path.startsWith('/api/session') ? 'down' : path === '/api/v1/rankings/query' ? new Promise(go => held.push(() => go([200, reads(path, body, t.service.now)]))) : undefined;
+        if (reading) { await toggle(); await until(() => held.length, 'read on its way'); } t.service.edit = () => 'down'; await t.pass(25); await closed(t);
+        held.forEach(go => go()); await pause(100); await p.evaluate(() => dispatchEvent(new PopStateEvent('popstate'))); await pause(50); await closed(t); assert.ok(await p.evaluate(() => document.getElementById('devices').hidden)); assert.equal(t.acts(), 0);
       }
     },
     'live shell: an older answer never replaces a newer end': async open => {
