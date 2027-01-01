@@ -54,14 +54,23 @@ const FlowProtocolsPage = (() => {
         const link = kind === 'signed_out' && links.signin ? Object.assign(el('a', 'fw-button', 'Sign in'), { href: links.signin }) : '';
         return message(kind === 'signed_out' ? 'Signed out' : 'No access', FAIL[kind], link);
       }
-      message(title, FAIL[kind] ?? FAIL.broken, button('Try again', renew));
+      message(title, FAIL[kind] ?? FAIL.broken, button('Try again', renew, 'fw-button pp-retry'));
     }
 
     // Asks again. While the shell follows live data, that means the newest range. The filter stays.
     async function renew() {
       if (request.live) request.range = latest;
+      await reload('.pp-refresh');
+    }
+    /* Loading removes the control that someone just used. Focus goes to its replacement, or to what the page shows instead,
+       but only for the request that is still shown, and only if nobody used anything else in the meantime. */
+    async function reload(control) {
+      const mine = request, moved = new AbortController(), { signal } = moved, away = () => moved.abort();
+      for (const type of ['focusin', 'pointerdown']) document.addEventListener(type, away, { signal, capture: true });
       await load();
-      if (document.activeElement === document.body) body.querySelector('.pp-refresh')?.focus(); // the pressed button is gone
+      const left = signal.aborted || request !== mine || main.busy || document.activeElement !== document.body;
+      away();
+      if (!left) for (const at of [control, '.pp-refresh', '.pp-retry', '#pp-measure', '.fw-empty h2']) { const n = body.querySelector(at); if (n) { if (n.tagName === 'H2') n.tabIndex = -1; n.focus(); return; } }
     }
     // What the page is about, also when there is nothing to list.
     function scope() {
@@ -126,7 +135,7 @@ const FlowProtocolsPage = (() => {
       const choice = el('select', 'fw-input'), field = el('div', 'fw-field pp-measure', el('label', '', 'Show'), choice);
       choice.id = 'pp-measure'; field.firstChild.htmlFor = choice.id;
       for (const [v, t] of [['records', 'Records'], ['bytes', 'Bytes'], ['packets', 'Packets']]) choice.add(new Option(t, v, false, v === measure));
-      choice.onchange = async () => { measure = choice.value; await load(); document.getElementById('pp-measure')?.focus(); };
+      choice.onchange = () => { measure = choice.value; return reload('#pp-measure'); };
 
       const left = el('section', 'fw-card', el('h2', '', 'Protocols'), el('p', 'fw-muted', F.count(whole.records) + ' records' + (measure === 'records' ? '' : ', ' + show(whole, measure) + ' from ' + F.count(whole[measure].reported) + ' that report it') + '. Each counts once.'));
       left.append(el('ol', 'pp-list', ...p.items.map(i => line({ protocol: i.key }, [P.protocolName(i.key)], i.totals, i.totals.records, whole)),

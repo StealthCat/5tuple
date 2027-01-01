@@ -130,6 +130,27 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const l = await open({}, {}, () => { window.held = []; start({ before: (op, b, n, real) => op === 'rankings' ? new Promise(done => held.push(() => done(real()))) : undefined }); }); await until(() => l.p.evaluate(() => held.length > 0), 'lists held'); await revoke({ can: 'disabled' })(l); await l.p.evaluate(() => { fake.api.status = null; held.forEach(f => f()); }); await new Promise(r => setTimeout(r, 150)); assert.match(await l.text(), /switched off/); assert.equal(await l.p.evaluate(() => held.length), 1, 'asks nothing more');
       const g = await open(); await g.p.evaluate(() => { page.leave(); window.k = fake.log.length; return page.revalidate(); }); assert.equal(await g.p.evaluate(() => fake.log.length - k), 0, 'not when hidden');
     },
+    'after a retry or another measure focus is on something useful, and never taken from someone': async open => {
+      const at = t => t.p.evaluate(() => { const e = document.activeElement; return e.id || e.textContent.trim().slice(0, 40) || e.tagName; }), says = (t, re) => until(async () => re.test(await t.text()), String(re));
+      // mode: what the service does next. 'hold' keeps the answer until release().
+      const setup = o => { window.mode = ''; window.held = []; const no = { ok: false, kind: 'unavailable' }; const r = start({ ...o, before: (op, b, n, real) => mode === op ? no : mode === 'hold' && op === 'rankings' ? new Promise(done => held.push(() => done(real()))) : undefined });
+        const status = fake.api.status; fake.api.status = s => mode === 'status' ? Promise.resolve(no) : status(s); window.release = () => { mode = ''; held.splice(0).forEach(f => f()); }; return r; };
+      const mode = (t, m) => t.p.evaluate(m => { window.mode = m; }, m), held = t => until(() => t.p.evaluate(() => window.held.length > 0), 'held'), rest = () => new Promise(r => setTimeout(r, 120));
+      const retry = async t => { await t.p.focus('.pp-retry'); await t.p.keyboard.press('Enter'); }, refuse = async t => { await mode(t, 'rankings'); await t.p.selectOption('#pp-measure', 'bytes'); await says(t, /could not be loaded/); };
+      for (const failing of ['status', 'rankings']) for (const live of [false, true]) {
+        const t = await open({ live }, {}, setup); await mode(t, failing); await t.p.focus('#pp-measure'); await t.p.selectOption('#pp-measure', 'bytes'); await says(t, /Please try again later/); assert.equal(await at(t), 'Try again', 'after a failure');
+        await t.p.evaluate(() => { document.querySelector('.pp-retry').dataset.old = '1'; }); await retry(t); await until(() => t.p.evaluate(() => !!document.querySelector('.pp-retry:not([data-old])')), 'another failure'); assert.equal(await at(t), 'Try again', 'after another');
+        await mode(t, ''); await retry(t); await says(t, /Each counts once/); assert.equal(await at(t), live ? 'Refresh' : 'pp-measure', 'after success');
+      }
+      const none = await open({}, {}, setup); await refuse(none); await none.p.evaluate(() => { mode = ''; const real = fake.api.rankings, zero = FlowFixtures.service([]); fake.api.rankings = zero.api.rankings; }); await retry(none); await says(none, /No records observed/); assert.equal(await at(none), 'No records observed');
+      // Moved on while the answer was on its way: to a control, by a click on plain text, to another page, or out of the session.
+      for (const how of ['retry', 'measure']) for (const [move, left] of [['focus', 'elsewhere'], ['back', 'BODY'], ['click', 'BODY'], ['leave', 'BODY'], ['clear', 'BODY'], ['range', 'BODY']]) {
+        const t = await open({}, {}, setup), p = t.p; await p.evaluate(() => { const b = document.createElement('button'); b.id = 'elsewhere'; b.textContent = 'x'; document.body.prepend(b); });
+        if (how === 'retry') { await refuse(t); await mode(t, 'hold'); await retry(t); } else { await mode(t, 'hold'); await p.focus('#pp-measure'); await p.selectOption('#pp-measure', 'bytes'); } await held(t);
+        if (move === 'focus') await p.focus('#elsewhere'); if (move === 'back') await p.evaluate(() => { const b = document.getElementById('elsewhere'); b.focus(); b.blur(); }); if (move === 'click') await p.mouse.click(1275, 5); if (move === 'leave') await p.evaluate(() => page.leave()); if (move === 'clear') await p.evaluate(() => handoff.clear()); if (move === 'range') await p.evaluate(() => { page.draw({ minutes: 30, end: end - 1 }, end - 1); });
+        await p.evaluate(() => release()); if (['focus', 'back', 'click', 'range'].includes(move)) await says(t, /Each counts once|No records/); await rest(); assert.equal((await at(t)).startsWith(left) || left === 'BODY' && await p.evaluate(() => document.activeElement === document.body), true, how + ', then ' + move + ': ' + await at(t));
+      }
+    },
     'keyboard, and layout from 320 px in every theme': async open => {
       const seen = new Set();
       for (const [width, theme, name] of [[1280, 'light', 'desktop-light'], [1280, 'dark', 'desktop-dark'], [390, 'light', 'phone-light'], [320, 'dark'], [320, 'oxblood']]) {
