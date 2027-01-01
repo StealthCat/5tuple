@@ -54,7 +54,7 @@ module.exports = async ({ browser, only, shots }) => {
       await t.pick([6, 443]); const n = t.asked().length, detail = await p.innerText('.pp-detail'); await t.pass(185); assert.equal(t.asked().length, n, 'time alone asks nothing'); assert.equal(await p.innerText('.pp-detail'), detail); assert.match(await p.innerText('#period'), /^Paused · 1 Dec 2026, 13:00–14:00/);
       const count = (await p.innerText('.pp-open')).match(/\d+/)[0]; await p.click('.pp-open'); await p.locator('.flow-message', { hasText: 'observed records' }).waitFor(); assert.match(await p.innerText('.flow-message'), new RegExp('^' + count + ' observed records'), 'same total in the explorer');
       const flow = t.s.calls.filter(c => c.at === '/api/v1/flows/query')[0].body; assert.equal(ranges([{ body: flow }])[0], HOUR); assert.deepEqual(flow.filter, { protocol: [6], dst_port: [443] }); assert.match(p.url(), /page=investigate.*end=\d{8}/); assert.doesNotMatch(p.url(), /443|192\./);
-      await p.goBack(); await t.says(/27 records/); assert.match(p.url(), new RegExp('page=protocols' + FIXED.replace(/[&]/g, '&') + '$')); assert.deepEqual(await t.filter(), {}); assert.equal(ranges(t.asked().slice(-3))[0], HOUR);
+      await p.goBack(); await t.says(/27 records/); assert.match(p.url(), new RegExp('page=protocols' + FIXED + '$')); assert.deepEqual(await t.filter(), {}); assert.equal(ranges(t.asked().slice(-3))[0], HOUR);
     },
     'pausing and resuming: the window in the header is the one that is read': async open => {
       const t = await open(), p = t.p; await t.says(/27 records/); await t.pass(65); await p.click('#toggle'); await until(async () => /^Paused/.test(await p.innerText('#period')), 'paused');
