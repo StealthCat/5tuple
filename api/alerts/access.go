@@ -1,7 +1,6 @@
-// Package session connects the alert inbox to the #19 sign-in service and the #21 summary history.
-// It is a module of its own so that the inbox never imports the API. The adapters are ready to move
-// into the API module when its entry point registers the routes.
-package session
+// Package alerts connects the alert inbox to local sign-in, the summary history and a state file.
+// It starts only with a rules file and a state file, sends nothing, and never reads flow details.
+package alerts
 
 import (
 	"context"

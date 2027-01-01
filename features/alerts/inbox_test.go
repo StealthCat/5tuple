@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/StealthCat/FlowWatch/features/alerts/internal/scene"
+	"github.com/StealthCat/FlowWatch/features/alerts/scene"
 	"github.com/StealthCat/FlowWatch/services/alerts"
 )
 
@@ -107,9 +107,13 @@ func setup(t testing.TB, now time.Time, rules ...Rule) *lab {
 	must(t, err)
 	n := 0
 	l.s.newID = func() string { n++; return id(0xe0 + n) }
+	l.mount()
+	return l
+}
+
+func (l *lab) mount() {
 	l.h = http.NewServeMux()
 	l.s.Register(l.h)
-	return l
 }
 
 func (l *lab) request(who, method, path string, body any) *http.Request {
