@@ -17,6 +17,11 @@ nav a { gap: 9px; }
   .fw-header__tools + .fw-nav { width: 100%; column-gap: clamp(8px, 1.2vw, 22px); }
   .fw-header__tools + .fw-nav a { min-height: 48px; }
 }
+/* System fonts differ in width by a tenth. In the narrowest windows the labels take what they need and share the rest. */
+@media (min-width: 961px) and (max-width: 1099px) {
+  .fw-header__tools + .fw-nav { justify-content: space-between; column-gap: 5px; }
+  .fw-header__tools + .fw-nav a { gap: 6px; }
+}
 #menu { display: none; }
 #drawer { margin: 0; height: 100dvh; max-height: none; width: min(330px, 90vw); border: 0; border-radius: 0 var(--fw-radius) var(--fw-radius) 0; }
 #drawer nav { display: grid; gap: 4px; padding-block: 16px; border-block: 1px solid var(--fw-rule); }
