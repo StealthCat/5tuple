@@ -10,7 +10,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
 
 (async () => {
   const browser = await chromium.launch(), failures = [];
-  async function visit({ live = false, signedIn = false, edit, url = PAGE, role = 'admin', ...options } = {}) {
+  async function visit({ live = false, signedIn = false, edit, url = PAGE, role = 'admin', manualClock = false, ...options } = {}) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options }), service = { signedIn, edit, role, calls: [], problems: [], idle: T0 + 1800000, now: T0 + 20000 }, alerts = alertService(role);
     await context.route('**/*', async route => {
       const q = route.request(), u = new URL(q.url());
@@ -39,8 +39,14 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     context.setDefaultTimeout(8000);
     const open = async to => {
       const page = await context.newPage();
-      if (live) await page.clock.install({ time: service.now }); page.on('pageerror', e => service.problems.push(e.message)); page.on('console', m => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && service.problems.push(m.text()));
-      await page.goto(to); return page;
+      if (manualClock) {
+        await page.clock.install({ time: service.now - 60000 });
+        await page.clock.pauseAt(service.now);
+      } else if (live) await page.clock.install({ time: service.now });
+      page.on('pageerror', e => service.problems.push(e.message)); page.on('console', m => m.type() === 'error' && !/Failed to load resource/.test(m.text()) && service.problems.push(m.text()));
+      const firstSession = manualClock && page.waitForEvent('requestfinished', q => q.url() === ORIGIN + '/api/session');
+      await Promise.all([page.goto(to), firstSession]);
+      return page;
     };
     const page = await open(url);
     // For the live shell: time for the browser and the service alike, in steps shorter than the client's timeout.
@@ -313,12 +319,81 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       }
     },
     'live shell: addresses on the page or on their way are gone when the session ends': async open => {
-      for (const reading of [false, true]) {
-        const t = await open({ live: true, url: SHELL + '#page=devices', signedIn: true }), p = t.page, toggle = () => p.evaluate(() => document.getElementById('toggle').click()), held = []; await t.shown(p, /192\.0\.2/);
-        await p.evaluate(() => { window.before = true; }); await toggle(); await t.pass(29 * 60 + 25, 10); await t.shown(p, /192\.0\.2/);
-        t.service.edit = (m, path, body) => path.startsWith('/api/session') ? 'down' : path === '/api/v1/rankings/query' ? new Promise(go => held.push(() => go([200, reads(path, body, t.service.now)]))) : undefined;
-        if (reading) { await toggle(); await until(() => held.length, 'read on its way'); } t.service.edit = () => 'down'; await t.pass(25); await closed(t);
-        held.forEach(go => go()); await pause(100); await p.evaluate(() => dispatchEvent(new PopStateEvent('popstate'))); await pause(50); await closed(t); assert.ok(await p.evaluate(() => document.getElementById('devices').hidden)); assert.equal(t.acts(), 0);
+      for (const mode of ['paused', 'cancelled', 'delivered']) {
+        const t = await open({ live: true, manualClock: true, url: SHELL + '#page=devices', signedIn: true }), p = t.page;
+        const toggle = () => p.evaluate(() => document.getElementById('toggle').click());
+        const finished = path => p.waitForEvent('requestfinished', q => q.url() === ORIGIN + path);
+        const advance = async seconds => {
+          t.service.now += seconds * 1000;
+          await p.clock.runFor(seconds * 1000);
+        };
+        await t.shown(p, /192\.0\.2/);
+        await p.evaluate(() => { window.before = true; });
+        await Promise.all([finished('/api/v1/rankings/query'), toggle()]);
+        await t.shown(p, /192\.0\.2/);
+        assert.equal(await p.innerText('#toggle'), 'Resume');
+
+        // Finish each 30-second session and Devices access check before advancing
+        // through its client timeout. Wall time must not consume the last 15 seconds.
+        for (let elapsed = 0; elapsed < 29 * 60; elapsed += 30) {
+          await Promise.all([finished('/api/session'), finished('/api/v1/status'), advance(30)]);
+        }
+        await advance(25);
+        assert.equal(await p.evaluate(() => Date.now()), t.service.idle - 15000);
+        await t.shown(p, /192\.0\.2/);
+
+        const held = [];
+        if (mode !== 'paused') {
+          t.service.edit = (m, path) => path.startsWith('/api/session') ? 'down' : undefined;
+          await p.route(ORIGIN + '/api/v1/rankings/query', route => { held.push(route); }, { times: 1 });
+          // Only this control delivers the held ranking despite cancellation. Observe
+          // the page's own JSON read, not a second read by the test or route.fulfill.
+          if (mode === 'delivered') await p.evaluate(() => {
+            const fetch = window.fetch;
+            window.lateRanking = { parsed: 0, frame: false };
+            window.fetch = async (url, options) => {
+              if (url !== '/api/v1/rankings/query') return fetch(url, options);
+              window.fetch = fetch;
+              const response = await fetch(url, { ...options, signal: undefined });
+              const read = response.json.bind(response);
+              response.json = async () => {
+                const data = await read();
+                window.lateRanking.parsed++;
+                requestAnimationFrame(() => { window.lateRanking.frame = true; });
+                return data;
+              };
+              return response;
+            };
+          });
+          await toggle();
+          await until(() => held.length, 'read on its way');
+        }
+        t.service.edit = () => 'down';
+        for (let elapsed = 0; elapsed < 25; elapsed += 5) await advance(5);
+        assert.equal(await p.evaluate(() => Date.now()), t.service.idle + 10000);
+        const cleared = async () => {
+          await closed(t);
+          assert.ok(await p.evaluate(() => document.getElementById('devices').hidden));
+        };
+        await cleared();
+        for (const route of held) {
+          if (mode === 'cancelled') await until(() => route.request().failure(), 'held ranking cancelled');
+          const json = reads('/api/v1/rankings/query', route.request().postDataJSON(), t.service.now);
+          await route.fulfill({ json });
+          if (mode === 'delivered') {
+            await until(async () => {
+              await advance(0.016);
+              return p.evaluate(() => window.lateRanking.frame);
+            }, 'held ranking decoded and rendered');
+            assert.equal(await p.evaluate(() => window.lateRanking.parsed), 1);
+          }
+        }
+        await advance(0.016);
+        await cleared();
+        await p.evaluate(() => dispatchEvent(new PopStateEvent('popstate')));
+        await advance(0.016);
+        await cleared();
+        assert.equal(t.acts(), 0);
       }
     },
     'live shell: an older answer never replaces a newer end': async open => {
