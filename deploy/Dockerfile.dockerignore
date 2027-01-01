@@ -5,6 +5,8 @@
 !collector/
 !contracts/
 !dashboard/
+!features/alerts/*.go
+!services/alerts/*.go
 !services/summary/
 !services/writer/
 !storage/clickhouse/

@@ -132,7 +132,7 @@ services:
     secrets: [store_ca, store_policy]
 
 networks:
-  store: {internal: true} # the proxy, history and collector are not on it
+  store: {internal: true} # the proxy and history are not on it; the collector's host network can still route to it
 
 volumes:
   events: {} # never back up or snapshot this volume: a copy brings deleted records back

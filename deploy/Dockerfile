@@ -21,6 +21,10 @@ COPY services/summary/ services/summary/
 RUN cd services/summary && go mod download && go mod verify && go build -o /out/flowwatch-history ./cmd/flowwatch-history
 
 FROM go AS api-build
+# The root module and the alert packages are for the API's alert routes. They register only with flags that this stack does not set.
+COPY go.mod go.sum ./
+COPY features/alerts/ features/alerts/
+COPY services/alerts/ services/alerts/
 COPY contracts/ contracts/
 COPY services/summary/ services/summary/
 COPY api/ api/

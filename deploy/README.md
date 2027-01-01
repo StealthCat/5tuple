@@ -22,9 +22,10 @@ gateway --UDP 2055--> collector + relay --pipe--> history --file--> api <--TLS--
 ```
 
 - The proxy has the only published port, on one private or loopback address. The collector uses the host's network, as in the pilot, because it must see the gateway's real address.
-- `history` has no network. The API, ClickHouse and the writer are on internal networks without a way out. The proxy, history and collector cannot reach the database. No database port is published.
+- `history` has no network. The API, ClickHouse and the writer are on internal networks without a way out. The proxy and history cannot reach the database. No database port is published, so other machines cannot reach it either, unless the host forwards to it.
 - Every container runs without root, capabilities, a writable image or a mount from the checkout, and has limits for memory, CPU, processes and logs. Base images are pinned by digest.
 - The API accepts connections only from the proxy's fixed address, and the proxy replaces any client address that a browser sends.
+- **The host is trusted.** Docker's internal networks do not shut out the host itself. Every process on the host, and the collector because it uses the host's network, can open a connection to ClickHouse and to the API. What stops them there is the login: ClickHouse needs a password that the collector does not have, and the API refuses every address except the proxy's. Do not run untrusted programs or containers with `network_mode: host` on this machine.
 - `preflight` checks the settings first. If one is missing or unsafe, nothing else starts.
 
 ## Start the summary profile
@@ -185,9 +186,9 @@ cd deploy/relay && go vet ./... && go test -race ./...
 sudo python3 deploy/tests/run.py --build
 ```
 
-The second runs six scenarios side by side, in about three minutes, each in its own project with its own volumes, on loopback, with made-up traffic and throwaway secrets. It uses UDP 2055 on `127.0.1.1` to `127.0.11.1`, TCP 18441 to 18451 on `127.0.0.1`, and networks between `172.31.27.0` and `172.31.37.7`. Name scenarios to run only those. `--browser` adds a sign-in journey in Chromium and needs Node with Playwright.
+The second runs six scenarios side by side, in about three minutes, each in its own project with its own volumes, on loopback, with made-up traffic and throwaway secrets. It uses UDP 2055 on `127.0.1.1` to `127.0.11.1`, TCP 18441 to 18451 on `127.0.0.1`, and networks between `172.31.27.0` and `172.31.37.7`. Name scenarios to run only those. It needs root, Docker with Compose, Python 3.11, `openssl`, `curl` and `pgrep`, and was measured with 4 CPUs: about 1.3 GB of memory at the peak, and about 1.3 GB of images besides the build cache. It exits with 1 if any check fails. `--browser` adds a sign-in journey in Chromium and needs Node with Playwright.
 
-- `settings`: the rules above hold in both models, and 27 unsafe values and 13 missing ones are refused.
+- `settings`: the rules above hold in both models, and 30 unsafe values and 13 missing ones are refused.
 - `summary`: fresh start, isolation of the running containers, sign-in, exact totals, a frozen history, restarts, backup and restore, no traces of details.
 - `detail`: nothing stored before it is enabled, exact records, roles, database away, disable, enable again, rollback.
 - `writer`: the writer is frozen for 20 seconds, and killed under load.

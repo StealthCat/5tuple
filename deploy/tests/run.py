@@ -280,8 +280,9 @@ def settings(c, _):
         wrong = [("UI_BIND", x) for x in ("", "0.0.0.0", "8.8.8.8", "172.32.0.1", "10.0.0.256", "::", "localhost", "10.0.0.1\n0.0.0.0")]
         wrong += [("UI_PORT", "0"), ("UI_PORT", "443"), ("SOURCE", "A" * 32), ("SOURCE", "0" * 31), ("RETAIN", "0h"), ("RETAIN", "721h"), ("RETAIN", "24")]
         wrong += [("ORIGIN", x) for x in ("http://flow.example:8443", "https://flow.example", "https://flow.example:8443/", "https://a; x:8443", "https://*:8443")]
-        wrong += [("OUTPUT", "On"), ("STORAGE", "off"), ("RAW", "1"), ("RAW", "25"), ("HOURLY", "31"), ("DAILY", "2"), ("DAILY", "x")]
-        right = [{}, {"ORIGIN": "https://flow.example", "UI_PORT": "443"}, {"DETAIL": "", "OUTPUT": "", "STORAGE": "", "RAW": "", "HOURLY": "", "DAILY": ""}]
+        wrong = [{k: v} for k, v in wrong] + [{"UI_PORT": p, "ORIGIN": "https://flow.example:" + p} for p in ("65536", "99999", "443")]
+        wrong += [{k: v} for k, v in (("OUTPUT", "On"), ("STORAGE", "off"), ("RAW", "1"), ("RAW", "25"), ("HOURLY", "31"), ("DAILY", "2"), ("DAILY", "x"))]
+        right = [{}, {"ORIGIN": "https://flow.example:65535", "UI_PORT": "65535"}, {"ORIGIN": "https://flow.example", "UI_PORT": "443"}, {"DETAIL": "", "OUTPUT": "", "STORAGE": "", "RAW": "", "HOURLY": "", "DAILY": ""}]
 
         def preflight(change):
             args = [x for k, v in (good | change).items() for x in ("-e", f"{k}={v}")]
@@ -289,7 +290,7 @@ def settings(c, _):
             leak = [v for v in change.values() if len(v) > 6 and v in r.stdout + r.stderr]
             return r.returncode, leak
         with ThreadPoolExecutor(4) as pool:
-            c.same("settings that preflight accepts wrongly", [w for w, r in zip(wrong, pool.map(lambda w: preflight({w[0]: w[1]}), wrong)) if r != (1, [])], [])
+            c.same("settings that preflight accepts wrongly", [w for w, r in zip(wrong, pool.map(preflight, wrong)) if r != (1, [])], [])
             c.same("settings that preflight refuses wrongly", [w for w, r in zip(right, pool.map(preflight, right)) if r[0]], [])
         s.env["FLOWWATCH_UI_BIND"] = "0.0.0.0"
         r = s.dc("up", "-d", ok=False)
@@ -314,6 +315,7 @@ def isolation(c, s):
         d = s.inspect(name)
         pid = d["State"]["Pid"]
         if not pid:
+            wrong.append(name + " is not running")
             continue
         with open(f"/proc/{pid}/status") as f:
             status = dict(x.rstrip("\n").split(":\t", 1) for x in f if ":\t" in x)
@@ -328,8 +330,16 @@ def isolation(c, s):
              if re.search(r"^\w+\t00000000\t", open(f"/proc/{s.inspect(n)['State']['Pid']}/net/route").read(), re.M)]
     c.same("services with a way out", route, [])
     if s.detail:
-        r = s.dc("exec", "-T", "proxy", "sh", "-c", "curl -sk -m 2 https://clickhouse:8443/ping; echo $?", ok=False)
-        c.true("the proxy cannot reach the database", r.stdout.strip() in ("6", "28"), "curl exit " + r.stdout.strip())
+        address = s.inspect("clickhouse")["NetworkSettings"]["Networks"][s.project + "_store"]["IPAddress"]
+        r = [s.dc("exec", "-T", "proxy", "curl", "-sk", "-m", "3", *to, "https://clickhouse:8443/ping", ok=False).returncode for to in ([], ["--connect-to", f"::{address}:8443"])]
+        c.true("the proxy cannot reach the database by name or address", r[0] == 6 and r[1] in (7, 28), f"curl exits {r}")
+        # The host, and so the collector, can connect. Only the login protects the database there.
+        ask = lambda *user: sh("curl", "-s", "-m", "4", "-o", "/dev/null", "-w", "%{http_code}", "--noproxy", "*", "--cacert", s.dir + "/secrets/store_ca",
+                               "--connect-to", f"::{address}:8443", *user, "--data", "SELECT 1", "https://clickhouse:8443/", ok=False).stdout
+        c.true("from the host the database refuses whoever has no password", all(x in ("401", "403") for x in (ask(), ask("-u", "admin:"), ask("-u", "fw_writer:wrong"))), ask())
+    status = sh("curl", "-s", "-m", "4", "-o", "/dev/null", "-w", "%{http_code}", "--noproxy", "*", "--cacert", s.dir + "/secrets/api_ca", "--connect-to",
+                f"::{s.env['FLOWWATCH_API_NET']}.3:8443", "-H", f"Host: {s.origin[8:]}", "https://api/api/v1/status", ok=False).stdout
+    c.same("from the host the API refuses a direct connection", status, "403")
     env = [n for n in s.services() for x in s.inspect(n)["Config"]["Env"] or [] if re.search("PASSWORD=|KEY=", x)]
     c.same("services with a secret in the environment", env, [])
 
@@ -462,13 +472,13 @@ def detail(c, number):
         s.up("maintain")
         s.up("history", "collector", "api", "proxy")
         s.dc("up", "-d")
-        isolation(c, s)
         entrance(c, s)
         time.sleep(1)
         c.true("no socket before storage is enabled", s.inspect("writer")["State"]["Health"]["Status"] != "healthy" or not s.inspect("writer")["State"]["Running"])
         s.send(1000)
         s.expect_stored("summaries work before storage is enabled", 1000)
         c.true("storage enabled, writer listens without help", s.enable())
+        isolation(c, s)  # only now does the writer stay up
         old = s.sent
         s.send(3000)
         s.expect_stored("summaries", s.sent)
