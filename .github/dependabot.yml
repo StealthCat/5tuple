@@ -8,6 +8,7 @@ updates:
       - "/contracts/flow-v1"
       - "/contracts/summary-v1"
       - "/integrations/identity"
+      - "/integrations/unifi"
       - "/mocks/api"
       - "/services/summary"
       - "/services/writer"
