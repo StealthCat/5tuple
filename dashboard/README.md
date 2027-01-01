@@ -65,6 +65,7 @@ On Windows, set `$env:NODE_PATH` to the equivalent absolute `node_modules` path 
 | Table | Covered in browser | table/tests/browser.js |
 | Charts | charts/tests/model.test.js | charts/tests/browser.js |
 | Overview, read API client and live shell | pages/overview/tests/model.test.js | pages/overview/tests/browser.js |
+| Collector health, and sign-out across the live pages | pages/health/tests/model.test.js | pages/health/tests/browser.js |
 
 Every test entry listed above is required. The runner prints each entry and stops on the first failure, including a missing component directory or test file.
 

@@ -42,8 +42,8 @@ The demo has complete coverage and no detailed records. It never reads a file, p
 [live.html](live.html) is the same shell around the [live overview](../pages/overview/README.md). It asks only the service it is served from, so it can't load data when opened from disk. The offline demo above still makes no requests.
 
 - `live.js` provides the source: `start()` resolves once the service clock is known, `now()` replaces the browser clock, and `draw(view)` shows the page. Without it, `shell.js` uses the demo.
-- Investigation and collector pages are not connected yet.
-- Its checks are part of the [overview suite](../pages/overview/README.md#checks).
+- It shows the overview, the [investigation](../pages/flows/) and the [collector page](../pages/health/README.md). They share one service clock and one private selection, `handoff`. Losing access on any of them clears all.
+- Its checks are part of the suites of those pages.
 
 ## Checks
 
