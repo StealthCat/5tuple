@@ -5,7 +5,7 @@
 | Job | What must pass | Run it locally |
 |---|---|---|
 | `collector` | module verification, gofmt, vet, race tests | see below |
-| `modules` | required race suites in `api`, `contracts/api`, `mocks/api`, `services/summary` and `integrations/identity` | see nested Go modules below |
+| `modules` | required race suites in `api`, `contracts/api`, `mocks/api`, `services/summary`, `integrations/identity` and `services/writer` | see nested Go modules and writer checks below |
 | `image` | Linux image builds, is not root, and refuses to start without settings | `docker build -t flowwatch-ci .` |
 | `contract` | summary v1 cases and real collector output | `go test ./...` and `go run .` in `contracts/summary-v1` |
 | `flow-contract` | flow v1 module verification, vet, valid and rejected fixtures, and the checker on `valid.jsonl` | see below |
@@ -29,7 +29,7 @@ The job also sends the checker a bad row and confirms that it reports only a fix
 
 ## Nested Go modules
 
-Root Go commands stop at module boundaries. Each matrix entry has a separate job and runs from its own directory in a full checkout. Run the same suites from the root with the Go version in the Dockerfile and a C compiler installed.
+Root Go commands stop at module boundaries. Each matrix entry has a separate job and runs from its own directory in a full checkout. Run the five suites below from the root with the Go version in the Dockerfile and a C compiler installed. The [writer check](#writer-and-clickhouse) also requires Docker.
 
 ```bash
 set -e
@@ -91,6 +91,44 @@ The `Go checks (integrations/identity)` job runs the full module suite. The foll
 | `TestOffByDefault`, `TestDNSQueriesStayLocal`, `TestSourcesMustBePrivate`, `TestTechnitium` | Disabled behavior, local DNS, private endpoints and read-only lease requests |
 
 To prove omission detection, use a disposable copy of `integrations/identity` and repeat the module check with `go test -count=1 -json -skip '^TestExpiredDuringLookup$' ./...`. Pipe the stream through the workflow's Python check with `REQUIRED` set to the identity list. Expect Go to exit 0 and the checker to exit 1 with `Missing passes: TestExpiredDuringLookup`. Keep raw events local.
+
+### Writer and ClickHouse
+
+`Go checks (services/writer)` is a mandatory matrix job. Use a disposable Linux Docker host and synthetic fixtures only. The tests launch temporary ClickHouse containers with 2 GiB limits, bind random ports on loopback and exercise database crashes and disk pressure. No site settings, existing database or credentials are needed.
+
+From the repository root in Bash, with the same Go toolchain and C compiler as above:
+
+```bash
+set -euo pipefail
+export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
+(cd storage/clickhouse && test -s go.mod && go mod verify && go vet ./...)
+(
+  cd services/writer
+  test -s go.mod
+  test -s go.sum
+  go mod download
+  go mod verify
+  go vet ./...
+  docker info >/dev/null
+  image=$(sed -n 's/^const image = "\(.*\)"$/\1/p' integration_test.go)
+  [[ "$image" =~ ^clickhouse/clickhouse-server:[0-9.]+@sha256:[a-f0-9]{64}$ ]]
+  docker pull --quiet "$image"
+  FLOWWATCH_INTEGRATION=1 go test -race -count=1 -parallel=2 -skip '^TestMeasure$' ./...
+)
+```
+
+The writer tests use the embedded migrations from `storage/clickhouse`, the server configuration and shared flow v1 fixtures. CI pre-pulls the exact image digest in the test source and checks Docker start events for the disposable test containers. An unavailable daemon or zero matching starts fails the job. Test cleanup removes containers and volumes, with an additional cleanup step on the isolated runner.
+
+The workflow checks the JSON stream from that same integration run. Its `services/writer` entry lists 33 mandatory passes:
+
+| Cases | Coverage |
+|---|---|
+| 20 writer tests | Contract, disabled defaults, queue and deadline handling, discarded references, ambiguous inserts and gateway arguments |
+| 6 database tests | Store, migration recovery, crash, disk pressure, outage through expiry and lost reply |
+| 5 named `TestStore` children | Retention changes, cross-hour conflicts, interrupted maintenance, unverified exporters and default gateway behavior |
+| 2 named `TestOutageThroughExpiry` children | Conflicting delivery before or during the outage |
+
+Only the optional `TestMeasure` benchmark is excluded. Any skip event fails CI. Keep raw test output local. To check omission detection in a disposable copy, add `-json` and change the exclusion to `-skip '^(TestMeasure|TestDiscardedEventsAreReleased)$'`. With the writer list in `REQUIRED`, the workflow checker must reject the missing pass even if Go succeeds. Removing the tail clear in either `writer.expire` or `writer.admit` must fail `TestDiscardedEventsAreReleased`.
 
 ## The lab is mandatory
 
