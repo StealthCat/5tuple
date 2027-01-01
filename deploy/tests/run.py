@@ -32,7 +32,7 @@ ACCOUNTS = "/var/lib/accounts/accounts.json"
 HISTORY = "/var/lib/flowwatch/history.db"
 PRIVATE = ("192.0.2.66", "198.51.100.66", "50123")  # addresses and a port that only details may hold
 FIELDS = [(8, 4), (12, 4), (7, 2), (11, 2), (4, 1), (1, 8)]
-DETAIL_ONLY = {"clickhouse", "migrate", "provision", "maintain", "writer", "policy"}
+DETAIL_ONLY = {"clickhouse", "migrate", "provision", "maintain", "writer", "enable", "disable"}
 
 
 def sh(*cmd, ok=True, **kw):
@@ -53,7 +53,11 @@ def until(test, seconds=20, pause=.2):
 
 class Checks:
     def __init__(self, name):
-        self.name, self.count, self.failed, self.start = name, 0, 0, time.monotonic()
+        self.name, self.count, self.failed, self.skipped, self.start = name, 0, 0, [], time.monotonic()
+
+    def skip(self, what):
+        self.skipped.append(what)
+        print(f"SKIP {self.name} {what}", flush=True)
 
     def same(self, what, got, want):
         self.true(what, got == want, got, f"expected {want!r}")
@@ -77,7 +81,7 @@ class Stack:
             "FLOWWATCH_BIND": self.bind, "FLOWWATCH_EXPORTER": f"127.0.{number}.2", "FLOWWATCH_INTERVAL": "1s",
             "FLOWWATCH_SOURCE": self.source, "FLOWWATCH_SUMMARY_RETENTION": "24h",
             "FLOWWATCH_UI_BIND": "127.0.0.1", "FLOWWATCH_UI_PORT": str(self.port), "FLOWWATCH_ORIGIN": self.origin,
-            "FLOWWATCH_SECRETS": self.dir + "/secrets", "FLOWWATCH_API_NET": f"172.31.{26 + number}"}
+            "FLOWWATCH_SECRETS": self.dir + "/secrets", "FLOWWATCH_API_NET": f"172.31.{26 + number}", "FLOWWATCH_TAG": TAG}
         sh(DEPLOY + "/secrets.sh", "summary", self.dir + "/secrets", "127.0.0.1")
         if detail:
             sh(DEPLOY + "/secrets.sh", "detail", self.dir + "/secrets")
@@ -207,9 +211,22 @@ class Stack:
             print(self.logs("writer", "maintain")[-3000:], flush=True)
 
     def enable(self):
-        self.dc("run", "--rm", "-T", "policy")
+        self.dc("run", "--rm", "-T", "enable")
         # A second of grace for the restart delay. After many refused starts Docker waits up to a minute.
         return until(lambda: self.inspect("writer")["State"]["Health"]["Status"] == "healthy", 75, .5)
+
+    def disable(self):
+        return self.dc("run", "--rm", "-T", "disable")
+
+    def socket(self):
+        """Whether the socket's path exists, seen by a program that may use it."""
+        r = sh("docker", "run", "--rm", "--network", "none", "--user", "65532:65532", "--group-add", "65540", "--cap-drop", "ALL", "-v", f"{self.project}_flow-socket:/run/flow:ro",
+               "--entrypoint", "sh", "flowwatch-private/preflight:" + TAG, "-c", "ls /run/flow/ && { test -S /run/flow/writer.sock && echo present || echo absent; }")
+        return r.stdout.split()[-1]
+
+    def running(self):
+        """Start time of every running container, which changes if one is touched."""
+        return {n: d["State"]["StartedAt"] for n in self.services() for d in [self.inspect(n)] if d["State"]["Running"]}
 
     def up(self, *args):
         self.dc("up", "-d", "--wait", *args)
@@ -276,13 +293,20 @@ def settings(c, _):
             c.same("settings that may be missing", [x for x in pool.map(missing, always + extra) if x], [])
 
         good = {"UI_BIND": "192.168.1.9", "UI_PORT": "8443", "ORIGIN": "https://flow.example:8443", "SOURCE": "0" * 32, "RETAIN": "720h",
+                "BIND": "10.0.0.2", "EXPORTER": "172.16.0.1", "INTERVAL": "60s", "API_NET": "172.31.26",
                 "DETAIL": "1", "OUTPUT": "on", "STORAGE": "on", "RAW": "24", "HOURLY": "30", "DAILY": "3"}
         wrong = [("UI_BIND", x) for x in ("", "0.0.0.0", "8.8.8.8", "172.32.0.1", "10.0.0.256", "::", "localhost", "10.0.0.1\n0.0.0.0")]
         wrong += [("UI_PORT", "0"), ("UI_PORT", "443"), ("SOURCE", "A" * 32), ("SOURCE", "0" * 31), ("RETAIN", "0h"), ("RETAIN", "721h"), ("RETAIN", "24")]
         wrong += [("ORIGIN", x) for x in ("http://flow.example:8443", "https://flow.example", "https://flow.example:8443/", "https://a; x:8443", "https://*:8443")]
+        wrong += [("ORIGIN", x) for x in ("https://8.8.8.8:8443", "https://10.0.0:8443", "https://a..b:8443", "https://-a:8443", "https://a.:8443")]
+        wrong += [(k, x) for k in ("BIND", "EXPORTER") for x in ("", "8.8.8.8", "0.0.0.0", "::1", "gateway", "10.0.0.1/8")]
+        wrong += [("INTERVAL", x) for x in ("", "2h", "0s", "500ms", "61m", "3601s", "60", "-1s")]
+        wrong += [("API_NET", x) for x in ("", "203.0.113", "172.32.0", "127.0.0", "10.0", "10.0.0.0", "10.0.256")]
         wrong = [{k: v} for k, v in wrong] + [{"UI_PORT": p, "ORIGIN": "https://flow.example:" + p} for p in ("65536", "99999", "443")]
         wrong += [{k: v} for k, v in (("OUTPUT", "On"), ("STORAGE", "off"), ("RAW", "1"), ("RAW", "25"), ("HOURLY", "31"), ("DAILY", "2"), ("DAILY", "x"))]
-        right = [{}, {"ORIGIN": "https://flow.example:65535", "UI_PORT": "65535"}, {"ORIGIN": "https://flow.example", "UI_PORT": "443"}, {"DETAIL": "", "OUTPUT": "", "STORAGE": "", "RAW": "", "HOURLY": "", "DAILY": ""}]
+        right = [{}, {"ORIGIN": "https://flow.example:65535", "UI_PORT": "65535"}, {"ORIGIN": "https://flow.example", "UI_PORT": "443"}, {"DETAIL": "", "OUTPUT": "", "STORAGE": "", "RAW": "", "HOURLY": "", "DAILY": ""},
+                 {"INTERVAL": "1h"}, {"INTERVAL": "60m"}, {"INTERVAL": "3600s"}, {"API_NET": "10.0.0"}, {"API_NET": "192.168.255"}, {"BIND": "127.0.0.1"},
+                 {"ORIGIN": "https://192.168.1.9:8443"}]
 
         def preflight(change):
             args = [x for k, v in (good | change).items() for x in ("-e", f"{k}={v}")]
@@ -296,6 +320,27 @@ def settings(c, _):
         r = s.dc("up", "-d", ok=False)
         running = sh("docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={s.project}").stdout
         c.same("with one unsafe setting nothing starts", (r.returncode != 0, running), (True, ""))
+
+        # A start that cannot work must not look like a success, and a bad change must be found before it does harm.
+        s.detail = False
+        s.env["FLOWWATCH_UI_BIND"] = "127.0.0.1"
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+            other.bind((s.bind, 2055))
+            c.true("with UDP 2055 in use, up --wait fails", s.dc("up", "-d", "--wait", ok=False).returncode != 0)
+            time.sleep(2)
+            c.same("and the collector is not healthy", s.inspect("collector")["State"]["Health"]["Status"] == "healthy", False)
+        s.up()
+        c.same("with the port free it works", s.inspect("collector")["State"]["Health"]["Status"], "healthy")
+        before = s.running()
+        s.env["FLOWWATCH_SUMMARY_RETENTION"] = "721h"
+        c.true("checking a bad change first", s.dc("run", "--rm", "-T", "preflight", ok=False).returncode != 0)
+        c.same("leaves every service as it was", s.running(), before)
+        c.true("without that check, up is refused", s.dc("up", "-d", "--wait", ok=False).returncode != 0)
+        s.env["FLOWWATCH_SUMMARY_RETENTION"] = "720h"
+        s.dc("run", "--rm", "-T", "preflight")
+        s.up()
+        c.same("and a corrected value starts what was stopped", set(s.running()), set(before))
+        s.detail = True
 
         before = {f: os.stat(s.dir + "/secrets/" + f).st_mtime_ns for f in os.listdir(s.dir + "/secrets")}
         sh(DEPLOY + "/secrets.sh", "detail", s.dir + "/secrets")
@@ -351,6 +396,7 @@ def entrance(c, s):
     c.same("sign-in", s.login(), 200)
     for what, headers in (("another origin", {"Origin": "https://other.example"}), ("another host name", {"Host": "other.example"})):
         c.same(f"sign-in from {what}", s.call("POST", "/api/session", {"name": "admin", "password": PASSWORD}, headers)[0], 403)
+    c.same("alerts, which this stack does not turn on", s.call("GET", "/api/alerts")[0], 404)
     status, body, h = s.call("GET", "/shell/live.html", raw=True)
     c.same("page", (status, b"<html" in body, h["X-Frame-Options"], h["Cache-Control"], f"connect-src {s.origin}/api/;" in h["Content-Security-Policy"] + ";"),
            (200, True, "DENY", "no-store", True))
@@ -392,6 +438,7 @@ def balanced(r):
 
 def browser(c, s):
     if not BROWSER:
+        c.skip("browser journey, needs --browser")
         return
     time.sleep(61 - time.time() % 60)  # the page shows whole minutes that are over
     r = sh("node", HERE + "/browser.js", s.origin, "detail" if s.detail else "summary", str(s.sent), s.name("api"), ok=False)
@@ -474,10 +521,11 @@ def detail(c, number):
         s.dc("up", "-d")
         entrance(c, s)
         time.sleep(1)
-        c.true("no socket before storage is enabled", s.inspect("writer")["State"]["Health"]["Status"] != "healthy" or not s.inspect("writer")["State"]["Running"])
+        c.same("socket before storage is enabled", s.socket(), "absent")
         s.send(1000)
         s.expect_stored("summaries work before storage is enabled", 1000)
         c.true("storage enabled, writer listens without help", s.enable())
+        c.same("socket after that", s.socket(), "present")
         isolation(c, s)  # only now does the writer stay up
         old = s.sent
         s.send(3000)
@@ -508,12 +556,21 @@ def detail(c, number):
         s.dc("restart", "-t", "10", "writer")
         c.true("writer listens again", until(lambda: s.inspect("writer")["State"]["Health"]["Status"] == "healthy", 30))
 
-        # Opting out deletes, and later details start from nothing
-        s.dc("run", "--rm", "-T", "policy", "disable")
+        # Opting out deletes, also with a switch off and a bad setting, and later details start from nothing
+        before = s.running()
+        good = dict(s.env)
+        s.env |= {"FLOWWATCH_DETAIL_STORAGE": "off", "FLOWWATCH_SUMMARY_RETENTION": "721h"}
+        s.disable()
         t = time.monotonic()
-        gone = until(lambda: s.dc("exec", "-T", "maintain", "/flowwatch-relay", "check-socket", "/x", ok=False) and
-                     s.inspect("writer")["State"]["Health"]["Status"] != "healthy", 20)
-        c.true("writer stops listening after disable", gone, f"{time.monotonic() - t:.1f} s until Docker shows it")
+        gone = until(lambda: s.socket() == "absent", 10)
+        c.true("the socket is gone within 10 s after disable, whatever the settings", gone, f"{time.monotonic() - t:.1f} s")
+        for change in ({"FLOWWATCH_DETAIL_STORAGE": "off"}, {"FLOWWATCH_FLOW_OUTPUT": "off"}, {"FLOWWATCH_RAW_HOURS": "48"}):
+            s.env = good | change
+            c.true(f"enable is refused with {change}", s.dc("run", "--rm", "-T", "enable", ok=False).returncode != 0)
+        s.env = good
+        r = s.dc("run", "--rm", "-T", "--no-deps", "writer", ok=False)
+        c.same("and storage is still off", "detailed storage is disabled" in r.stdout + r.stderr, True)
+        c.same("none of this touched another service", {k: v for k, v in s.running().items() if k != "writer"}, {k: v for k, v in before.items() if k != "writer"})
         c.true("details are withdrawn", s.flows() in (403, 410, 503, []), s.flows())
         s.send(200)
         s.expect_stored("summaries go on after disable", s.sent)
@@ -524,13 +581,13 @@ def detail(c, number):
         s.send(300)
         s.expect_flows("only new details", span(range(old + 1, s.sent + 1)))
         freeze_from = s.sent
-        s.dc("run", "--rm", "-T", "policy", "disable")
+        s.disable()
         s.enable()
         s.sent = freeze_from
         browser(c, s)
 
         # Back to summaries only
-        s.dc("run", "--rm", "-T", "policy", "disable")
+        s.disable()
 
         def purged():
             r = s.dc("run", "--rm", "-T", "maintain", "maintain", "-once", ok=False)
@@ -679,7 +736,10 @@ def main():
     for t in threads:
         t.join()
     for c in results:
-        print(f"{c.name}: {c.count - c.failed} of {c.count} checks passed")
+        print(f"{c.name}: {c.count - c.failed} of {c.count} checks passed" + "".join(f"; NOT RUN: {x}" for x in c.skipped))
+    for name in SCENARIOS:
+        if name not in chosen:
+            print(f"{name}: NOT RUN")
     sys.exit(any(c.failed for c in results))
 
 

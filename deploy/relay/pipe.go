@@ -4,8 +4,12 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -130,4 +134,53 @@ func checkSocket(table, path string) error {
 		}
 	}
 	return errors.New("nothing is listening yet")
+}
+
+// checkUDP looks for a UDP socket that a process of this container holds. With the host's network, the list of
+// sockets also has those of other programs, and one of them can be the reason why the collector cannot start.
+func checkUDP(table, proc, address string) error {
+	want, err := netip.ParseAddrPort(address)
+	if err != nil || !want.Addr().Is4() {
+		return errUsage
+	}
+	b, err := os.ReadFile(table)
+	if err != nil {
+		return errors.New("cannot list sockets")
+	}
+	ip := want.Addr().As4()
+	local := fmt.Sprintf("%08X:%04X", binary.NativeEndian.Uint32(ip[:]), want.Port())
+	inodes := map[string]bool{}
+	for line := range bytes.Lines(b) {
+		if f := bytes.Fields(line); len(f) > 9 && string(f[1]) == local {
+			inodes["socket:["+string(f[9])+"]"] = true
+		}
+	}
+	files, _ := filepath.Glob(proc + "/[0-9]*/fd/*")
+	for _, name := range files {
+		if to, err := os.Readlink(name); err == nil && inodes[to] {
+			return nil
+		}
+	}
+	return errors.New("the collector does not have its UDP port")
+}
+
+// checkRunning fails while the first process of the container is young, as it always is in a restart loop.
+func checkRunning(proc, seconds string) error {
+	least, err := strconv.ParseFloat(seconds, 64)
+	if err != nil {
+		return errUsage
+	}
+	stat, err1 := os.ReadFile(proc + "/1/stat")
+	up, err2 := os.ReadFile(proc + "/uptime")
+	rest := stat[bytes.LastIndexByte(stat, ')')+1:] // the name before it can hold anything
+	f, u := bytes.Fields(rest), bytes.Fields(up)
+	if err1 != nil || err2 != nil || len(f) < 20 || len(u) == 0 {
+		return errors.New("cannot read the start time")
+	}
+	started, err1 := strconv.ParseFloat(string(f[19]), 64) // in hundredths of a second
+	now, err2 := strconv.ParseFloat(string(u[0]), 64)
+	if err1 != nil || err2 != nil || now-started/100 < least {
+		return errors.New("the program has just started")
+	}
+	return nil
 }

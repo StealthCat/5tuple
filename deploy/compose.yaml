@@ -21,6 +21,10 @@ services:
     restart: "no"
     network_mode: none
     environment:
+      BIND: ${FLOWWATCH_BIND:?Set the collector host private IPv4}
+      EXPORTER: ${FLOWWATCH_EXPORTER:?Set the gateway source IPv4}
+      INTERVAL: ${FLOWWATCH_INTERVAL:?Set the summary interval (for example 60s)}
+      API_NET: ${FLOWWATCH_API_NET:-172.31.26}
       UI_BIND: ${FLOWWATCH_UI_BIND:?Set the private address of the web page}
       UI_PORT: ${FLOWWATCH_UI_PORT:-8443}
       ORIGIN: ${FLOWWATCH_ORIGIN:?Set the https address that people open}
@@ -51,6 +55,11 @@ services:
       FLOWWATCH_EXPORTER: ${FLOWWATCH_EXPORTER:?Set the gateway source IPv4}
       FLOWWATCH_INTERVAL: ${FLOWWATCH_INTERVAL:?Set the summary interval (for example 60s)}
     volumes: ["summary-pipe:/run/summary"]
+    healthcheck: # without it, Compose would call a collector that keeps restarting a success
+      test: [CMD, /flowwatch-relay, check-udp, "${FLOWWATCH_BIND:?}:2055"]
+      interval: 15s
+      start_period: 20s
+      start_interval: 500ms
     depends_on: {history: {condition: service_healthy}}
 
   api: # private read API; only the proxy may connect

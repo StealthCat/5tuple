@@ -24,9 +24,10 @@ gateway --UDP 2055--> collector + relay --pipe--> history --file--> api <--TLS--
 - The proxy has the only published port, on one private or loopback address. The collector uses the host's network, as in the pilot, because it must see the gateway's real address.
 - `history` has no network. The API, ClickHouse and the writer are on internal networks without a way out. The proxy and history cannot reach the database. No database port is published, so other machines cannot reach it either, unless the host forwards to it.
 - Every container runs without root, capabilities, a writable image or a mount from the checkout, and has limits for memory, CPU, processes and logs. Base images are pinned by digest.
+- Of the services on internal networks, only the proxy also has a normal one, because Docker needs it to publish a port. So the proxy is the one that could reach the internet.
 - The API accepts connections only from the proxy's fixed address, and the proxy replaces any client address that a browser sends.
 - **The host is trusted.** Docker's internal networks do not shut out the host itself. Every process on the host, and the collector because it uses the host's network, can open a connection to ClickHouse and to the API. What stops them there is the login: ClickHouse needs a password that the collector does not have, and the API refuses every address except the proxy's. Do not run untrusted programs or containers with `network_mode: host` on this machine.
-- `preflight` checks the settings first. If one is missing or unsafe, nothing else starts.
+- `preflight` checks the settings first. If one is missing or unsafe, nothing starts. On a stack that already runs, [check before you change a setting](#change-a-setting).
 
 ## Start the summary profile
 
@@ -83,17 +84,17 @@ Read [the storage rules](../storage/clickhouse/README.md) first. Three separate 
 3. Turn storage on:
 
    ```bash
-   docker compose run --rm policy
+   docker compose run --rm enable
    ```
 
    The writer listens at its next start after the next maintenance run, and the collector connects by itself. That can take over a minute, because Docker waits longer after each refused start. `docker compose ps writer` shows `healthy` once it listens. New records appear on the page after 10 to 20 seconds, when maintenance has checked them.
 
 ## Turn details off
 
-**Delete first, then remove the file.** Leaving out `compose.detail.yaml` stops the programs but deletes nothing.
+**Delete first, then remove the file.** Leaving out `compose.detail.yaml` stops the programs but deletes nothing. **Setting a switch to `off` is not an opt-out either:** it deletes nothing, and the next `up` stops the collector and the API too. `disable` works whatever the switches say.
 
 ```bash
-docker compose run --rm policy disable
+docker compose run --rm disable
 ```
 
 This blocks reads and deletes stored records; the writer stops listening within seconds. Summaries go on. ClickHouse removes the files behind deleted records a little later, so leave `clickhouse` and `maintain` running for a few minutes. This prints `"purged":true` when nothing is stored any more:
@@ -121,12 +122,22 @@ Without `--remove-orphans` the detail containers keep running. Without the last 
   ```
 
   Sink counters without any addresses are in `docker compose logs collector writer maintain`. To count stored details, sign in as an administrator and use the overview.
-- **Ready.** Healthy containers are not proof that data arrives. Sign in and check that totals move.
+- **Ready.** `up --wait` fails if the collector cannot get UDP 2055 or keeps restarting. Healthy containers are still no proof that data arrives. Sign in and check that totals move.
 - **Stop and start.** `docker compose down` keeps the volumes. Summaries, accounts and details are there after `up`. Everyone must sign in again after an API restart.
-- **Update.** Build again, then `docker compose up -d --wait`. Set `FLOWWATCH_TAG` to build and run under another tag, so that going back is a change of one value. Stored formats may not go back; make a backup first.
+- **Update.** Build again, then start as [below](#change-a-setting). Set `FLOWWATCH_TAG` to build and run under another tag, so that going back is a change of one value. Stored formats may not go back; make a backup first.
 - **Logs.** Each container keeps at most 3 files of 5 MB. The proxy writes no access or error log, because both would hold client addresses.
 - **Certificates** last 397 days. Nothing renews them. `secrets.sh` explains how to replace them.
 - **Remove everything**, including accounts and stored data: `docker compose --profile tools down -v --remove-orphans`, with both files if you used both. Then delete the secrets directory.
+
+### Change a setting
+
+Compose replaces containers before `preflight` has looked at the new settings. A refused value then leaves the replaced ones stopped, also the summary services. So check first, and go on only if that works:
+
+```bash
+docker compose run --rm preflight && docker compose up -d --wait
+```
+
+With details and storage not enabled, leave out `--wait`, because the writer is not healthy then. If you did run `up` with a bad value, correct it and run the line above: that starts what was stopped. Until then the relay keeps at most 64 windows for 10 minutes.
 
 ### Back up and restore summaries
 
@@ -186,9 +197,9 @@ cd deploy/relay && go vet ./... && go test -race ./...
 sudo python3 deploy/tests/run.py --build
 ```
 
-The second runs six scenarios side by side, in about three minutes, each in its own project with its own volumes, on loopback, with made-up traffic and throwaway secrets. It uses UDP 2055 on `127.0.1.1` to `127.0.11.1`, TCP 18441 to 18451 on `127.0.0.1`, and networks between `172.31.27.0` and `172.31.37.7`. Name scenarios to run only those. It needs root, Docker with Compose, Python 3.11, `openssl`, `curl` and `pgrep`, and was measured with 4 CPUs: about 1.3 GB of memory at the peak, and about 1.3 GB of images besides the build cache. It exits with 1 if any check fails. `--browser` adds a sign-in journey in Chromium and needs Node with Playwright.
+The second runs six scenarios side by side, in about three minutes, each in its own project with its own volumes, on loopback, with made-up traffic and throwaway secrets. It uses UDP 2055 on `127.0.1.1` to `127.0.11.1`, TCP 18441 to 18451 on `127.0.0.1`, and networks between `172.31.27.0` and `172.31.37.7`. Name scenarios to run only those. It needs root, Docker with Compose, Python 3.11, `openssl`, `curl` and `pgrep`, and was measured with 4 CPUs: about 1.3 GB of memory at the peak, and about 1.3 GB of images besides the build cache. It exits with 1 if any check fails, and lists what it did not run. `FLOWWATCH_TAG` chooses the images. `--browser` adds a sign-in journey in Chromium and needs Node with Playwright.
 
-- `settings`: the rules above hold in both models, and 30 unsafe values and 13 missing ones are refused.
+- `settings`: the rules above hold in both models, unsafe and missing settings are refused, and a start that cannot work is not reported as a success.
 - `summary`: fresh start, isolation of the running containers, sign-in, exact totals, a frozen history, restarts, backup and restore, no traces of details.
 - `detail`: nothing stored before it is enabled, exact records, roles, database away, disable, enable again, rollback.
 - `writer`: the writer is frozen for 20 seconds, and killed under load.
@@ -198,5 +209,6 @@ The second runs six scenarios side by side, in about three minutes, each in its 
 
 - Not tried: a real gateway, a second machine on the LAN, more than one exporter, load, a full disk, a host reboot, IPv6, rootless Docker, SELinux, AppArmor, browsers other than Chromium, and retention over real hours or days.
 - A collector restart loses what arrives meanwhile. A crash also loses the window that was being counted.
+- If the writer hangs at the moment the collector stops, the collector can be ended before it writes its last detail counters. Summaries are not affected.
 - If the writer or the database is away, details of that time may be lost while summaries stay complete.
 - Anyone who controls Docker on the host can read everything.

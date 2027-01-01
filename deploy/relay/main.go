@@ -19,7 +19,9 @@ var errUsage = errors.New(`usage:
   flowwatch-relay read PIPE PROGRAM [ARG...]   become PROGRAM, with PIPE as its input
   flowwatch-relay check-pipe PIPE [PROGRAM [ARG...]]
                                                fail if nobody reads PIPE, else become PROGRAM
-  flowwatch-relay check-socket SOCKET          fail if nothing listens on SOCKET here; never connects`)
+  flowwatch-relay check-socket SOCKET          fail if nothing listens on SOCKET here; never connects
+  flowwatch-relay check-udp ADDRESS:PORT       fail if no process of this container has that UDP port
+  flowwatch-relay check-running SECONDS        fail if this container's program started more recently`)
 
 func main() {
 	code, err := command(os.Args[1:])
@@ -44,6 +46,10 @@ func command(args []string) (int, error) {
 		}
 	case len(args) == 2 && args[0] == "check-socket":
 		err = checkSocket("/proc/net/unix", args[1])
+	case len(args) == 2 && args[0] == "check-udp":
+		err = checkUDP("/proc/net/udp", "/proc", args[1])
+	case len(args) == 2 && args[0] == "check-running":
+		err = checkRunning("/proc", args[1])
 	}
 	if err == nil {
 		code = 0

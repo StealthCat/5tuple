@@ -1,5 +1,5 @@
 # Opt-in flow details, added to compose.yaml. These are activity records: read README.md before using this file.
-# Storage stays off until someone also runs the policy service. Removing this file again does not delete anything.
+# Storage stays off until someone also runs the enable service. Removing this file again does not delete anything.
 x-safe: &safe
   pull_policy: never
   read_only: true
@@ -107,6 +107,11 @@ services:
     command: [maintain]
     environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_maintenance, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_maintenance}
     secrets: [store_ca, store_maintenance]
+    healthcheck: # not restarting; the writer itself refuses to run without recent maintenance
+      test: [CMD, /flowwatch-relay, check-running, "3"]
+      interval: 15s
+      start_period: 20s
+      start_interval: 500ms
     depends_on: {provision: {condition: service_completed_successfully}}
 
   writer: # exits and is started again until storage is enabled
@@ -123,11 +128,22 @@ services:
       start_interval: 500ms
     depends_on: {provision: {condition: service_completed_successfully}, maintain: {condition: service_started}}
 
-  policy: # docker compose ... run --rm policy [disable]
+  enable: # docker compose ... run --rm enable; refused unless preflight accepts the settings
     <<: [*store, *safe]
     profiles: [tools]
     restart: "no"
-    command: [enable, -raw-hours, "${FLOWWATCH_RAW_HOURS:?}", -hourly-days, "${FLOWWATCH_HOURLY_DAYS:?}", -daily-days, "${FLOWWATCH_DAILY_DAYS:?}"]
+    entrypoint: [/flowwatch-store, enable, -raw-hours, "${FLOWWATCH_RAW_HOURS:?}", -hourly-days, "${FLOWWATCH_HOURLY_DAYS:?}", -daily-days, "${FLOWWATCH_DAILY_DAYS:?}"]
+    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    secrets: [store_ca, store_policy]
+    depends_on:
+      preflight: {condition: service_completed_successfully}
+      provision: {condition: service_completed_successfully}
+
+  disable: # docker compose ... run --rm disable; deletes, and never waits for preflight
+    <<: [*store, *safe]
+    profiles: [tools]
+    restart: "no"
+    entrypoint: [/flowwatch-store, disable]
     environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
     secrets: [store_ca, store_policy]
 

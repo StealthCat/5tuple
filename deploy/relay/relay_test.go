@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -401,6 +402,39 @@ func TestChecks(t *testing.T) {
 	if _, err := os.Stat(sock); err != nil || checkSocket("/proc/net/unix", sock) == nil {
 		t.Error("a leftover socket file passed")
 	}
+}
+
+func TestCheckUDP(t *testing.T) {
+	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	must(t, err)
+	own := c.LocalAddr().String()
+	must(t, checkUDP("/proc/net/udp", "/proc", own))
+	if checkUDP("/proc/net/udp", t.TempDir(), own) == nil {
+		t.Error("the socket of a program outside the container passed")
+	}
+	if checkUDP("/proc/net/udp", "/proc", strings.Replace(own, "127.0.0.1", "127.0.0.9", 1)) == nil {
+		t.Error("another address passed")
+	}
+	c.Close()
+	if checkUDP("/proc/net/udp", "/proc", own) == nil {
+		t.Error("a closed socket passed")
+	}
+}
+
+func TestCheckRunning(t *testing.T) {
+	dir := t.TempDir()
+	must(t, os.Mkdir(dir+"/1", 0o700))
+	must(t, os.WriteFile(dir+"/uptime", []byte("1005.50 90.00\n"), 0o600))
+	for started, old := range map[string]bool{"100000": true, "100400": false} {
+		must(t, os.WriteFile(dir+"/1/stat", []byte("1 (a b) c) S"+strings.Repeat(" 0", 18)+" "+started+" 0 0\n"), 0o600))
+		if err := checkRunning(dir, "3"); (err == nil) != old {
+			t.Errorf("started at %s: %v", started, err)
+		}
+	}
+	if checkRunning(dir+"/none", "3") == nil || checkRunning(dir, "x") == nil {
+		t.Error("a check that cannot work passed")
+	}
+	must(t, checkRunning("/proc", "0"))
 }
 
 // read: the program gets the pipe as input, stays alive without a writer, and the pipe is made for the group only.
