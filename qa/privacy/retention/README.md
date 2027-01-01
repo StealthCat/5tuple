@@ -21,7 +21,9 @@ It needs the same programs as [`deploy/tests/run.py`](../../../deploy/tests/run.
 python3 -m unittest discover qa/privacy/retention
 ```
 
-- **Refusals:** the status and the whole body count. Anything besides the exact, known error is a failure, and so is an "empty" answer with totals or a next page.
+- **Answers:** every answer is checked against [the contract](../../../contracts/api/openapi.json), at every level. Repeated keys, which most JSON readers hide, are refused. An answer is empty only without rows, totals or a next page.
+- **Refusals:** the status and the whole body count. Only the exact, known error is a refusal.
+- **Series:** an unexpected answer is a failure of its own, also if a known unsafe result came as well.
 - **Expiry:** at least ten answers are needed on each side, and every answer is judged.
 - **Searches:** a file or directory that cannot be read stops the search. Only the running database may remove files meanwhile.
 

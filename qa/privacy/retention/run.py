@@ -260,6 +260,7 @@ def access(c, number, detail):
             kinds = lambda name, since=0: {x[1:] for x in seen[name] if x[0] > since}
             c.same("database coming back: nobody, ended, viewer", [kinds(x) for x in ("nobody", "ended", "viewer")], [{refused(401)}, {refused(401)}, {refused(403)}])
             c.same("database coming back: an admin has data, and none once disabled", (done, (200, "data") in kinds("late"), kinds("late", cut)), (True, True, {refused(401)}))
+            c.same("database coming back: and no other answer", kinds("late") - {(200, "data"), refused(401), refused(503), refused(504)}, set())
 
             page = s.body("flows")
             link = json.loads(s.ask(admin, "POST", "/api/v1/flows/query", page)[1])["next_cursor"]
@@ -284,8 +285,10 @@ def access(c, number, detail):
             while time.monotonic() < end:
                 answers.append(s.read(admin, "flows"))
                 time.sleep(.1)
-            worst = [x for x in answers if x not in ((200, "empty"), refused(503))]
-            c.unsafe(171, "details after the database returns, when disable failed while it was away", (worst or answers)[-1], (200, "data"), (200, "empty"), refused(503))
+            known = (200, "data"), (200, "empty"), refused(503)
+            result, odd = evidence.outcome(answers, *known)
+            c.same(f"each of {len(answers)} answers meanwhile is one that the check knows", odd, [])
+            c.unsafe(171, "details after the database returns, when disable failed while it was away", result, *known)
             c.same("disable once more", s.disable().returncode, 0)
             c.same("and the details are gone", s.read(admin, "flows"), (200, "empty"))
             c.same("control: the API does reach the database, once details are enabled", again(), (200, "data"))
