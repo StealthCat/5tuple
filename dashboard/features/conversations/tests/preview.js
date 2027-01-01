@@ -32,6 +32,7 @@ const preview = (() => {
     }
   });
   function refresh() {
+    page.leave(); // Each fixture replaces the dataset, even for the same endpoint and range.
     data = Fixtures[chooser.value]();
     handoff.set({ device: data.focus }, { replace: true });
     page.draw({ minutes: 60 }, Date.parse(data.range.to_utc) / 60000);

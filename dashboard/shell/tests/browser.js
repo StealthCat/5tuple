@@ -163,11 +163,21 @@ const hash = '#page=overview&minutes=60&zone=UTC';
       }
       await page.waitForSelector('#preferences[open]');
       await page.setViewportSize({ width: to, height: 844 });
+      // The browser moves focus before the page hears of the close, so wait for the event as well.
+      await page.evaluate(() => {
+        window.settingsClosed = new Promise((done, fail) => {
+          document.getElementById('preferences').addEventListener('close', () => requestAnimationFrame(() => requestAnimationFrame(done)), { once: true });
+          setTimeout(() => fail(new Error('The settings never closed')), 3000);
+        });
+        window.settingsClosed.catch(() => {});
+      });
       await page.keyboard.press('Escape');
-      await focus(name === 'Open navigation' ? 'menu' : 'settings');
-      assert.ok(await page.evaluate(() => document.activeElement.checkVisibility() && getComputedStyle(document.activeElement).outlineStyle !== 'none'), from + ' to ' + to);
+      await page.evaluate(() => window.settingsClosed);
+      const step = from + ' to ' + to + ' from ' + opener;
+      assert.equal(await page.evaluate(() => document.activeElement.id), name === 'Open navigation' ? 'menu' : 'settings', step);
+      assert.ok(await page.evaluate(() => document.activeElement.checkVisibility() && getComputedStyle(document.activeElement).outlineStyle !== 'none'), step);
       await page.keyboard.press('Tab');
-      assert.ok(await page.evaluate(() => document.activeElement.matches('.fw-brand, #toggle') && document.activeElement.checkVisibility()), 'next after ' + name);
+      assert.ok(await page.evaluate(() => document.activeElement.matches('.fw-brand, #toggle') && document.activeElement.checkVisibility()), step + ': next after ' + name);
     }
     await page.emulateMedia({ forcedColors: 'none' });
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
