@@ -598,7 +598,7 @@ func TestSocketPath(t *testing.T) {
 	})
 }
 
-// P3: who can connect, as the kernel sees it. The helper runs as another user.
+// P3: who can connect, as the kernel sees it. The others are users of a container.
 func TestSocketUsers(t *testing.T) {
 	if path := os.Getenv("FLOWWATCH_TEST_DIAL"); path != "" {
 		c, err := net.Dial("unix", path)
@@ -608,14 +608,18 @@ func TestSocketUsers(t *testing.T) {
 		fmt.Printf("dial:%v remove:%v\n", err == nil, os.Remove(path) == nil)
 		return
 	}
-	if os.Geteuid() != 0 {
-		t.Skip("needs root to act as other users")
+	t.Parallel()
+	if os.Getenv("FLOWWATCH_INTEGRATION") != "1" {
+		t.Skip("set FLOWWATCH_INTEGRATION=1 to act as other users in containers")
 	}
 	path := socketDir(t)
 	dir := filepath.Dir(path)
-	const group = 23456
-	if err := os.Chown(dir, 0, group); err != nil {
-		t.Fatal(err)
+	group := os.Getegid()
+	if os.Geteuid() == 0 { // not the group a new socket would have anyway
+		group = 23456
+		if err := os.Chown(dir, 0, group); err != nil {
+			t.Fatal(err)
+		}
 	}
 	s, err := openSocket(path)
 	if err != nil {
@@ -623,24 +627,20 @@ func TestSocketUsers(t *testing.T) {
 	}
 	defer s.close()
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode().Perm() != 0o660 || info.Sys().(*syscall.Stat_t).Gid != group {
+	if err != nil || info.Mode().Perm() != 0o660 || int(info.Sys().(*syscall.Stat_t).Gid) != group {
 		t.Fatalf("%v, %v", info, err)
 	}
-	// Another process copies it. A file that this one had open for writing could still be
-	// open in a child just forked, and then not be started.
-	program := filepath.Join(filepath.Dir(dir), "helper")
-	if out, err := exec.Command("install", "-m", "0755", os.Args[0], program).CombinedOutput(); err != nil {
+	build := exec.Command("go", "test", "-c", "-o", filepath.Join(filepath.Dir(dir), "helper"), ".")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	for _, c := range []struct {
-		uid, gid uint32
-		want     string
-	}{{65532, group, "dial:true remove:false"}, {65532, 65532, "dial:false remove:false"}} {
-		cmd := exec.Command(program, "-test.run=^TestSocketUsers$")
-		cmd.Dir, cmd.Env = "/", []string{"FLOWWATCH_TEST_DIAL=" + path}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: c.uid, Gid: c.gid}}
-		if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), c.want) {
-			t.Errorf("user %d, group %d: %v %s", c.uid, c.gid, err, out)
+		user, want string
+	}{{fmt.Sprintf("65532:%d", group), "dial:true remove:false"}, {"65532:65531", "dial:false remove:false"}} {
+		if out := docker(t, "run", "--rm", "--network", "none", "--user", c.user, "-v", filepath.Dir(dir)+":/test", "-e", "FLOWWATCH_TEST_DIAL=/test/run/s",
+			"--entrypoint", "/test/helper", image, "-test.run=^TestSocketUsers$"); !strings.Contains(out, c.want) {
+			t.Errorf("user %s: %s", c.user, out)
 		}
 	}
 }

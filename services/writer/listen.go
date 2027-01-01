@@ -59,8 +59,8 @@ func (in *intake) review() {
 		case !turn:
 			turn = true
 		case waits, now-p.since >= in.w.liveWait:
-			p.conn.Close()
 			in.w.count(func(m *metrics) { m.Refused++ })
+			p.conn.Close()
 			continue
 		default:
 			waits = true
