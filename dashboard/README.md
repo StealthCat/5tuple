@@ -4,7 +4,9 @@
 
 There is no build, server or dependency. The browser reads the file in memory, and the page's content security policy blocks network requests.
 
-**Theme** starts in Navy. Choose Oxblood for dark red, Light for a light background or System to follow the device between Light and Navy. The same control works with the keyboard. Only the theme choice is saved. When browser storage is blocked, the change lasts for the current page. Local file storage can vary by browser. Reloading never restores traffic or an imported filename.
+**Theme** starts in Navy. Choose Oxblood for dark red, Light for a light background or System to follow the device between Light and Navy. The same control works with the keyboard. Only the theme choice is saved. Reloading never restores traffic or an imported filename.
+
+When you open `index.html` directly, the browser can return an earlier theme or no saved choice on reload. The viewer uses the choice it receives and falls back to Navy if none is available. If storage is blocked, a change lasts for the current page only.
 
 If you save output from Compose, use `--no-log-prefix`. Lines with a service-name prefix are not valid JSON. Keep live logs out of Git.
 
