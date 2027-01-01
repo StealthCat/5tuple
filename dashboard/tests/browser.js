@@ -1,11 +1,13 @@
 'use strict';
-// Drives the page over file:// in Chromium and refreshes ../screenshots. Needs Playwright.
+// Drives the local file and an intercepted HTTPS copy in Chromium. Needs Playwright.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
 
-const url = pathToFileURL(path.join(__dirname, '../index.html')).href;
+const viewer = path.join(__dirname, '../index.html');
+const url = pathToFileURL(viewer).href;
+const loopback = 'https://127.0.0.1/index.html';
 const fixture = (n) => path.join(__dirname, 'fixtures', n);
 const shot = (n) => path.join(__dirname, '../screenshots', n);
 const NOW = new Date('2026-12-01T14:00:20Z');
@@ -13,14 +15,18 @@ const NOW = new Date('2026-12-01T14:00:20Z');
 (async () => {
   const browser = await chromium.launch();
   const errors = [], requests = [];
-  async function visit(options) {
-    const context = await browser.newContext({ deviceScaleFactor: 2, ...options });
+  async function visit(options, target = url, blocked = false) {
+    const context = await browser.newContext({ deviceScaleFactor: 2, ...options, offline: true });
     const page = await context.newPage();
+    if (target === loopback) {
+      await page.route(loopback, route => route.fulfill({ path: viewer, contentType: 'text/html' }));
+    }
+    await page.addInitScript(traceTheme, blocked);
     page.on('pageerror', (e) => errors.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-    page.on('request', (r) => { if (r.url() !== url && !r.url().startsWith('data:')) requests.push(r.url()); });
+    page.on('request', (r) => { if (r.url() !== target && !r.url().startsWith('data:')) requests.push(r.url()); });
     await page.clock.setFixedTime(NOW);
-    await page.goto(url);
+    await page.goto(target);
     return page;
   }
   const fits = async (page) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'page scrolls sideways');
@@ -31,16 +37,98 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   const text = (page, sel) => page.locator(sel).innerText();
 
   const sizes = { desktop: { width: 1280, height: 900 }, mobile: { width: 390, height: 844 } };
+  const colors = { light: 'rgb(243, 246, 246)', dark: 'rgb(8, 19, 39)', oxblood: 'rgb(24, 14, 20)' };
+  const background = page => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  function traceTheme(blocked) {
+    if (blocked) Object.defineProperty(window, 'localStorage', {
+      get() { throw new DOMException('Blocked', 'SecurityError'); }
+    });
+    // Sample the browser's key before the viewer runs. A local file can get a
+    // different storage area on navigation, even after a successful write.
+    const read = () => blocked ? 'blocked' : localStorage.getItem('flowwatch.theme');
+    const trace = window.themeTrace = { initial: read() };
+    const sample = () => ({
+      key: read(), root: document.documentElement.dataset.theme,
+      color: getComputedStyle(document.body).backgroundColor
+    });
+    // Observe the body as it is parsed, before the first frame can paint.
+    const observer = new MutationObserver(() => {
+      if (!document.body) return;
+      observer.disconnect();
+      trace.first = sample();
+    });
+    observer.observe(document, { childList: true, subtree: true });
+    for (const event of ['DOMContentLoaded', 'pageshow']) {
+      window.addEventListener(event, () => {
+        trace[event] = { ...sample(), selected: document.querySelector('#theme').value };
+      });
+    }
+  }
+
+  const fileReads = { exact: 0, missing: 0, stale: 0 };
+  async function checkReload(page, choice, previous = null, blocked = false) {
+    const entries = value => value === null ? [] : [['flowwatch.theme', value]];
+    const target = page.url();
+    const systemColor = await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches) ? colors.dark : colors.light;
+    assert.equal(await page.inputValue('#theme'), choice);
+    assert.equal(await page.getAttribute('html', 'data-theme'), choice);
+    if (!blocked) assert.deepEqual(await page.evaluate(() => Object.entries(localStorage)), entries(choice));
+    await page.reload();
+    assert.equal(page.url(), target);
+    const selected = await page.inputValue('#theme');
+    const trace = await page.evaluate(() => window.themeTrace);
+    const saved = trace.initial;
+    if (blocked) {
+      assert.equal(saved, 'blocked');
+    } else if (page.url() === url) {
+      const result = saved === choice ? 'exact' : saved === null ? 'missing' : 'stale';
+      fileReads[result]++;
+      if (result !== 'exact') console.log('file reload', result, { choice, saved, selected });
+      assert.ok([null, previous, choice].includes(saved), 'only previously written themes may reappear');
+      if (process.env.STRICT_FILE_THEME === '1') assert.equal(saved, choice);
+    } else {
+      assert.equal(saved, choice, 'HTTPS reload must retain the exact choice');
+    }
+    const expected = blocked || saved === null ? 'dark' : saved;
+    const color = expected === 'system' ? systemColor : colors[expected];
+    const first = { key: saved, root: expected, color };
+    assert.deepEqual(trace.first, first);
+    for (const event of ['DOMContentLoaded', 'pageshow']) {
+      assert.deepEqual(trace[event], { ...first, selected: expected }, event);
+    }
+    assert.equal(selected, expected);
+    assert.equal(await page.getAttribute('html', 'data-theme'), expected);
+    assert.equal(await background(page), color);
+    if (!blocked) assert.deepEqual(await page.evaluate(() => Object.entries(localStorage)), entries(saved));
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    assert.ok(await page.isHidden('#dash'), 'no traffic is restored');
+    assert.equal(await page.inputValue('#file'), '');
+  }
   for (const [size, viewport] of Object.entries(sizes)) {
-    for (const colorScheme of ['light', 'dark']) {
-      const page = await visit({ viewport, colorScheme, reducedMotion: 'reduce' });
+    for (const [theme, color] of Object.entries(colors)) {
+      const page = await visit({ viewport, colorScheme: 'light', reducedMotion: 'reduce' });
+      assert.equal(await background(page), colors.dark, 'a fresh viewer starts in Navy');
+      assert.equal(await page.inputValue('#theme'), 'dark');
+      assert.deepEqual(await page.locator('#theme option').allTextContents(), ['Navy', 'Oxblood', 'Light', 'System']);
+      assert.equal(await page.evaluate(() => localStorage.length), 0);
+      if (theme !== 'dark') await page.selectOption('#theme', theme);
+      assert.equal(await background(page), color);
       await page.click('#demo');
       assert.ok(await page.isVisible('#demo-banner'));
       await fits(page);
       assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
       assert.equal(await text(page, '#total'), '9,324');
       assert.equal(await text(page, '#mean'), 'Average 1.86/s');
-      await page.screenshot({ path: shot(`demo-${size}-${colorScheme}.png`), fullPage: true });
+      await page.screenshot({ path: shot(`demo-${size}-${theme}.png`), fullPage: true });
+      await page.click('#inspect-gap');
+      assert.match(await page.getAttribute('#plot', 'aria-valuetext'), /Gap/);
+      await page.selectOption('#theme', 'system');
+      assert.equal(await background(page), colors.light);
+      await page.emulateMedia({ colorScheme: 'dark' });
+      assert.equal(await background(page), colors.dark);
+      assert.equal(await text(page, '#total'), '9,324');
+      assert.match(await page.getAttribute('#plot', 'aria-valuetext'), /Gap/);
+      await checkReload(page, 'system', theme === 'dark' ? null : theme);
       await page.context().close();
     }
   }
@@ -150,7 +238,10 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   await page.waitForSelector('#table-rows tr');
   assert.equal(await page.locator('#table-rows .gaprow').count(), 2);
   await page.selectOption('#theme', 'dark');
-  assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(12, 24, 28)');
+  assert.equal(await background(page), colors.dark);
+  await page.focus('#theme');
+  await page.keyboard.press('ArrowDown');
+  assert.equal(await background(page), colors.oxblood);
   const wide = JSON.stringify({schema: 1, seconds: 1, datagrams: 1, rejected: 0, invalid: 0, missing_template: 0,
     templates: 0, options: 0, records: 1, ipv4: 1, ipv6: 0, vlan: 0, interfaces: 0, sampling: 0, octets: 99})
     .replace('"octets":99', '"octets":18446744073709551615');
@@ -160,11 +251,25 @@ const NOW = new Date('2026-12-01T14:00:20Z');
   assert.equal(await page.locator('#table-rows .gaprow').count(), 1);
   assert.match(await text(page, '#table-rows'), /18,446,744,073,709,551,615/);
   assert.equal(await page.locator('#svg path').last().getAttribute('d').then(d => d.split('M').length - 1), 2);
-  await page.reload();
+  await checkReload(page, 'oxblood', 'dark');
+  console.log('file theme reloads', fileReads);
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.className), 'skip');
   await page.keyboard.press('Tab');
   assert.equal(await page.evaluate(() => document.activeElement.id), 'file');
+
+  // Use the very same bytes offline on a stable origin, then deny file storage.
+  for (const blocked of [false, true]) {
+    for (const choice of ['system', 'oxblood']) {
+      const control = await visit({ viewport: sizes.desktop, colorScheme: 'light' }, blocked ? url : loopback, blocked);
+      assert.equal(await control.inputValue('#theme'), 'dark');
+      await control.click('#demo');
+      await control.selectOption('#theme', choice);
+      assert.equal(await background(control), choice === 'system' ? colors.light : colors.oxblood);
+      await checkReload(control, choice, null, blocked);
+      await control.context().close();
+    }
+  }
 
   // No earlier page may use even the exact URL of the policy probe.
   assert.deepEqual(requests, []);

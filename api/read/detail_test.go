@@ -55,7 +55,11 @@ func TestFlowSnapshotAndWithdrawal(t *testing.T) {
 	start := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
 	var phase atomic.Int32
 	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
-		write := json.NewEncoder(w).Encode
+		write := func(row object) {
+			if err := replayEncode(json.NewEncoder(w), row, r.FormValue("query")); err != nil {
+				t.Error(err)
+			}
+		}
 		if phase.Load() > 0 {
 			write(event(start.Add(55*time.Minute), 3))
 		}
@@ -111,7 +115,9 @@ func TestContractReplayAndFilters(t *testing.T) {
 			t.Error("family missing")
 		}
 		at := time.Date(2026, 12, 1, 13, 41, 0, 0, time.UTC)
-		json.NewEncoder(w).Encode(event(at, 1))
+		if err := replayEncode(json.NewEncoder(w), event(at, 1), sql); err != nil {
+			t.Error(err)
+		}
 	})
 	l := setup(t, c)
 	for _, id := range []string{"queryRankings", "queryFlows", "queryEntity"} {

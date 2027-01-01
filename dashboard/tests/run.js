@@ -12,11 +12,15 @@ const suites = [
   { name: 'shared UI', dir: 'ui', unit: 'ui.test.js' },
   { name: 'onboarding', dir: 'onboarding', unit: 'source.test.js', capture: 'env' },
   { name: 'account', dir: 'account', unit: 'session.test.js', capture: 'flag' },
+  { name: 'live account', dir: 'account/live', unit: 'session.test.js', capture: 'flag' },
   { name: 'shell', dir: 'shell', unit: 'view.test.js' },
   { name: 'table', dir: 'table' },
   { name: 'charts', dir: 'charts', unit: 'model.test.js' },
   { name: 'overview', dir: 'pages/overview', unit: 'model.test.js', capture: 'flag' },
-  { name: 'flows', dir: 'pages/flows', unit: 'model.test.js', capture: 'flag' }
+  { name: 'flows', dir: 'pages/flows', unit: 'model.test.js', capture: 'flag' },
+  { name: 'devices', dir: 'pages/devices', unit: 'model.test.js', capture: 'flag' },
+  { name: 'collector health', dir: 'pages/health', unit: 'model.test.js', capture: 'flag' },
+  { name: 'alerts', dir: 'features/alerts', unit: 'model.test.js', capture: 'flag' }
 ];
 
 function run(work, env) {

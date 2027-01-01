@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { chromium } = require('playwright');
-const X = require('./fixtures.js'), shell = require('./shell.js'), FlowView = require('../../../shell/view.js');
+const X = require('./fixtures.js'), shell = require('./shell.js');
 const root = path.join(__dirname, '../../..'), shots = path.join(__dirname, '../screenshots'), update = process.argv.includes('--update'), mock = process.env.MOCK;
 const ORIGIN = 'http://flowwatch.test', PAGE = ORIGIN + '/pages/devices/preview.html', MIN = 60000;
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
@@ -47,7 +47,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       settled: () => until(async () => await page.getAttribute('#page > .fw-stack', 'aria-busy') === 'false' && !await page.locator('.fw-loading').count() && !/Looking up the name/.test(await t.text()) && !await page.isDisabled('#toggle'), 'page to load'),
       look: async a => { await page.getByRole('button', { name: new RegExp('name of ' + a + '$') }).click(); await t.settled(); return t.row(a); },
       open: async a => { await page.click(`[data-address="${a}"]`); await t.settled(); },
-      pass: async m => { api.minutes += m; await page.clock.runFor(m * MIN + 1000); },
+      pass: async m => { api.minutes += m; for (let left = m * MIN + 1000; left > 0; left -= 5000) { await page.clock.runFor(Math.min(left, 5000)); await new Promise(r => setTimeout(r, 15)); } }, // in steps shorter than the client's timeout
       clean: async () => assert.doesNotMatch(await page.evaluate(() => JSON.stringify([location.href, history.state, document.title, { ...localStorage }, { ...sessionStorage }])), PRIVATE) };
     if (ready) await t.settled();
     return t;
@@ -74,7 +74,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       assert.deepEqual(asked, []); await page.close();
     }],
     ['the list shows addresses at once and asks for no name', async open => {
-      const t = await open(); await t.pass(1); await t.settled();
+      const t = await open(); await t.pass(1); await until(() => t.count('rankings') === 2, 'refresh'); await t.settled();
       assert.equal(await t.page.locator('.dv-name').count(), 10); assert.equal(t.count('entities'), 0); assert.doesNotMatch(await t.text(), /\.invalid/); assert.match(await t.row('2001:db8::14'), /^2001:db8::14\s+IPv6/);
       await t.page.getByRole('button', { name: 'Next' }).click(); assert.match(await t.text('.dv-list'), /11–1\d of 1\d/); assert.equal(t.count('entities'), 0); assert.equal(t.count('rankings'), 2);
     }],
@@ -229,7 +229,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const t = await visit(o); if (a) await t.open(a); else if (!o.scenario) await t.look('192.0.2.61'); await t.page.evaluate(() => document.activeElement.blur()); await t.page.screenshot({ path: path.join(shots, file + '.png'), fullPage: true }); await t.page.context().close();
     }
   }
-  if (!mock && !only) { if (FlowView.pages.devices) await shell(browser); else console.log('The live shell has no devices page yet, so the shell checks did not run'); }
+  if (!mock && !only) await shell(browser, update && shots);
   await browser.close();
   console.log(results.length + ' of ' + checks.length + ' browser checks passed'); if (failed) process.exitCode = 1;
 })().catch(e => { console.error(e); process.exit(1); });

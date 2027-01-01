@@ -61,7 +61,7 @@ The collector uses Linux host networking so it can bind the exact destination an
 Use authorized read access to this private repo. Keep credentials out of URLs. Use a new directory:
 
 ```sh
-git clone https://github.com/StealthCat/FlowWatch.git flowwatch-pilot
+git clone https://github.com/StealthCat/5tuple.git flowwatch-pilot
 ```
 
 ```sh
@@ -104,7 +104,7 @@ Build ahead of the window. Both runs use this image:
 docker compose -p flowwatch-pilot build collector
 ```
 
-**Always pass `-p flowwatch-pilot`.** With the default name, `down` could remove another FlowWatch collector on the same host.
+**Always pass `-p flowwatch-pilot`.** With the default name, `down` could remove another 5Tuple collector on the same host.
 
 ## 3. Start sequence
 

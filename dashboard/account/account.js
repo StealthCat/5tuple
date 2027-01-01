@@ -67,7 +67,7 @@ function leave(text, explicit = false) {
   $('content').replaceChildren();
   $('identity').textContent = $('title').textContent = $('period').textContent = '';
   notice('notice','');
-  document.title = 'Sign in · FlowWatch';
+  document.title = 'Sign in · 5Tuple';
   $('entry').hidden = false;
   $('login').reset();
   $('password').type = 'password';
@@ -116,7 +116,7 @@ function render(user) {
   $('private').hidden = nav.hidden = $('logout').hidden = false;
   $('identity').textContent = user.name+' · '+roleName(user.role);
   $('title').textContent = directory ? 'Manage accounts' : FlowView.pages[active];
-  document.title = $('title').textContent+' · FlowWatch';
+  document.title = $('title').textContent+' · 5Tuple';
   notice('notice','');
   cleanAddress();
   const content = $('content');

@@ -47,7 +47,7 @@ for module in api contracts/api mocks/api services/summary integrations/identity
 done
 ```
 
-- `api` tests role checks, simulated idle expiry, revocation, concurrent sign-out and the account command.
+- `api` tests role checks, simulated idle expiry, revocation, concurrent sign-out, the account command and the alert inbox. Its entry lists 19 mandatory passes. `TestLivePage` opens that page in Chromium. CI installs Node 24.24.0 and Playwright 1.63.0 for this entry only, and sets `ALERTS_BROWSER=1`. The loop above skips that one test. Run it with `cd api && ALERTS_BROWSER=1 go test -count=1 -run LivePage -v ./alerts`, with Playwright on `NODE_PATH`.
 - `contracts/api` loads `openapi.json`, `examples.json` and the referenced `contracts/flow-v1/schema.json`. The suite checks example coverage, requests and rejected responses.
 - `mocks/api` uses the local contract module. Tests cover scenario responses, access checks before parsing, paging, retention during paging and cursor restrictions.
 - `services/summary` runs the history library and command tests against disposable SQLite databases. Keep `contracts/summary-v1/cases.json` in the checkout. No live collector, system service or persistent history is needed.
@@ -119,14 +119,18 @@ export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 
 The writer tests use the embedded migrations from `storage/clickhouse`, the server configuration and shared flow v1 fixtures. CI pre-pulls the exact image digest in the test source and checks Docker start events for the disposable test containers. An unavailable daemon or zero matching starts fails the job. Test cleanup removes containers and volumes, with an additional cleanup step on the isolated runner.
 
-The workflow checks the JSON stream from that same integration run. Its `services/writer` entry lists 33 mandatory passes:
+The workflow checks the JSON stream from that same integration run. Its `services/writer` entry lists 58 mandatory passes.
 
 | Cases | Coverage |
 |---|---|
 | 20 writer tests | Contract, disabled defaults, queue and deadline handling, discarded references, ambiguous inserts and gateway arguments |
+| 18 input and listener tests | Split and interrupted rows, buffer clearing, deadlines, connection limits, backpressure, shutdown and socket policy |
+| 2 Docker socket tests | `TestListenerProcess` and `TestSocketUsers` exercise the writer process and socket access across user identities |
 | 6 database tests | Store, migration recovery, crash, disk pressure, outage through expiry and lost reply |
 | 5 named `TestStore` children | Retention changes, cross-hour conflicts, interrupted maintenance, unverified exporters and default gateway behavior |
 | 2 named `TestOutageThroughExpiry` children | Conflicting delivery before or during the outage |
+| 3 connection tests | Idle connections, no replay after a lost response and maintenance across the idle limit |
+| 2 privacy checks | `TestLogsOn` checks how the writer tests interpret effective ClickHouse log settings. `TestStore/nothing_private_is_logged` verifies that system logs are disabled and a synthetic marker stays out of container logs and server files. |
 
 Only the optional `TestMeasure` benchmark is excluded. Any skip event fails CI. Keep raw test output local. To check omission detection in a disposable copy, add `-json` and change the exclusion to `-skip '^(TestMeasure|TestDiscardedEventsAreReleased)$'`. With the writer list in `REQUIRED`, the workflow checker must reject the missing pass even if Go succeeds. Removing the tail clear in either `writer.expire` or `writer.admit` must fail `TestDiscardedEventsAreReleased`.
 

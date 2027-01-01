@@ -1,6 +1,6 @@
 # Local sign-in
 
-Go package for sign-in, sessions and role checks in the live FlowWatch API. It follows the limits in [privacy boundaries](../../docs/architecture/privacy.md). The offline file viewer does not use it and needs no account.
+Go package for sign-in, sessions and role checks in the live 5Tuple API. It follows the limits in [privacy boundaries](../../docs/architecture/privacy.md). The offline file viewer does not use it and needs no account.
 
 There is no server here yet. The API entry point is part of #24.
 

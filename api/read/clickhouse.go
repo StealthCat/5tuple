@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -161,22 +162,27 @@ func (f filter) predicate(params map[string]string) string {
 // Keep observation times for coverage even when no rows match a filter.
 // Refuse oversized slices instead of returning partial totals.
 const maxEvents = 50000
+
+// Both projections have one row per source event. Do not move the predicate
+// into WHERE: coverage and the refusal limit apply before filtering.
 const selectFlows = `SELECT toUnixTimestamp64Nano(observed_at) AS observed_ns,
- toUnixTimestamp64Nano(received_at) AS received_ns, observed_from,
- session_id, observation_domain, toUnixTimestamp(export_at) AS exported,
- sequence, set_index, record_index,
- toUnixTimestamp64Nano(start_utc) AS start_ns, toUnixTimestamp64Nano(end_utc) AS end_ns,
- family, src_addr, dst_addr, src_port, dst_port, protocol, ingress_interface, egress_interface,
- ingress_vlan, egress_vlan, bytes_delta, packets_delta, bytes_total, packets_total,
- direction, nat_evidence, sampling, sampling_legacy_interval, sampling_legacy_algorithm,
- sampling_selector_algorithm, sampling_packet_interval, sampling_packet_space,
- unknown_fields, unsupported_fields, toUInt8(ifNull(%s, 0)) AS selected
+ toUInt8(ifNull(%s, 0)) AS selected, bytes_delta, packets_delta, sampling,
+ family, src_addr, dst_addr, protocol, dst_port,
+ ingress_interface, egress_interface, ingress_vlan, egress_vlan%s
  FROM flowwatch.live_flows
  WHERE exporter_id = {source:UUID}
  AND observed_at >= fromUnixTimestamp64Nano({start:Int64})
  AND observed_at < fromUnixTimestamp64Nano({end:Int64})
  LIMIT %d SETTINGS max_execution_time=10, max_result_bytes=67108864,
- result_overflow_mode='throw', output_format_json_quote_64bit_integers=1 FORMAT JSONEachRow`
+ result_overflow_mode='throw', output_format_json_quote_64bit_integers=1 FORMAT JSONCompactEachRow`
+
+const listColumns = `, toUnixTimestamp64Nano(received_at) AS received_ns, observed_from,
+ session_id, observation_domain, toUnixTimestamp(export_at) AS exported,
+ sequence, set_index, record_index,
+ toUnixTimestamp64Nano(start_utc) AS start_ns, toUnixTimestamp64Nano(end_utc) AS end_ns,
+ src_port, bytes_total, packets_total, direction, nat_evidence, sampling_legacy_interval,
+ sampling_legacy_algorithm, sampling_selector_algorithm, sampling_packet_interval, sampling_packet_space,
+ unknown_fields, unsupported_fields`
 
 func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow, error) {
 	if q.Entity.Value != "" {
@@ -188,7 +194,11 @@ func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow
 	}
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
-	form.WriteField("query", fmt.Sprintf(selectFlows, q.Filter.predicate(params), maxEvents+1))
+	extra := ""
+	if q.Dimension == "" && q.Entity.Value == "" {
+		extra = listColumns
+	}
+	form.WriteField("query", fmt.Sprintf(selectFlows, q.Filter.predicate(params), extra, maxEvents+1))
 	for name, v := range params {
 		form.WriteField("param_"+name, v)
 	}
@@ -208,14 +218,27 @@ func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow
 		return nil, unavailable
 	}
 	var out []flow
+	row := make(compactRow, 0, fullWidth)
 	scan := bufio.NewScanner(res.Body)
 	for scan.Scan() {
 		if len(out) >= maxEvents || ctx.Err() != nil {
 			return nil, unavailable
 		}
-		f, err := decodeFlow(scan.Bytes(), source)
+		line := scan.Bytes()
+		if json.Unmarshal(line, &row) != nil {
+			return nil, unavailable
+		}
+		f, err := row.decode(source, extra != "", q.Dimension)
 		if err != nil || f.at.Before(q.Range.From) || !f.at.Before(q.Range.To) {
 			return nil, unavailable
+		}
+		if f.selected && extra != "" {
+			f.raw = bytes.Clone(line)
+		}
+		// Avoid repeatedly copying a growing slice on large reads. Small
+		// requests still pay only for the rows they actually return.
+		if len(out) == 8192 {
+			out = slices.Grow(out, maxEvents-len(out))
 		}
 		out = append(out, f)
 	}
@@ -226,112 +249,240 @@ func (c *ClickHouse) read(ctx context.Context, source string, q request) ([]flow
 }
 
 type flow struct {
-	id           string
-	at, received time.Time
-	from         string
-	fields       object
-	selected     bool
-	src, dst     netip.Addr
-	bytes, pkts  value
-	sampled      bool
+	id          string
+	at          time.Time
+	raw         []byte
+	fields      object
+	selected    bool
+	src, dst    netip.Addr
+	bytes, pkts value
+	sampled     bool
 }
 
-func decodeFlow(line []byte, source string) (flow, error) {
-	var row object
+// Positional columns in selectFlows and listColumns. The scratch slice is
+// reused across rows. No reference to it survives decode.
+type compactRow []any
+
+const (
+	observed = iota
+	selected
+	bytesDelta
+	packetsDelta
+	sampling
+	family
+	srcAddr
+	dstAddr
+	protocol
+	dstPort
+	ingressInterface
+	egressInterface
+	ingressVLAN
+	egressVLAN
+	aggregateWidth
+)
+const (
+	received = aggregateWidth + iota
+	observedFrom
+	sessionID
+	domain
+	exported
+	sequence
+	setIndex
+	recordIndex
+	startNS
+	endNS
+	srcPort
+	bytesTotal
+	packetsTotal
+	direction
+	natEvidence
+	legacyInterval
+	legacyAlgorithm
+	selectorAlgorithm
+	packetInterval
+	packetSpace
+	unknownFields
+	unsupportedFields
+	fullWidth
+)
+
+func (row compactRow) instant(i int) (time.Time, error) {
+	text, ok := row[i].(string)
+	if !ok {
+		return time.Time{}, unavailable
+	}
+	ns, err := strconv.ParseInt(text, 10, 64)
+	if err != nil {
+		return time.Time{}, unavailable
+	}
+	return time.Unix(0, ns).UTC(), nil
+}
+
+func (row compactRow) counter(i int) (value, error) {
+	if row[i] == nil {
+		return value{}, nil
+	}
+	text, ok := row[i].(string)
+	if !ok {
+		return value{}, unavailable
+	}
+	n, err := strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		return value{}, unavailable
+	}
+	return value{known: true, n: n}, nil
+}
+
+func (row compactRow) address(i int) (netip.Addr, error) {
+	if row[i] == nil {
+		return netip.Addr{}, nil
+	}
+	text, _ := row[i].(string)
+	a, err := netip.ParseAddr(text)
+	if err != nil || a.Zone() != "" {
+		return netip.Addr{}, unavailable
+	}
+	if row[family] == float64(4) {
+		a = a.Unmap()
+	}
+	return a, nil
+}
+
+func (row compactRow) decode(source string, full bool, dimension string) (flow, error) {
 	var f flow
-	if json.Unmarshal(line, &row) != nil {
+	if full && len(row) != fullWidth || !full && len(row) != aggregateWidth {
 		return f, unavailable
 	}
-	var key []any
-	for _, k := range []string{"session_id", "observation_domain", "exported", "sequence", "set_index", "record_index"} {
-		if row[k] == nil {
-			return f, unavailable
-		}
-		key = append(key, row[k])
+	var err error
+	if f.at, err = row.instant(observed); err != nil {
+		return f, err
 	}
-	data, _ := json.Marshal(key)
-	sum := sha256.Sum256(append([]byte(source), data...))
-	f.id = hex.EncodeToString(sum[:16])
-	f.fields = object{}
-	for name, dst := range map[string]*time.Time{"observed_ns": &f.at, "received_ns": &f.received, "start_ns": nil, "end_ns": nil} {
-		if row[name] == nil && dst == nil {
-			continue
-		}
-		ns, err := strconv.ParseInt(fmt.Sprint(row[name]), 10, 64)
-		if err != nil {
-			return f, unavailable
-		}
-		t := time.Unix(0, ns).UTC()
-		if dst != nil {
-			*dst = t
-		} else {
-			f.fields[strings.TrimSuffix(name, "_ns")+"_utc"] = t
-		}
-	}
-	f.from, _ = row["observed_from"].(string)
-	if f.from != "end" && f.from != "start" && f.from != "export" {
+	if row[selected] != float64(0) && row[selected] != float64(1) {
 		return f, unavailable
 	}
-	selected, ok := row["selected"].(float64)
-	if !ok || (selected != 0 && selected != 1) {
-		return f, unavailable
+	f.selected = row[selected] == float64(1)
+	if f.bytes, err = row.counter(bytesDelta); err != nil {
+		return f, err
 	}
-	f.selected = selected == 1
-	for _, name := range []string{"family", "protocol", "src_port", "dst_port", "ingress_interface", "egress_interface", "ingress_vlan", "egress_vlan", "direction", "nat_evidence", "sampling"} {
-		if v := row[name]; v != nil && v != "absent" {
-			f.fields[name] = v
-		}
+	if f.pkts, err = row.counter(packetsDelta); err != nil {
+		return f, err
 	}
-	for name, dst := range map[string]*netip.Addr{"src_addr": &f.src, "dst_addr": &f.dst} {
-		if row[name] == nil {
-			continue
-		}
-		a, e := netip.ParseAddr(fmt.Sprint(row[name]))
-		if e != nil || a.Zone() != "" {
-			return f, unavailable
-		}
-		if row["family"] == float64(4) {
-			a = a.Unmap()
-		}
-		*dst = a
-		f.fields[name] = a.String()
+	if f.src, err = row.address(srcAddr); err != nil {
+		return f, err
 	}
-	for _, k := range []string{"bytes_delta", "packets_delta", "bytes_total", "packets_total"} {
-		if row[k] == nil {
-			continue
-		}
-		v, ok := row[k].(string)
-		n, e := strconv.ParseUint(v, 10, 64)
-		if !ok || e != nil {
-			return f, unavailable
-		}
-		f.fields[k] = v
-		if k == "bytes_delta" {
-			f.bytes = value{true, n}
-		}
-		if k == "packets_delta" {
-			f.pkts = value{true, n}
-		}
+	if f.dst, err = row.address(dstAddr); err != nil {
+		return f, err
 	}
-	if v := row["sampling"]; v == "record" || v == "options" {
-		evidence := object{"source": v}
-		for _, name := range []string{"legacy_interval", "legacy_algorithm", "selector_algorithm", "packet_interval", "packet_space"} {
-			if n := row["sampling_"+name]; n != nil {
-				evidence[name] = n
+	f.sampled = row[sampling] == "record" || row[sampling] == "options"
+	if !full {
+		// Only numeric dimensions need a lookup. Address rankings and entity
+		// series use the parsed addresses directly.
+		if f.selected {
+			switch dimension {
+			case "protocol":
+				f.fields = object{"protocol": row[protocol]}
+			case "dst_port":
+				f.fields = object{"dst_port": row[dstPort]}
+			case "interface":
+				f.fields = object{"ingress_interface": row[ingressInterface], "egress_interface": row[egressInterface]}
+			case "vlan":
+				f.fields = object{"ingress_vlan": row[ingressVLAN], "egress_vlan": row[egressVLAN]}
 			}
 		}
-		f.fields["sampling"] = evidence
-		f.sampled = true
+		return f, nil
 	}
-	for _, state := range []string{"unknown", "unsupported"} {
-		names, _ := row[state+"_fields"].([]any)
+	// Check the full projection even when a row will not be displayed.
+	if _, err = row.instant(received); err != nil {
+		return f, err
+	}
+	for _, i := range []int{startNS, endNS} {
+		if row[i] != nil {
+			if _, err = row.instant(i); err != nil {
+				return f, err
+			}
+		}
+	}
+	for _, i := range []int{bytesTotal, packetsTotal} {
+		if _, err = row.counter(i); err != nil {
+			return f, err
+		}
+	}
+	switch row[observedFrom] {
+	case "start", "end", "export":
+	default:
+		return f, unavailable
+	}
+	for _, i := range []int{unknownFields, unsupportedFields} {
+		names, ok := row[i].([]any)
+		if !ok && row[i] != nil {
+			return f, unavailable
+		}
 		for _, name := range names {
-			k, ok := name.(string)
-			if !ok {
+			if _, ok := name.(string); !ok {
 				return f, unavailable
 			}
-			f.fields[k] = state
 		}
 	}
+	key := row[sessionID : recordIndex+1]
+	for _, v := range key {
+		if v == nil {
+			return f, unavailable
+		}
+	}
+	if f.selected {
+		// Preserve the v1 identity and tie break byte for byte.
+		data, _ := json.Marshal(key)
+		sum := sha256.Sum256(append([]byte(source), data...))
+		f.id = hex.EncodeToString(sum[:16])
+	}
 	return f, nil
+}
+
+// Expand only the displayed page. The same bytes were validated during
+// the scan, then copied before the scanner advanced.
+func (f flow) display(source string) object {
+	var row compactRow
+	if err := json.Unmarshal(f.raw, &row); err != nil {
+		return nil
+	}
+	fields := object{}
+	for i, name := range map[int]string{
+		family: "family", protocol: "protocol", srcPort: "src_port", dstPort: "dst_port",
+		ingressInterface: "ingress_interface", egressInterface: "egress_interface",
+		ingressVLAN: "ingress_vlan", egressVLAN: "egress_vlan", direction: "direction",
+		natEvidence: "nat_evidence", sampling: "sampling", bytesDelta: "bytes_delta",
+		packetsDelta: "packets_delta", bytesTotal: "bytes_total", packetsTotal: "packets_total",
+	} {
+		if v := row[i]; v != nil && v != "absent" {
+			fields[name] = v
+		}
+	}
+	if f.src.IsValid() {
+		fields["src_addr"] = f.src.String()
+	}
+	if f.dst.IsValid() {
+		fields["dst_addr"] = f.dst.String()
+	}
+	for i, name := range map[int]string{startNS: "start_utc", endNS: "end_utc"} {
+		if row[i] != nil {
+			fields[name], _ = row.instant(i)
+		}
+	}
+	if f.sampled {
+		evidence := object{"source": row[sampling]}
+		for i, name := range []string{"legacy_interval", "legacy_algorithm", "selector_algorithm", "packet_interval", "packet_space"} {
+			if v := row[legacyInterval+i]; v != nil {
+				evidence[name] = v
+			}
+		}
+		fields["sampling"] = evidence
+	}
+	for i, state := range []string{"unknown", "unsupported"} {
+		names, _ := row[unknownFields+i].([]any)
+		for _, k := range names {
+			fields[k.(string)] = state
+		}
+	}
+	receipt, _ := row.instant(received)
+	return object{"id": f.id, "observed_utc": utc(f.at), "observed_from": row[observedFrom], "received_utc": utc(receipt), "source_id": source, "flow": fields}
 }

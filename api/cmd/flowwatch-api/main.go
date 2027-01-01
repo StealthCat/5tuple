@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"flag"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/StealthCat/FlowWatch/api/alerts"
 	"github.com/StealthCat/FlowWatch/api/auth"
 	"github.com/StealthCat/FlowWatch/api/read"
 	"github.com/StealthCat/FlowWatch/services/summary"
@@ -34,6 +36,9 @@ func run(args []string, serve func(*http.Server, string, string) error) error {
 	ca := flags.String("detail-ca", "", "trusted PEM CA file for ClickHouse HTTPS")
 	raw := flags.Duration("detail-retention", 0, "configured whole-hour raw retention")
 	timeout := flags.Duration("timeout", 5*time.Second, "query timeout")
+	saved := flags.Bool("saved-views", false, "enable private in-memory saved views with detail reads")
+	rules := flags.String("alert-rules", "", "optional alert rules file, together with -alert-state")
+	state := flags.String("alert-state", "", "alert state file made by flowwatch-alerts init")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -43,6 +48,9 @@ func run(args []string, serve func(*http.Server, string, string) error) error {
 	}
 	if *cert == "" || *key == "" || *accounts == "" || *history == "" || flags.NArg() != 0 {
 		return errors.New("expected TLS files, accounts and history")
+	}
+	if (*rules == "") != (*state == "") {
+		return errors.New("alerts need both -alert-rules and -alert-state")
 	}
 	store, err := summary.Open(*history)
 	if err != nil {
@@ -58,9 +66,29 @@ func run(args []string, serve func(*http.Server, string, string) error) error {
 	if cfg.Detail != nil {
 		local.Enabled = []auth.Permission{auth.ReadDetail}
 	}
+	if *saved {
+		if cfg.Detail == nil {
+			return errors.New("saved views require detail reads")
+		}
+		stop, err := registerViews(&cfg, &local, *raw)
+		if err != nil {
+			return err
+		}
+		defer stop()
+	}
 	cfg.Auth, err = auth.New(local)
 	if err != nil {
 		return errors.New("cannot initialize local sign-in")
+	}
+	var inbox *alerts.Unit
+	if *rules != "" {
+		inbox, err = alerts.Open(alerts.Options{Auth: cfg.Auth, History: *history, Source: *source, Retention: *retained, Timeout: *timeout,
+			Rules: *rules, State: *state, Log: slog.Default()})
+		if err != nil {
+			return err // a fixed text
+		}
+		defer inbox.Close()
+		cfg.Routes = append(cfg.Routes, inbox.Register)
 	}
 	handler, err := read.New(cfg)
 	if err != nil {
@@ -69,6 +97,12 @@ func run(args []string, serve func(*http.Server, string, string) error) error {
 	server := http.Server{Addr: a.String(), Handler: proxyOnly(handler, browserOrigin, trusted), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 45 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10,
 		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS12}, ErrorLog: log.New(io.Discard, "", 0)}
+	if inbox != nil {
+		ctx, stop := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { inbox.Run(ctx); close(done) }()
+		defer func() { stop(); <-done }() // before the files close
+	}
 	if err := serve(&server, *cert, *key); err != nil {
 		return errors.New("TLS server stopped")
 	}

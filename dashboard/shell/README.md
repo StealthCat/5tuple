@@ -1,4 +1,4 @@
-# FlowWatch navigation and time range
+# 5Tuple navigation and time range
 
 Open [index.html](index.html) directly from disk. This shell uses the [shared Current UI](../ui/README.md) and a local, deterministic aggregate demo. No build, API, credentials or internet connection are needed. Select **Synthetic demo** to check the source or open the [standalone file viewer](../index.html). The viewer remains independent of this application.
 
@@ -7,7 +7,7 @@ Open [index.html](index.html) directly from disk. This shell uses the [shared Cu
 1. Select a preset under **Last hour**. Live follows the most recent completed minute. Pause to hold that end time. Resume moves the same duration to the latest minute.
 2. Choose **Investigate peak** for up to five minutes around the busiest minute. Back restores the exact earlier interval, paused, and focuses the link. Forward revisits the investigation. The three navigation links keep the selected time and zone.
 3. Choose **Custom range** to pause on an interval of one minute to 30 days. Both endpoints are whole minutes with an exclusive end. The end cannot be in the future. Changing time zone preserves the instants. Skipped or repeated daylight-saving minutes require an unambiguous time or UTC.
-4. **Reset** returns to the live overview, last hour, UTC. Theme is independent. Open the header controls or the drawer's **Appearance & shortcuts** to choose System, Light or Dark.
+4. **Reset** returns to the live overview, last hour, UTC. It keeps your theme. Open **Appearance & shortcuts** in the header or navigation drawer to choose Navy (the default), Oxblood, Light or System. System follows the device between Light and Navy.
 
 | Shortcut | Action |
 | --- | --- |
@@ -42,8 +42,8 @@ The demo has complete coverage and no detailed records. It never reads a file, p
 [live.html](live.html) is the same shell around the [live overview](../pages/overview/README.md). It asks only the service it is served from, so it can't load data when opened from disk. The offline demo above still makes no requests.
 
 - `live.js` provides the source: `start()` resolves once the service clock is known, `now()` replaces the browser clock, and `draw(view)` shows the page. Without it, `shell.js` uses the demo.
-- Investigation and collector pages are not connected yet.
-- Its checks are part of the [overview suite](../pages/overview/README.md#checks).
+- It shows the overview, the [investigation](../pages/flows/), the [devices](../pages/devices/README.md), the [alerts](../features/alerts/README.md) and the [collector page](../pages/health/README.md). `devices` and `alerts` are page names only here, so the demo never offers them. They share one service clock and one private selection, `handoff`. Losing access on any of them clears all. Sign-in, sign-out in other tabs and session activity are described in the [account page](../account/live/README.md#in-the-live-shell).
+- Its checks are part of the suites of those pages.
 
 ## Checks
 

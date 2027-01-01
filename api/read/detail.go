@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"math/big"
 	"net/netip"
 	"slices"
@@ -74,8 +73,9 @@ func (s *service) detail(ctx context.Context, op string, q request, rows []flow,
 		if p.snap != nil || len(matched) > q.Limit {
 			var err error
 			matched, cover, err = pin(ctx, p, matched, cover, func(f flow) digest {
-				b, _ := json.Marshal([]any{f.id, f.at, f.received, f.from, f.fields})
-				return sha256.Sum256(b)
+				// The compact projection includes every replay key and field.
+				// Retain only its digest across requests.
+				return sha256.Sum256(f.raw)
 			})
 			if err != nil {
 				return nil, err
@@ -156,14 +156,16 @@ func (s *service) list(q request, flows []flow, p *page) object {
 		default:
 			order = b.at.Compare(a.at)
 		}
-		return cmp.Or(order, cmp.Compare(a.id, b.id))
+		if order != 0 {
+			return order
+		}
+		return cmp.Compare(a.id, b.id)
 	})
 	end := min(len(flows), p.offset+q.Limit)
 	page := flows[p.offset:end]
 	rows := []object{}
 	for _, f := range page {
-		rows = append(rows, object{"id": f.id, "observed_utc": utc(f.at), "observed_from": f.from, "received_utc": utc(f.received),
-			"source_id": s.Source, "flow": f.fields})
+		rows = append(rows, f.display(s.Source))
 	}
 	return object{"range": q.Range, "flows": rows, "totals": sum.json(), "sampling": sum.sampling(),
 		"next_cursor": p.next(end, len(flows))}

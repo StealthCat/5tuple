@@ -22,7 +22,11 @@ const settled = p => p.waitForFunction(() => document.querySelector('#networks h
 const counted = `window.calls = []; window.previewApi = a => ({ ...a, flows: b => { calls.push(b); return window.reply ? window.reply(b, a) : a.flows(b); } });`;
 
 for (const [width, scheme, file] of [[1280, 'light', 'desktop-light'], [1280, 'dark', 'desktop-dark'], [768, 'light'], [390, 'light'], [390, 'dark', 'phone-dark'], [320, 'light']]) check(`case matrix at ${width} ${scheme}`, async () => {
-  const p = await open({ width, scheme }); await fits(p);
+  const p = await open({ width, scheme });
+  await p.evaluate(() => FlowUI.setTheme('system'));
+  assert.equal(await p.evaluate(() => getComputedStyle(document.body).backgroundColor),
+    scheme === 'light' ? 'rgb(243, 246, 246)' : 'rgb(8, 19, 39)');
+  await fits(p);
   assert.equal(await p.locator('.nw-grid').isVisible(), width > 620);
   assert.equal(await p.locator('.nw-pairs tbody tr').count(), 12);
   const t = await text(p);

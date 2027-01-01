@@ -56,7 +56,7 @@ When enabled, the collector also sends one [flow v1](../contracts/flow-v1/README
 | `FLOWWATCH_FLOW_EXPORTER_ID` | 32 random lowercase hex digits. Do not derive it from an address or name |
 | `FLOWWATCH_FLOW_SOCKET` | Absolute path of the writer's Unix stream socket |
 
-All five are required. With only some of them the output stays off, stderr names the setting and summaries continue. The socket must give other users no access, and its directory must not be writable by them. Symbolic links and network addresses are refused. `compose.yaml` does not set any of this up yet, and there is no receiver for the socket yet either.
+All five are required. With only some of them the output stays off, stderr names the setting and summaries continue. The socket must give other users no access, and its directory must not be writable by them. Symbolic links and network addresses are refused. The receiver is the optional [writer](../services/writer/README.md#socket), started with `write -socket`. `compose.yaml` does not set any of this up yet.
 
 ### When the sink is slow or missing
 
@@ -66,7 +66,7 @@ The receive loop only copies rows into a queue in memory. It never waits for the
 - **Old:** each row has a deadline, 55 seconds after receipt or when its retention ends, whichever is first. No part of a row is handed over after that, even in a write that was already blocked. The queue is cleared of such rows once a second. Both kinds count as `lost_aged`.
 - **Retry:** the collector reconnects after 0.1 seconds, doubling to at most 5. A write that makes no progress for 2 seconds closes the connection. Only rows not yet handed over are sent again.
 - **Reconnect or lost template rows:** each template is announced again at its next refresh.
-- **Stop:** queued rows are discarded at once and nothing is replayed, because stopping is also how detail is turned off. A blocked write can delay exit by up to 2 seconds.
+- **Stop:** queued rows are discarded at once and nothing is replayed, because stopping is also how detail is turned off. A write that waits for the writer ends at once. The last log line counts rows the socket took as `sent` and the others as `lost_shutdown`. A row in `sent` may still not have been read or stored.
 
 A row counts as sent once the socket accepts it. If the writer dies before reading it, the row is lost and not counted as lost. A writer must ignore an unfinished last line.
 
@@ -100,6 +100,7 @@ Repeated runs on 2026-12-31 with Docker 29.10.2 on Linux gave the same results, 
 | Receiver resumes | All 66,499 rows counted as sent had arrived, none twice, over 3 connections with 1 unfinished line |
 | Collector stopped while the receiver hangs | Exit within 0.1 s, 9,575 rows discarded and counted |
 | Receiver killed while reading slowly | All 6,000 records counted in summaries. Just under 300 rows were counted as sent but never read. None arrived twice |
+| Collector stopped just after the receiver hangs (2027-01-01) | Exit within 0.1 s. All 426 rows counted as sent had arrived, 1,075 discarded and counted |
 | Collector restarted with rows queued | 1,000 rows discarded, none replayed, new session |
 | Socket `0666`, socket `0600` or directory `0700` of another user, directory `0777` | Refused, and rows stayed queued |
 | Directory `0750` with socket `0660` | Connected |

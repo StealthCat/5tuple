@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +8,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -29,7 +29,7 @@ const (
 )
 
 // metrics are totals since start. Received always equals the sum of the others,
-// apart from Retries and Batches, once the writer has stopped.
+// down to Unconfirmed, once the writer has stopped.
 type metrics struct {
 	Received     uint64 `json:"received"`
 	Written      uint64 `json:"written"`
@@ -51,6 +51,12 @@ type metrics struct {
 	// Sent at least once without a definite answer, and never confirmed. These may or
 	// may not be stored. The dropped and rejected events above certainly are not.
 	Unconfirmed uint64 `json:"unconfirmed"`
+
+	// Connections were read, and refused ones were not. Unfinished rows ended without
+	// their line ending. They are not in Received.
+	Connections uint64 `json:"connections"`
+	Refused     uint64 `json:"refused_connections"`
+	Unfinished  uint64 `json:"unfinished_rows"`
 
 	Batches uint64 `json:"batches"`
 	Retries uint64 `json:"retries"`
@@ -87,9 +93,16 @@ type writer struct {
 	backoff   time.Duration // first retry delay
 	block     bool          // wait for room instead of dropping
 
+	rowWait    time.Duration // for the rest of an unfinished row
+	liveWait   time.Duration // for a second open connection
+	drainWait  time.Duration // for closed connections on a normal stop
+	checkEvery time.Duration // for the policy, also without traffic
+
 	queue *queue
 	stop  chan struct{} // closed to finish what is queued and return
 	order uint64
+	// lastRun is when maintenance last completed, as far as known, by the monotonic clock.
+	lastRun atomic.Int64
 
 	mu    sync.Mutex
 	stats metrics
@@ -102,7 +115,7 @@ func newWriter(db *client) (*writer, error) {
 	}
 	start := time.Now()
 	return &writer{db: db, schema: schema, now: time.Now, mono: func() time.Duration { return time.Since(start) }, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
-		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, queue: newQueue(50000), stop: make(chan struct{})}, nil
+		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, rowWait: 5 * time.Second, liveWait: liveWait, drainWait: drainWait, checkEvery: 3 * time.Second, queue: newQueue(50000), stop: make(chan struct{})}, nil
 }
 
 func (w *writer) count(update func(*metrics)) {
@@ -120,65 +133,47 @@ func (w *writer) metrics() metrics {
 // read fills the queue until the input ends or ctx is cancelled.
 func (w *writer) read(ctx context.Context, r io.Reader) error {
 	defer w.queue.close()
-	b := bufio.NewReaderSize(r, maxLine)
-	for ctx.Err() == nil {
-		line, err := b.ReadSlice('\n')
-		if len(line) == 0 && err == io.EOF {
-			return nil
-		}
-		long := false
-		for errors.Is(err, bufio.ErrBufferFull) { // skip the rest of an oversized line
-			long = true
-			line, err = b.ReadSlice('\n')
-		}
-		w.count(func(m *metrics) { m.Received++ })
-		var e event
-		parsed := errInvalid
-		if !long {
-			e, parsed = parseEvent(w.schema, line)
-		}
-		switch {
-		case errors.Is(parsed, errCapabilities):
-			w.count(func(m *metrics) { m.Capabilities++ })
-		case parsed != nil:
-			w.count(func(m *metrics) { m.RejectedInvalid++ })
-		default:
-			w.enqueue(ctx, e)
-		}
-		if err != nil && err != io.EOF {
-			return errors.New("cannot read input")
-		}
-	}
-	return nil
+	return w.readRows(ctx, r, nil)
 }
 
-// enqueue adds an event with its deadline. The limit covers the collector's queue too,
-// so it counts from the original receipt. The time left is worked out once, here, and
-// from then on measured by the monotonic clock.
-func (w *writer) enqueue(ctx context.Context, e event) {
+// arrive gives an event its deadline. The limit covers the collector's queue too, so it
+// counts from the original receipt. The time left is worked out once, here, and from
+// then on measured by the monotonic clock.
+func (w *writer) arrive(e event) (queued, bool) {
 	now, mono := w.now(), w.mono()
 	age := max(now.Sub(e.received), 0) // a receipt slightly in the future gains nothing
 	switch {
 	case e.received.After(now.Add(maxReceiptSkew)):
 		w.count(func(m *metrics) { m.RejectedReceiptFuture++ })
-		return
+		return queued{}, false
 	case age >= w.queueAge:
 		w.count(func(m *metrics) { m.RejectedReceiptOld++ })
-		return
+		return queued{}, false
 	}
-	left := w.queueAge - age
-	wait := time.Duration(0)
-	if w.block {
-		wait = left
-	}
-	switch err := w.queue.put(ctx, queued{event: e, arrived: now, since: mono, deadline: mono + left}, wait); {
-	case err == nil:
-	case ctx.Err() != nil:
-		w.count(func(m *metrics) { m.DroppedDisabled++ })
-	case w.block:
-		w.count(func(m *metrics) { m.DroppedTooOld++ })
-	default:
-		w.count(func(m *metrics) { m.DroppedQueueFull++ })
+	return queued{event: e, arrived: now, since: mono, deadline: mono + w.queueAge - age}, true
+}
+
+// enqueue adds events to the queue. With block it waits for room, but for no event
+// beyond its deadline, whatever its place.
+func (w *writer) enqueue(ctx context.Context, events []queued) {
+	for len(events) > 0 {
+		wait := time.Duration(0)
+		if w.block {
+			wait = w.untilDeadline(events)
+		}
+		switch err := w.queue.put(ctx, events[0], wait); {
+		case err == nil:
+		case ctx.Err() != nil:
+			w.count(func(m *metrics) { m.DroppedDisabled += uint64(len(events)) })
+			return
+		case w.block:
+			events = w.expire(events)
+			continue
+		default:
+			w.count(func(m *metrics) { m.DroppedQueueFull++ })
+		}
+		events[0] = queued{}
+		events = events[1:]
 	}
 }
 
@@ -206,7 +201,67 @@ func (w *writer) permitted(ctx context.Context) (policy, error) {
 	if len(rows) != 1 || w.now().Sub(time.UnixMilli(rows[0].At)) > maintenanceLimit {
 		return p, errors.Join(errDisabled, errors.New("maintenance has not run in the last 5 minutes, so expiry is not enforced"))
 	}
+	w.lastRun.Store(int64(w.mono() - w.now().Sub(time.UnixMilli(rows[0].At))))
 	return p, nil
+}
+
+// watch checks the policy without waiting for events, and returns an error once writing
+// must stop. If the database cannot be asked, that is when maintenance would be overdue.
+func (w *writer) watch(ctx context.Context) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(w.checkEvery):
+		}
+		attempt, cancel := context.WithTimeout(ctx, w.checkEvery)
+		_, err := w.permitted(attempt)
+		cancel()
+		if errors.Is(err, errDisabled) {
+			return err
+		}
+		if err != nil && ctx.Err() == nil && w.mono()-time.Duration(w.lastRun.Load()) > maintenanceLimit {
+			return errors.Join(errDisabled, errors.New("the database has not confirmed maintenance in the last 5 minutes"))
+		}
+	}
+}
+
+// pump runs source, which fills the queue, and writes until source ends, ctx is
+// cancelled or storage ends. It returns after source has.
+func (w *writer) pump(ctx context.Context, source func(context.Context) error) error {
+	reading, stopReading := context.WithCancelCause(ctx)
+	defer stopReading(errCut)
+	sending, stopSending := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSending()
+	read, done, ended := make(chan error, 1), make(chan error, 1), make(chan error, 1)
+	go func() { read <- source(reading) }()
+	go func() { done <- w.run(sending) }()
+	go func() { ended <- w.watch(sending) }()
+	tick := time.NewTicker(time.Minute)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-ended: // only with an error, as sending goes on
+			stopReading(errCut)
+			stopSending()
+			<-read
+			<-done
+			return err
+		case err := <-done:
+			stopReading(errCut)
+			return errors.Join(err, <-read)
+		case <-ctx.Done():
+			// What is queued gets five seconds to be written.
+			limit := time.AfterFunc(5*time.Second, stopSending)
+			defer limit.Stop()
+			<-read
+			close(w.stop)
+			<-done
+			return nil
+		case <-tick.C:
+			report("writer", w.metrics())
+		}
+	}
 }
 
 // run writes batches until the queue is closed or stopped, and empty. If storage is or becomes
@@ -230,7 +285,7 @@ func (w *writer) run(ctx context.Context) error {
 			}
 		}
 	}()
-	for {
+	for ctx.Err() == nil {
 		batch, more := w.queue.take(w.batchSize, w.batchWait, w.stop)
 		if len(batch) > 0 {
 			if err := w.deliver(ctx, batch); err != nil {
@@ -241,6 +296,7 @@ func (w *writer) run(ctx context.Context) error {
 			return nil
 		}
 	}
+	return ctx.Err()
 }
 
 // settle counts everything not otherwise accounted for as dropped. Call it once,
