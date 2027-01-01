@@ -50,6 +50,9 @@ var (
 )
 
 type Config struct {
+	// RevokePrivate runs outside the file lock after a committed role change,
+	// disable, deletion or password reset by a different administrator.
+	RevokePrivate func(id string)
 	// Accounts is required. With no accounts in it, nobody can sign in.
 	Accounts *Accounts
 	// Origin is the address people open, such as https://flowwatch.example.
@@ -64,6 +67,8 @@ type Config struct {
 }
 
 type Service struct {
+	revokePrivate func(string)
+
 	accounts *Accounts
 	enabled  []Permission
 	log      *slog.Logger
@@ -90,6 +95,8 @@ func New(c Config) (*Service, error) {
 		}
 	}
 	s := &Service{
+		revokePrivate: c.RevokePrivate,
+
 		accounts: c.Accounts,
 		enabled:  slices.Clone(c.Enabled),
 		log:      c.Log,

@@ -36,6 +36,7 @@ func run(args []string, serve func(*http.Server, string, string) error) error {
 	ca := flags.String("detail-ca", "", "trusted PEM CA file for ClickHouse HTTPS")
 	raw := flags.Duration("detail-retention", 0, "configured whole-hour raw retention")
 	timeout := flags.Duration("timeout", 5*time.Second, "query timeout")
+	saved := flags.Bool("saved-views", false, "enable private in-memory saved views with detail reads")
 	rules := flags.String("alert-rules", "", "optional alert rules file, together with -alert-state")
 	state := flags.String("alert-state", "", "alert state file made by flowwatch-alerts init")
 	if err := flags.Parse(args); err != nil {
@@ -64,6 +65,16 @@ func run(args []string, serve func(*http.Server, string, string) error) error {
 	}
 	if cfg.Detail != nil {
 		local.Enabled = []auth.Permission{auth.ReadDetail}
+	}
+	if *saved {
+		if cfg.Detail == nil {
+			return errors.New("saved views require detail reads")
+		}
+		stop, err := registerViews(&cfg, &local, *raw)
+		if err != nil {
+			return err
+		}
+		defer stop()
 	}
 	cfg.Auth, err = auth.New(local)
 	if err != nil {

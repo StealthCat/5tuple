@@ -91,6 +91,27 @@ func TestPrivateLifecycle(t *testing.T) {
 	f.call(t, cmd("get", other), 200)
 }
 
+func TestDenialAfterWait(t *testing.T) {
+	f := setup()
+	id := f.save(t)
+	for _, body := range []string{cmd("get", id), save} {
+		for _, status := range []int{401, 403, 503} {
+			calls := 0
+			f.authorize = func(*http.Request) Grant {
+				calls++
+				if calls == 1 {
+					return f.grant
+				}
+				return Grant{Denied: status}
+			}
+			f.call(t, body, status)
+			if calls != 2 || len(f.entries) != 1 || f.entries[id].Name != "Daily check" {
+				t.Fatal("denial changed private state")
+			}
+		}
+	}
+}
+
 func TestRecheckAndRevoke(t *testing.T) {
 	f := setup()
 	id := f.save(t)
