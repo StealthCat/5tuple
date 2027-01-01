@@ -12,27 +12,16 @@ import (
 // answers distinguishable from the required singleton.
 const selectPolicy = "SELECT toUInt8(enabled), raw_hours, cutoff_utc, revision FROM flowwatch.read_policy LIMIT 2 FORMAT TabSeparated"
 
-// DetailRevision must read the independent durable authorization on every
-// invocation. Return zero or an error on withdrawal or unverifiable state.
-type DetailRevision func(context.Context) (uint64, error)
-
-func (c *ClickHouse) verified(ctx context.Context, expected uint64) bool {
-	if c.Revision == nil {
-		return false
-	}
-	rev, err := c.Revision(ctx)
-	return err == nil && ctx.Err() == nil && rev != 0 && (expected == 0 || rev == expected)
-}
-
 type detailPolicy struct {
+	stored    time.Duration
 	revision  uint64
 	enabled   bool
 	retention time.Duration
 	floor     time.Time // first UTC hour that may still be read
 }
 
-func (c *ClickHouse) policy(ctx context.Context) (detailPolicy, error) {
-	res, err := c.post(ctx, selectPolicy, nil, 0)
+func (c *ClickHouse) policy(ctx context.Context, binding *grantID) (detailPolicy, error) {
+	res, err := c.post(ctx, selectPolicy, nil, binding)
 	if err != nil {
 		return detailPolicy{}, err
 	}
@@ -42,10 +31,17 @@ func (c *ClickHouse) policy(ctx context.Context) (detailPolicy, error) {
 		return detailPolicy{}, unavailable
 	}
 	p, err := parsePolicy(string(b[:len(b)-1]), c.retention, time.Now().UTC())
-	if err == nil && p.enabled && !c.verified(ctx, p.revision) {
+	if err != nil || !p.enabled {
+		return p, err
+	}
+	if !binding.policyBound || p.revision != binding.revision {
 		return detailPolicy{}, unavailable
 	}
-	return p, err
+	h, e := c.acquire(ctx, *binding)
+	if e != nil || h.finish(true) != nil {
+		return detailPolicy{}, unavailable
+	}
+	return p, nil
 }
 
 func parsePolicy(line string, configured time.Duration, now time.Time) (detailPolicy, error) {
@@ -62,7 +58,7 @@ func parsePolicy(line string, configured time.Duration, now time.Time) (detailPo
 	if fields[0] == "0" {
 		return detailPolicy{}, nil
 	}
-	if fields[0] != "1" || hours < 2 || hours > 24 {
+	if fields[0] != "1" || revision > 1<<63-1 || hours < 2 || hours > 24 {
 		return detailPolicy{}, unavailable
 	}
 	stored := time.Duration(hours) * time.Hour
@@ -75,5 +71,5 @@ func parsePolicy(line string, configured time.Duration, now time.Time) (detailPo
 	if local := now.Add(-retention); local.After(cutoff) {
 		cutoff = local
 	}
-	return detailPolicy{revision, true, retention, cutoff.Truncate(time.Hour).Add(time.Hour)}, nil
+	return detailPolicy{stored, revision, true, retention, cutoff.Truncate(time.Hour).Add(time.Hour)}, nil
 }

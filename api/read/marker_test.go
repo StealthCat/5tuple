@@ -64,7 +64,7 @@ func TestMarkerOverridesMatchingGrant(t *testing.T) {
 	open := func() *lab {
 		c, err := NewClickHouse(db.URL, "reader", "synthetic", 24*time.Hour)
 		must(t, err)
-		c.Revision = RecordRevision(dir)
+		c.grant = fakeGrant(RecordRevision(dir))
 		l := setup(t, c)
 		l.start = start
 		return l
@@ -103,7 +103,7 @@ func TestMarkerDuringFinalAuthorization(t *testing.T) {
 		check := RecordRevision(dir)
 		rev, err := check(t.Context())
 		must(t, err)
-		guard := responseGuard{revision: rev, detail: &ClickHouse{Revision: check}, allowed: func(context.Context, auth.Permission) error {
+		guard := responseGuard{binding: testID(rev), detail: &ClickHouse{grant: fakeGrant(check)}, allowed: func(context.Context, auth.Permission) error {
 			// A fallback rename may leave a marker whose bytes still look like a grant.
 			must(t, os.WriteFile(filepath.Join(dir, markerFixture), []byte(grantFixture), 0644))
 			return nil

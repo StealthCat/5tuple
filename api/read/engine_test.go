@@ -90,7 +90,7 @@ func TestDisposableClickHouse(t *testing.T) {
 	recordDir := t.TempDir()
 	grant := strings.Replace(grantFixture, "1798735491000000001", "1", 1)
 	must(t, os.WriteFile(filepath.Join(recordDir, "detail.json"), []byte(grant), 0644))
-	ch.Revision = RecordRevision(recordDir)
+	ch.grant = fakeGrant(RecordRevision(recordDir))
 	l := setup(t, ch)
 	now := time.Now().UTC()
 	body := object{"range": span{now.Add(-time.Hour), now}, "limit": 1,

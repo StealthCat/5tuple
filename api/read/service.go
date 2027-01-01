@@ -39,6 +39,7 @@ type service struct {
 	pages                   snapshots
 	historySlot             chan struct{}
 	summaryPool, detailPool capacity
+	probes                  chan struct{}
 }
 
 type capacity struct {
@@ -81,7 +82,7 @@ func New(cfg Config) (http.Handler, error) {
 	// stalled detail reads cannot starve summaries.
 	s := &service{
 		Config: cfg, pages: newSnapshots(), historySlot: make(chan struct{}, 1),
-		summaryPool: bounded(4, 1), detailPool: bounded(6, 3),
+		summaryPool: bounded(4, 1), detailPool: bounded(6, 3), probes: make(chan struct{}, 3),
 	}
 	mux := http.NewServeMux()
 	cfg.Auth.Register(mux)
@@ -160,12 +161,24 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 	}
 	select {
 	case pool.admission <- struct{}{}:
-		defer func() { <-pool.admission }()
+
 	default:
 		w.Header().Set("Retry-After", "1")
 		fail(w, failure{429, "too_many_requests"})
 		return
 	}
+	active, admitted := false, true
+	release := func() {
+		if active {
+			<-pool.slots
+			active = false
+		}
+		if admitted {
+			<-pool.admission
+			admitted = false
+		}
+	}
+	defer release()
 	var q request
 	var body []byte
 	if op.ID != "getStatus" {
@@ -211,21 +224,29 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 	}
 	select {
 	case pool.slots <- struct{}{}:
-		defer func() { <-pool.slots }()
+		active = true
 	case <-ctx.Done():
 		fail(w, ctx.Err())
 		return
 	}
-	guard := responseGuard{detail: s.Detail, allowed: s.Auth.Allowed}
+	guard := responseGuard{releasePool: release, detail: s.Detail, allowed: s.Auth.Allowed}
+	defer func() {
+		if guard.probing {
+			<-s.probes
+		}
+	}()
 	out, err := s.query(ctx, op.ID, p, role, q, page, &guard)
 	guard.release(ctx, w, p, out, err)
 }
 
 type responseGuard struct {
-	until    time.Time
-	revision uint64
-	detail   *ClickHouse
-	allowed  func(context.Context, auth.Permission) error
+	until       time.Time
+	binding     grantID
+	policy      *detailPolicy
+	releasePool func()
+	probing     bool
+	detail      *ClickHouse
+	allowed     func(context.Context, auth.Permission) error
 }
 
 func (g responseGuard) release(ctx context.Context, w http.ResponseWriter, p auth.Permission, out object, err error) {
@@ -246,17 +267,50 @@ func (g responseGuard) release(ctx context.Context, w http.ResponseWriter, p aut
 		fail(w, err)
 		return
 	}
-	// A pending withdrawal may have arrived while the account file was busy.
-	if g.revision != 0 && !g.detail.verified(ctx, g.revision) {
-		fail(w, unavailable)
-		return
+	var h *grantHold
+	complete := false
+	if g.binding.revision != 0 {
+		if !g.binding.policyBound {
+			fail(w, unavailable)
+			return
+		}
+		// Repeat the policy read after aggregation and serialization.
+		if g.policy != nil {
+			after, e := g.detail.policy(ctx, &g.binding)
+			if e == nil && !after.enabled {
+				fail(w, forbidden)
+				return
+			}
+			if e != nil || after != *g.policy {
+				fail(w, unavailable)
+				return
+			}
+		}
+		h, err = g.detail.acquire(ctx, g.binding)
+		if err != nil {
+			fail(w, unavailable)
+			return
+		}
+		defer func() { h.finish(complete) }()
+		if e := g.allowed(ctx, auth.ReadDetail); e != nil {
+			complete = true
+			fail(w, e)
+			return
+		}
+		if ctx.Err() != nil || !time.Now().Before(h.expires) {
+			complete = ctx.Err() == nil
+			fail(w, unavailable)
+			return
+		}
 	}
 	if !g.until.IsZero() && !time.Now().Before(g.until) {
+		complete = true
 		// A boundary passed during aggregation, serialization or the auth recheck.
 		fail(w, unavailable)
 		return
 	}
-	w.Write(result)
+	n, e := w.Write(result)
+	complete = e == nil && n == len(result) && ctx.Err() == nil
 }
 
 func (s *service) query(ctx context.Context, op string, perm auth.Permission, role auth.Role, q request, page *page, guard *responseGuard) (object, error) {
@@ -304,7 +358,8 @@ func (s *service) query(ctx context.Context, op string, perm auth.Permission, ro
 	}
 	switch op {
 	case "getStatus":
-		return s.status(ctx, role, fresh, retention, &guard.revision)
+		guard.releasePool()
+		return s.status(ctx, role, fresh, retention, guard)
 	case "queryWindows":
 		if !unknown {
 			trimSummary(&result, q.Range, cutoff)
@@ -317,7 +372,8 @@ func (s *service) query(ctx context.Context, op string, perm auth.Permission, ro
 	if err = s.Auth.Allowed(ctx, auth.ReadDetail); err != nil {
 		return nil, err
 	}
-	policy, err := s.Detail.policy(ctx)
+	var binding grantID
+	policy, err := s.Detail.policy(ctx, &binding)
 	if err != nil {
 		return nil, err
 	}
@@ -330,22 +386,12 @@ func (s *service) query(ctx context.Context, op string, perm auth.Permission, ro
 	if err = s.Auth.Allowed(ctx, auth.ReadDetail); err != nil {
 		return nil, err
 	}
-	rows, err := s.Detail.read(ctx, s.Source, q, policy.revision)
+	rows, err := s.Detail.read(ctx, s.Source, q, binding)
 	if err != nil {
 		return nil, err
 	}
-	// An empty result alone cannot distinguish withdrawal from an idle source.
-	after, err := s.Detail.policy(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !after.enabled {
-		return nil, forbidden
-	}
-	if after != policy {
-		return nil, unavailable
-	}
-	guard.revision = policy.revision
+	guard.binding = binding
+	guard.policy = &policy
 	kept := rows[:0]
 	for _, row := range rows {
 		if !row.at.Before(policy.floor) {
@@ -368,7 +414,7 @@ func freshness(st summary.Status) object {
 	return object{"state": st.State, "newest_window_end_utc": end, "last_receipt_utc": receipt, "lag_seconds": lag, "stale_after_seconds": st.StaleAfter.Seconds()}
 }
 
-func (s *service) status(ctx context.Context, role auth.Role, fresh object, retention time.Duration, revision *uint64) (object, error) {
+func (s *service) status(ctx context.Context, role auth.Role, fresh object, retention time.Duration, guard *responseGuard) (object, error) {
 	state, other := "not_permitted", "not_permitted"
 	var retained any
 	if role == auth.Admin {
@@ -376,17 +422,27 @@ func (s *service) status(ctx context.Context, role auth.Role, fresh object, rete
 		if s.Detail != nil {
 			err := s.Auth.Allowed(ctx, auth.ReadDetail)
 			if err == nil {
-				// A failed detail backend must not consume the entire status deadline.
-				probe, cancel := context.WithTimeout(ctx, s.Timeout/2)
-				defer cancel()
-				policy, e := s.Detail.policy(probe)
-				switch {
-				case e != nil:
+				select {
+				case s.probes <- struct{}{}:
+					guard.probing = true
+				default:
 					state = "unavailable"
-				case policy.enabled:
-					*revision = policy.revision
-					state = "available"
-					retained = int(policy.retention.Seconds())
+				}
+				if guard.probing {
+					// A failed detail backend must not consume the entire status deadline.
+					probe, cancel := context.WithTimeout(ctx, s.Timeout/2)
+					defer cancel()
+					var binding grantID
+					policy, e := s.Detail.policy(probe, &binding)
+					switch {
+					case e != nil:
+						state = "unavailable"
+					case policy.enabled:
+						guard.binding = binding
+						guard.policy = &policy
+						state = "available"
+						retained = int(policy.retention.Seconds())
+					}
 				}
 			} else if !errors.Is(err, auth.ErrForbidden) {
 				return nil, err
