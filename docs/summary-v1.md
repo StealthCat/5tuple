@@ -1,4 +1,4 @@
-# FlowWatch summary v1
+# 5Tuple summary v1
 
 One compact JSON object per line on stdout. Each row is an independent window, including idle windows. The collector emits a final, potentially shorter row on graceful shutdown. No header, addresses, exporter IDs or flow-level records. Keep operational errors on stderr.
 
