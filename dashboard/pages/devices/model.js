@@ -52,6 +52,10 @@ const DevicesModel = (() => {
     return ['not_permitted', 'disabled', 'unavailable'].find(x => states.includes(x)) ?? (states.every(x => x === 'available') ? 'available' : 'unavailable');
   }
 
+  // How much of a range is known: 'none', 'part' or 'all'. Only with 'all' is nothing seen the same as no traffic.
+  // Time that is still on its way is not known yet, and neither is a start that is no longer kept. The chart handles the newest minute by itself.
+  const known = (coverage, range) => coverage.state === 'none' ? 'none' : coverage.state === 'complete' && !coverage.reasons.length && !range.shortened ? 'all' : 'part';
+
   // The exact range for every request of a view, so the numbers on it agree. {problem} if nothing can be asked.
   function range(status, from, to) {
     if (to - from > status.limits.detail_range_seconds * 1000) return { problem: 'range' };
@@ -169,6 +173,6 @@ const DevicesModel = (() => {
   }
 
   const protocol = n => PROTOCOLS[n] ? PROTOCOLS[n] + ' (' + n + ')' : 'Protocol ' + n;
-  return { MIN, ORDERS, utc, time, parseAddress, parsePrefix, contains, sameAddress, access, range, assess, directory, scope, peers, timeline, totals, measure, protocol };
+  return { MIN, ORDERS, utc, time, parseAddress, parsePrefix, contains, sameAddress, access, known, range, assess, directory, scope, peers, timeline, totals, measure, protocol };
 })();
 if (typeof module !== 'undefined') module.exports = DevicesModel;
