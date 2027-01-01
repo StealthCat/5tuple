@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -56,12 +57,67 @@ func (s *standIn) pass(d time.Duration) {
 	s.now, s.passed = s.now.Add(d), s.passed+d
 }
 
+// decoded returns the rows of an insert as JSON Lines.
+func decoded(sql string) string {
+	_, sql, _ = strings.Cut(sql, "CAST('")
+	sql, _, _ = strings.Cut(sql, "' AS Array(Tuple(")
+	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`)
+	rest := unescape.Replace(sql)
+	var value func() any
+	list := func(end byte) []any {
+		out := []any{}
+		for rest = rest[1:]; rest[0] != end; {
+			if out = append(out, value()); rest[0] == ',' {
+				rest = rest[1:]
+			}
+		}
+		rest = rest[1:]
+		return out
+	}
+	value = func() any {
+		switch rest[0] {
+		case '[':
+			return list(']')
+		case '(':
+			return list(')')
+		case '\'':
+			i := 1
+			for ; rest[i] != '\''; i++ {
+				if rest[i] == '\\' {
+					i++
+				}
+			}
+			text := unescape.Replace(rest[1:i])
+			rest = rest[i+1:]
+			return text
+		}
+		i := strings.IndexAny(rest, ",)")
+		number := rest[:i]
+		rest = rest[i:]
+		if number == "NULL" {
+			return nil
+		}
+		return json.Number(number)
+	}
+	var b strings.Builder
+	for _, row := range value().([]any) {
+		named := map[string]any{}
+		for i, v := range row.([]any) {
+			name, _, _ := strings.Cut(columns[i], " ")
+			named[name] = v
+		}
+		_ = json.NewEncoder(&b).Encode(named)
+	}
+	return b.String()
+}
+
 type outcome int
 
 const (
 	stored  outcome = iota
 	refused         // a definite error before anything was stored
 	lost            // the connection breaks without an answer
+	taken           // another statement has the same query ID
 )
 
 func startStandIn(t *testing.T) *standIn {
@@ -70,21 +126,25 @@ func startStandIn(t *testing.T) *standIn {
 	s.since = s.now.Add(-20 * time.Hour)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		sql := r.URL.Query().Get("query") + string(body)
+		sql := string(body)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		switch {
 		case strings.HasPrefix(sql, "INSERT"):
-			s.inserts = append(s.inserts, string(body))
+			s.inserts = append(s.inserts, decoded(sql))
+			w.Header().Set("X-ClickHouse-Summary", fmt.Sprintf(`{"written_rows":"%d"}`, strings.Count(decoded(sql), "\n")))
 			switch s.insert(s, len(s.inserts)) {
 			case refused:
 				w.Header().Set("X-ClickHouse-Exception-Code", "202")
+				w.WriteHeader(http.StatusInternalServerError)
+			case taken:
+				w.Header().Set("X-ClickHouse-Exception-Code", "216")
 				w.WriteHeader(http.StatusInternalServerError)
 			case lost:
 				panic(http.ErrAbortHandler)
 			}
 		case strings.Contains(sql, "flowwatch.policy"):
-			fmt.Fprintf(w, `{"revision":1,"enabled":%t,"since":%d,"changed":0,"raw_hours":%d,"hourly_days":30,"daily_days":30}`, !s.disabled, s.since.UnixMilli(), s.rawHours)
+			fmt.Fprintf(w, `{"revision":1,"enabled":%t,"since":%d,"changed":0,"raw_hours":%d,"hourly_days":30,"daily_days":30,"counted":1}`, !s.disabled, s.since.UnixMilli(), s.rawHours)
 		case strings.Contains(sql, "flowwatch.maintenance"):
 			fmt.Fprintf(w, `{"at":%d}`, s.now.Add(-s.lastRun).UnixMilli())
 		default:
@@ -101,7 +161,7 @@ func startStandIn(t *testing.T) *standIn {
 
 func (s *standIn) writer(t *testing.T) *writer {
 	t.Helper()
-	w, err := newWriter(s.db, anyPolicy{})
+	w, err := newWriter(s.db, anyPolicy{}, granted)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +202,7 @@ func sendAll(t *testing.T, w *writer, lines ...string) metrics {
 func checkSum(t *testing.T, m metrics) {
 	t.Helper()
 	if sum := m.Written + m.Unconfirmed + m.Capabilities + m.RejectedInvalid + m.RejectedExpired + m.RejectedFuture + m.RejectedBeforeEnable +
-		m.RejectedReceiptFuture + m.RejectedReceiptOld + m.DroppedQueueFull + m.DroppedTooOld + m.DroppedRefused + m.DroppedDisabled; sum != m.Received {
+		m.RejectedReceiptFuture + m.RejectedReceiptOld + m.DroppedAtStart + m.DroppedQueueFull + m.DroppedTooOld + m.DroppedRefused + m.DroppedDisabled; sum != m.Received {
 		t.Errorf("outcomes add up to %d, not %d: %+v", sum, m.Received, m)
 	}
 }
@@ -330,8 +390,9 @@ func TestDeadlineAtEveryStage(t *testing.T) {
 						hang(r)
 					}
 					mu.Lock()
-					inserts = append(inserts, string(body))
+					inserts = append(inserts, decoded(string(body)))
 					mu.Unlock()
+					w.Header().Set("X-ClickHouse-Summary", fmt.Sprintf(`{"written_rows":"%d"}`, strings.Count(decoded(string(body)), "\n")))
 					if hold("pause") {
 						w.Header().Set("X-ClickHouse-Exception-Code", "202")
 						w.WriteHeader(http.StatusInternalServerError)
@@ -340,7 +401,7 @@ func TestDeadlineAtEveryStage(t *testing.T) {
 					if hold("policy check") {
 						hang(r)
 					}
-					fmt.Fprint(w, `{"revision":1,"enabled":true,"since":0,"changed":0,"raw_hours":24,"hourly_days":30,"daily_days":30}`)
+					fmt.Fprint(w, `{"revision":1,"enabled":true,"since":0,"changed":0,"raw_hours":24,"hourly_days":30,"daily_days":30,"counted":1}`)
 				default:
 					fmt.Fprintf(w, `{"at":%d}`, time.Now().UnixMilli())
 				}
@@ -350,7 +411,7 @@ func TestDeadlineAtEveryStage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w, err := newWriter(db, anyPolicy{})
+			w, err := newWriter(db, anyPolicy{}, granted)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -497,26 +558,18 @@ func TestSurelyNotStored(t *testing.T) {
 	}
 }
 
-// A shorter limit applies to what is already queued: expired events are not sent
-// again, and the others get the shorter expiry.
-func TestPolicyTightenedDuringRetries(t *testing.T) {
+// Limits belong to an opt-in. If somebody changes them anyway, nothing more is sent, not even
+// again, and the writer ends.
+func TestLimitsChangedDuringRetries(t *testing.T) {
 	s := startStandIn(t)
 	s.insert = func(s *standIn, n int) outcome {
-		if n == 1 {
-			s.rawHours = 2
-			return refused
-		}
-		return stored
+		s.rawHours = 2
+		return refused
 	}
-	now := s.clock()
-	got := sendAll(t, s.writer(t), receivedAt(deadlineFlow(1, now.Add(-3*time.Hour), now), now), s.flow(2, 0))
-	if len(s.inserts) != 2 || s.sequences(1) != "1,2" || s.sequences(2) != "2" || got.RejectedExpired != 1 || got.Written != 1 {
-		t.Fatalf("tries: %q, %+v", s.inserts, got)
+	w := s.writer(t)
+	err := feed(w, s.flow(1, 0)+s.flow(2, 0))
+	if got := w.metrics(); !errors.Is(err, errDisabled) || len(s.inserts) != 1 || got.Written != 0 || got.DroppedDisabled != 2 {
+		t.Fatalf("%v, tries: %q, %+v", err, s.inserts, got)
 	}
-	for try, hours := range []time.Duration{24, 2} {
-		want := `"expires_at":"` + dateTime(now.Truncate(time.Hour).Add(hours*time.Hour)) + `"`
-		if !strings.Contains(s.inserts[try], want) {
-			t.Errorf("try %d lacks %s: %s", try+1, want, s.inserts[try])
-		}
-	}
+	checkSum(t, w.metrics())
 }

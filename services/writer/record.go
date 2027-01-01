@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -12,26 +11,32 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
 // The record says whether detail may be used. It is kept outside the database, so that a
 // withdrawal holds while the database is away, after every restart, and if an old copy of
 // the database returns. Nothing may be read or written without a record that says
-// "enabled" and names the revision of the database's policy. The format is described in
-// storage/clickhouse/README.md, because the API reads it too.
+// "enabled" and names the revision of the database's policy. The live folder holds the
+// same bytes, and only the grant service compares the two. The format is described in
+// storage/clickhouse/README.md.
 type record struct {
 	Version     int    `json:"version"`
 	State       string `json:"state"`
-	Revision    uint64 `json:"revision"`         // of the policy, if enabled or changing
+	Revision    uint64 `json:"revision"`         // of the policy, if prepared or enabled
 	SinceMilli  int64  `json:"enabled_since_ms"` // of the same policy
 	WithdrawnAt int64  `json:"withdrawn_at_ms"`  // when the withdrawal was asked for
-	Token       string `json:"token"`            // new with every change
+	Token       string `json:"token"`            // new with every change, but a grant keeps that of its preparation
+	// Generation is the grant that this prepares or has withdrawn. For an enabled record it
+	// is the hash of the record itself, so it is not repeated here.
+	Generation string `json:"generation,omitempty"`
 }
 
 const (
 	stateEnabled   = "enabled"
-	stateChanging  = "changing"  // a change of the policy has begun and is not confirmed
+	statePrepared  = "prepared"  // an opt-in has begun and permits nothing yet
+	stateChanging  = "changing"  // from an older version. It does not prove that nothing was allowed
 	stateWithdrawn = "withdrawn" // the database has not confirmed the deletion
 	stateOff       = "off"       // it has
 )
@@ -42,6 +47,10 @@ const (
 	// withdrawalLimit is how long deletion may take after a withdrawal.
 	withdrawalLimit = 24 * time.Hour
 )
+
+// lockLimit is how long a command waits for another one. disable must not wait for long,
+// because without the lock it can still leave a marker.
+const lockLimit = time.Second
 
 var errChangedMeanwhile = errors.New("the detail record was changed by another command, so detail stays blocked")
 
@@ -68,9 +77,55 @@ func (d records) read() (record, error) {
 	case err != nil:
 		return record{}, err
 	case len(marked) > 0:
-		return marked[0], nil
+		first := marked[0]
+		first.Generation = d.agreed(marked)
+		return first, nil
 	}
-	path := filepath.Join(string(d), recordName)
+	return d.file(recordName)
+}
+
+// agreed is the generation that all markers and the file beside them name, if they agree.
+// A marker that was made from a record still holds it. Without any, nothing is guessed.
+func (d records) agreed(marked []record) string {
+	found := ""
+	for i, name := range append([]string{recordName}, tokens(marked)...) {
+		r, err := d.file(name)
+		info, statErr := os.Lstat(filepath.Join(string(d), name))
+		switch {
+		case errors.Is(statErr, os.ErrNotExist) && i == 0, statErr == nil && info.Size() == 0 && i > 0:
+			continue // no record beside the marker, or one that was made from nothing
+		case err != nil || r.generation() == "" || found != "" && found != r.generation():
+			return ""
+		}
+		found = r.generation()
+	}
+	return found
+}
+
+func tokens(marked []record) (names []string) {
+	for _, m := range marked {
+		names = append(names, m.Token)
+	}
+	return names
+}
+
+// generation names the grant that a withdrawal has to ask about, or is empty.
+func (r record) generation() string {
+	if r.State == stateEnabled {
+		return hashOf(r.line())
+	}
+	return r.Generation
+}
+
+// grant is what a preparation becomes.
+func (r record) grant() record {
+	r.State, r.Generation = stateEnabled, ""
+	return r
+}
+
+// file reads one file of the directory, which must be a whole, valid record.
+func (d records) file(name string) (record, error) {
+	path := filepath.Join(string(d), name)
 	info, err := os.Lstat(path)
 	if err != nil {
 		return record{}, err
@@ -109,6 +164,20 @@ func (d records) lock() (func(), error) {
 	return lockRecord(filepath.Join(string(d), recordName+".lock"))
 }
 
+// empty says that nothing but the admission lock is there.
+func (d records) empty() bool {
+	files, err := os.ReadDir(string(d))
+	if err != nil {
+		return false
+	}
+	for _, f := range files {
+		if f.Name() != admission {
+			return false
+		}
+	}
+	return true
+}
+
 // A marker is a file that only its name describes: a withdrawal, and when it was asked for.
 var markerName = regexp.MustCompile(`^withdrawn-([1-9][0-9]{12})$`)
 
@@ -123,6 +192,8 @@ func (d records) markers() ([]record, error) {
 		if m := markerName.FindStringSubmatch(f.Name()); m != nil {
 			at, _ := strconv.ParseInt(m[1], 10, 64)
 			marked = append(marked, record{Version: 1, State: stateWithdrawn, WithdrawnAt: at, Token: f.Name()})
+		} else if strings.HasPrefix(f.Name(), "withdrawn-") {
+			return nil, errors.New("the detail record has a marker without a valid time")
 		}
 	}
 	return marked, nil
@@ -149,20 +220,24 @@ func (d records) mark(at int64) error {
 }
 
 func (r record) check() error {
-	bound := r.Revision != 0 && r.SinceMilli > 0
+	bound := r.Revision != 0 && r.Revision <= maxRevision && r.SinceMilli > 0
 	empty := r.Revision == 0 && r.SinceMilli == 0
 	if r.Version == 1 && r.Token != "" {
 		switch r.State {
 		case stateEnabled:
-			if bound && r.WithdrawnAt == 0 {
+			if bound && r.WithdrawnAt == 0 && r.Generation == "" {
+				return nil
+			}
+		case statePrepared:
+			if bound && r.WithdrawnAt == 0 && r.Generation == r.grant().generation() {
 				return nil
 			}
 		case stateChanging:
-			if (bound || empty) && r.WithdrawnAt == 0 {
+			if (bound || empty) && r.WithdrawnAt == 0 && r.Generation == "" {
 				return nil
 			}
 		case stateWithdrawn, stateOff:
-			if empty && r.WithdrawnAt > 0 {
+			if empty && r.WithdrawnAt > 0 && (r.Generation == "" || r.State == stateWithdrawn && isHash(r.Generation)) {
 				return nil
 			}
 		}
@@ -171,8 +246,9 @@ func (r record) check() error {
 }
 
 // change replaces the record, if decide agrees. decide gets the zero record if there is
-// no valid one. Changes happen one at a time, and a reader sees the old or the new record.
-func (d records) change(decide func(old record) (record, error)) (record, error) {
+// no valid one, and a new token for the next. Changes happen one at a time, and a reader
+// sees the old or the new record.
+func (d records) change(decide func(old record, token string) (record, error)) (record, error) {
 	if err := d.check(); err != nil {
 		return record{}, err
 	}
@@ -186,36 +262,40 @@ func (d records) change(decide func(old record) (record, error)) (record, error)
 	if err != nil {
 		old = record{}
 	}
-	r, err := decide(old)
+	r, err := decide(old, rand.Text())
 	if err != nil {
 		return record{}, err
 	}
-	r.Version, r.Token = 1, rand.Text()
+	return r, d.publish(r)
+}
+
+// publish writes the record. Call it with the lock.
+func (d records) publish(r record) error {
 	if err := r.check(); err != nil {
-		return record{}, err
+		return err
 	}
 	if err := d.replace(r.line()); err != nil {
-		return record{}, err
+		return err
 	}
 	// A marker may have come while this was under way: whoever made it could not get the
 	// lock. So one is removed only if this record says the same or more. Any other stays,
 	// and counts more than this record.
 	marked, err := d.markers()
 	if err != nil {
-		return record{}, err
+		return err
 	}
 	for _, m := range marked {
 		if r.State != stateWithdrawn || m.WithdrawnAt < r.WithdrawnAt {
-			return record{}, errChangedMeanwhile
+			return errChangedMeanwhile
 		}
 		if err := os.Remove(filepath.Join(string(d), m.Token)); err != nil {
-			return record{}, err
+			return err
 		}
 	}
 	if len(marked) > 0 {
-		return r, d.sync()
+		return d.sync()
 	}
-	return r, nil
+	return nil
 }
 
 // temporaryName is what replace calls its files.
@@ -267,16 +347,6 @@ func (d records) sync() error {
 	return errors.Join(dir.Sync(), dir.Close())
 }
 
-// from makes a change only if nobody else has changed the record since.
-func (r record) from(token string) func(record) (record, error) {
-	return func(old record) (record, error) {
-		if old.Token != token {
-			return record{}, errChangedMeanwhile
-		}
-		return r, nil
-	}
-}
-
 // permits says whether detail may be used at all. It needs no database.
 func (d records) permits() (record, error) {
 	r, err := d.read()
@@ -292,13 +362,11 @@ func (d records) permits() (record, error) {
 // authorize says whether detail may be used under this policy of the database.
 func (d records) authorize(p policy) error {
 	r, err := d.permits()
-	if err == nil && (!p.Enabled || p.Revision != r.Revision || p.SinceMilli != r.SinceMilli) {
+	if err == nil && (!p.Enabled || p.tied || p.Revision != r.Revision || p.SinceMilli != r.SinceMilli) {
 		return fmt.Errorf("%w: the database has another policy than the detail record", errDisabled)
 	}
 	return err
 }
-
-type connector func() (*client, error)
 
 // remove is the last way to take the permission away. It loses the time.
 func (d records) remove() error {
@@ -309,190 +377,4 @@ func (d records) remove() error {
 		return err
 	}
 	return d.sync()
-}
-
-// withdrawal is what disable reports, also if it fails. It holds no activity.
-type withdrawal struct {
-	RequestedAt string `json:"requested_at"`
-	DeleteBy    string `json:"delete_by"` // 24 hours later. The limits of the policy may end earlier
-	// BlockedBy is what keeps every reader and writer out: "detail record" also works
-	// while the database is away, "database" only as long as this database stays.
-	BlockedBy string `json:"blocked_by"`
-	Deleted   bool   `json:"deletion_confirmed"`
-	Deadline  string `json:"deadline"` // DeleteBy is open, met, missed or unproven
-}
-
-const blockedByNothing = "NOTHING"
-
-// disable blocks every use first, without the database, and then deletes. asked is when
-// the withdrawal was really asked for, if that was before now. An earlier time that is
-// already known always counts.
-//
-// If the record cannot be written, it becomes a marker, or else it is removed. All of
-// that blocks. If nothing works and the database is away, nothing blocks, and the
-// report and the error say so.
-func (d records) disable(ctx context.Context, connect connector, asked time.Time, clock func() time.Time) (withdrawal, error) {
-	now := clock()
-	at, unproven := min(asked.UnixMilli(), now.UnixMilli()), false
-	before, unreadable := d.read()
-	if unreadable == nil && before.State == stateWithdrawn {
-		at = min(at, before.WithdrawnAt)
-	}
-	out := withdrawal{BlockedBy: "detail record", Deadline: "open"}
-	r, blocked := d.change(func(old record) (record, error) {
-		if old.State == stateWithdrawn {
-			at = min(at, old.WithdrawnAt)
-		}
-		return record{State: stateWithdrawn, WithdrawnAt: at}, nil
-	})
-	if blocked != nil {
-		blocked = fmt.Errorf("the withdrawal could not be written to the detail record: %w", blocked)
-		// Look at what is there, not at what was there, and let nobody change it meanwhile.
-		// If the lock is what fails, nobody else can get it either.
-		unlock, err := d.lock()
-		if err != nil {
-			unlock = func() {}
-		}
-		if now, err := d.read(); err != nil || now.State != stateWithdrawn || now.WithdrawnAt > at {
-			if err := d.mark(at); err != nil {
-				blocked = errors.Join(blocked, err)
-				if err := d.remove(); err != nil {
-					blocked, out.BlockedBy = errors.Join(blocked, err), blockedByNothing
-				}
-			}
-		}
-		unlock()
-	}
-	out.RequestedAt = time.UnixMilli(at).UTC().Format(time.RFC3339Nano)
-	due := time.UnixMilli(at).Add(withdrawalLimit)
-	out.DeleteBy = due.UTC().Format(time.RFC3339Nano)
-
-	db, err := connect()
-	var found uint64
-	counting := clock()
-	if err == nil {
-		// Without a valid record, an earlier withdrawal may have been lost.
-		var p policy
-		if p, err = loadPolicy(ctx, db); err == nil {
-			found, err = storedRows(ctx, db)
-			unproven = unreadable != nil && (p.Enabled || found > 0)
-		}
-		err = errors.Join(err, withdraw(ctx, db, now)) // whatever could be learned
-	}
-	// From here on, only the time after the deletion counts. It may have taken long.
-	late := clock().After(due)
-	if err != nil {
-		if late {
-			out.Deadline = "missed"
-		}
-		err = fmt.Errorf("deletion is not confirmed, so run disable again: %w", err)
-		if out.BlockedBy == blockedByNothing {
-			err = errors.Join(errors.New("DETAIL IS NOT BLOCKED. Stop the API and the writer, and do not start them with detail until disable has confirmed the deletion"), err)
-		}
-		return out, errors.Join(err, blocked)
-	}
-	out.Deleted = true
-	switch {
-	case counting.After(due) && found > 0: // it was still there when it was too late
-		out.Deadline = "missed"
-	case late || unproven: // it may have been deleted in time, here or by maintenance, or not
-		out.Deadline = "unproven"
-	default:
-		out.Deadline = "met"
-	}
-	if blocked != nil {
-		if out.BlockedBy == blockedByNothing {
-			out.BlockedBy = "database"
-		}
-		return out, fmt.Errorf("deleted, but repair the directory of the detail record and run disable again: %w", blocked)
-	}
-	_, err = d.change(record{State: stateOff, WithdrawnAt: r.WithdrawnAt}.from(r.Token))
-	return out, err
-}
-
-// withdraw turns storage off in the database, deletes everything and checks both.
-func withdraw(ctx context.Context, db *client, now time.Time) error {
-	err := disable(ctx, db, now)
-	// A batch may have been under way. The writer sends no other.
-	for try := 0; err == nil; try++ {
-		var left uint64
-		if left, err = storedRows(ctx, db); err != nil || left == 0 {
-			break
-		}
-		if try == 5 {
-			err = errors.New("activity data is still stored after deleting it")
-			break
-		}
-		time.Sleep(200 * time.Millisecond)
-		err = purge(ctx, db)
-	}
-	if err != nil {
-		return err
-	}
-	p, err := loadPolicy(ctx, db)
-	if err == nil && p.Enabled {
-		err = errors.New("storage was enabled again meanwhile")
-	}
-	return err
-}
-
-var errAmbiguous = errors.New("refused, and nothing was deleted: the detail record does not prove what may happen to this database. " +
-	"To delete everything in it, run disable, and then enable again")
-
-// enable blocks every use until the database has confirmed the new policy. It changes the
-// limits of the policy that the record permits, or starts on a store that is proven to be
-// off and empty. It refuses everything else, and only disable decides to delete.
-func (d records) enable(ctx context.Context, connect connector, p policy, now time.Time) error {
-	if err := p.check(); err != nil {
-		return err
-	}
-	if err := d.check(); err != nil {
-		return err
-	}
-	r, err := d.read()
-	if err != nil {
-		r = record{} // proves nothing, and stays as it is until the database has answered
-	}
-	switch r.State {
-	case stateWithdrawn:
-		return errors.New("a withdrawal is not finished: run disable first")
-	case stateEnabled:
-		changing := record{State: stateChanging, Revision: r.Revision, SinceMilli: r.SinceMilli}
-		if r, err = d.change(changing.from(r.Token)); err != nil {
-			return err
-		}
-	}
-	db, err := connect()
-	if err != nil {
-		return err
-	}
-	current, err := loadPolicy(ctx, db)
-	if err != nil {
-		return err
-	}
-	same := current.Enabled && r.State == stateChanging && r.Revision != 0 && current.SinceMilli == r.SinceMilli && current.Revision >= r.Revision
-	if !same {
-		rows, err := storedRows(ctx, db)
-		if err != nil {
-			return err
-		}
-		if current.Enabled || rows > 0 {
-			return errAmbiguous
-		}
-		if r, err = d.change(record{State: stateChanging}.from(r.Token)); err != nil {
-			return err
-		}
-	}
-	if err := enable(ctx, db, p, now); err != nil {
-		return err
-	}
-	saved, err := loadPolicy(ctx, db)
-	if err != nil {
-		return err
-	}
-	if !saved.Enabled || saved.RawHours != p.RawHours || saved.HourlyDays != p.HourlyDays || saved.DailyDays != p.DailyDays {
-		return errors.New("the database did not confirm the new policy, so detail stays blocked")
-	}
-	_, err = d.change(record{State: stateEnabled, Revision: saved.Revision, SinceMilli: saved.SinceMilli}.from(r.Token))
-	return err
 }

@@ -39,7 +39,7 @@ func TestLostReply(t *testing.T) {
 			}
 			defer res.Body.Close()
 			out, _ := io.ReadAll(res.Body)
-			if strings.HasPrefix(r.URL.Query().Get("query"), "INSERT") {
+			if strings.HasPrefix(string(body), "INSERT") {
 				if inserts++; res.StatusCode != http.StatusOK {
 					t.Errorf("insert refused: %s", out)
 				}
@@ -50,6 +50,7 @@ func TestLostReply(t *testing.T) {
 					panic(http.ErrAbortHandler)
 				}
 			}
+			w.Header().Set("X-ClickHouse-Summary", res.Header.Get("X-ClickHouse-Summary"))
 			w.WriteHeader(res.StatusCode)
 			_, _ = w.Write(out)
 		}))

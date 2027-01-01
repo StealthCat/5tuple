@@ -153,9 +153,68 @@ func (s *server) enable(p policy, since time.Time) {
 	}
 }
 
+// granted is a grant service that permits everything.
+func granted(context.Context, string, string) error { return nil }
+
+// enable, disable and savePolicy change only the database, also in ways that the commands
+// refuse, such as new limits while storage is on. Databases with such a history exist.
+func enable(ctx context.Context, db *client, p policy, now time.Time) error {
+	if err := p.check(); err != nil {
+		return err
+	}
+	current, err := loadPolicy(ctx, db)
+	if err != nil {
+		return err
+	}
+	p.Enabled, p.SinceMilli = true, current.SinceMilli
+	if !current.Enabled {
+		if err := purge(ctx, db, always); err != nil {
+			return err
+		}
+		if err := db.settle(ctx, current); err != nil {
+			return err
+		}
+		p.SinceMilli = now.UnixMilli()
+	}
+	return savePolicy(ctx, db, p, now)
+}
+
+func disable(ctx context.Context, db *client, now time.Time) error {
+	return withdraw(ctx, db, 0, now, always)
+}
+
+func savePolicy(ctx context.Context, db *client, p policy, now time.Time) error {
+	current, err := loadPolicy(ctx, db)
+	if err != nil {
+		return err
+	}
+	p.Revision, p.Changed = max(uint64(now.UnixNano()), current.Revision+1), max(now.UnixMilli(), current.Changed)
+	return db.exec(ctx, policyRow, p.params())
+}
+
+// agreeing is a record that always permits the newest policy of the database.
+func agreeing(db *client) func() (record, error) {
+	return func() (record, error) {
+		p, err := loadPolicy(context.Background(), db)
+		if err != nil || !p.Enabled {
+			return record{}, errors.Join(err, errors.New("there is nothing to agree with"))
+		}
+		return record{1, stateEnabled, p.Revision, p.SinceMilli, 0, "T", ""}, nil
+	}
+}
+
 func (s *server) maintainer(now time.Time) *maintainer {
-	m := newMaintainer(s.client("test_maintenance"), "")
-	m.record = func() (record, error) { return record{}, errors.New("not used in this test") }
+	m := newMaintainer(s.client("test_maintenance"), "", nil)
+	m.alone = always
+	m.record = agreeing(m.db)
+	// Like the real service, this permits only the grant that is active now.
+	db := m.db
+	m.ask = func(_ context.Context, _, id string) error {
+		if r, err := agreeing(db)(); err != nil || r.generation() != id {
+			return errNotGranted
+		}
+		return nil
+	}
 	m.now, m.clockSkew = func() time.Time { return now }, 100*day // tests move this clock
 	return m
 }
@@ -178,7 +237,7 @@ func (anyPolicy) authorize(policy) error   { return nil }
 var writers atomic.Int64
 
 func (s *server) writer(now time.Time) *writer {
-	w, err := newWriter(s.client("test_writer"), anyPolicy{})
+	w, err := newWriter(s.client("test_writer"), anyPolicy{}, granted)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -200,7 +259,7 @@ func feedAsIs(w *writer, input string) error {
 	return err
 }
 
-func waitFor(t *testing.T, done func() bool) {
+func waitFor(t testing.TB, done func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -419,6 +478,7 @@ func TestStore(t *testing.T) {
 		at := hour.Add(-time.Hour)
 		lines = strings.ReplaceAll(lines, "2026-01-01T00:", at.Format("2006-01-02T15:"))
 		clock := at.Add(10 * time.Second) // just after the last receipt
+		s.exec("ALTER TABLE flowwatch.policy UPDATE changed_at = enabled_since WHERE enabled SETTINGS mutations_sync = 1")
 		s.maintain(s.maintainer(clock))
 		w := s.writer(clock)
 		if err := feedAsIs(w, lines); err != nil {
@@ -609,6 +669,8 @@ func TestStore(t *testing.T) {
 		s.expect("test_admin", "SELECT count() FROM flowwatch.events", "2") // hidden, not yet deleted
 
 		// Nor does the writer accept anything for the expired hour.
+		now := time.Now().UTC()
+		s.maintain(s.maintainer(now))
 		if got := s.store(now, flowSpec{sequence: 3, at: at, exported: now, bytes: `"5"`}.line()); got.RejectedExpired != 1 || got.Written != 0 {
 			t.Errorf("%+v", got)
 		}

@@ -9,9 +9,15 @@ import (
 )
 
 // maintainer enforces expiry and keeps the rollups current. Run exactly one.
+//
+// Expiry and deletion come first and need nothing but the policy. Everything that adds or
+// moves rows is called promotion, and the grant service must permit each statement of it.
 type maintainer struct {
 	db  *client
-	now func() time.Time
+	ask authority
+	// alone fails while another maintainer runs. Then this one only expires.
+	alone func() error
+	now   func() time.Time
 	// record is asked on every run. Withdrawn data is deleted whatever the database's policy says.
 	record func() (record, error)
 	// built is the newest block of each events partition in the last rollup.
@@ -19,19 +25,24 @@ type maintainer struct {
 	built    map[int64]uint64
 	gateways string // the verified gateways of the last run
 	since    int64  // when storage was last turned on, as of the last run
+	// terms is the policy that this process found first after that, and least has the
+	// shortest limits since then. Without an opt-in, limits must not change.
+	terms, least policy
+	settled      uint64 // the opt-in for which no deletion from before can arrive any more
 	// clockSkew is the largest accepted difference from the database's clock.
 	clockSkew time.Duration
 	sliceRows uint64 // see admit
 }
 
-func newMaintainer(db *client, d records) *maintainer {
-	return &maintainer{db: db, record: d.read, now: time.Now, built: map[int64]uint64{}, clockSkew: 20 * time.Second, sliceRows: 500000}
+func newMaintainer(db *client, d records, ask authority) *maintainer {
+	return &maintainer{db: db, ask: ask, record: d.read, alone: d.single(), now: time.Now, built: map[int64]uint64{}, clockSkew: 20 * time.Second, sliceRows: 500000}
 }
 
 type maintenanceResult struct {
 	Purged         bool   `json:"purged"`
 	Record         string `json:"detail_record,omitempty"`      // what keeps detail blocked
 	Overdue        bool   `json:"withdrawal_overdue,omitempty"` // something was still stored after 24 hours
+	Refused        bool   `json:"promotion_refused,omitempty"`  // the grant service did not permit it, or not to the end
 	Admitted       uint64 `json:"events_admitted"`
 	Repeated       uint64 `json:"events_repeated"`
 	Conflicting    uint64 `json:"events_conflicting"`
@@ -54,10 +65,25 @@ func (m *maintainer) partitions(ctx context.Context, table string) ([]partition,
 		FROM system.parts WHERE active AND database = 'flowwatch' AND table = {table:String} GROUP BY start ORDER BY start`, params{"table": table})
 }
 
-func (m *maintainer) drop(ctx context.Context, table string, start int64) error {
-	// A partition cannot be a query parameter. This is an integer.
-	return m.db.exec(ctx, fmt.Sprintf("ALTER TABLE flowwatch.%s DROP PARTITION ID '%d'", table, start), nil)
+// insert adds rows. Before it is sent, look must agree.
+func (m *maintainer) insert(ctx context.Context, look func() error, sql string, p params) (n uint64, err error) {
+	err = whenFree(ctx, look, func() error {
+		n, err = m.db.as(maintainID).insert(ctx, sql, p)
+		return err
+	})
+	return n, err
 }
+
+// change runs anything else that changes a table, which takes the place of %s. See session.
+func (m *maintainer) change(ctx context.Context, kind string, look func() error, table, sql string, p params) error {
+	s, err := m.db.as(maintainID).open(ctx, kind, table)
+	if err != nil {
+		return err
+	}
+	return whenFree(ctx, look, func() error { return s.exec(ctx, table, sql, p) })
+}
+
+func always() error { return nil }
 
 const replayKey = "exporter_id, session_id, observation_domain, export_at, sequence, set_index, record_index"
 
@@ -65,13 +91,14 @@ const replayKey = "exporter_id, session_id, observation_domain, export_at, seque
 // replay key, and nothing that has expired or may repeat an expired event. If it is
 // interrupted, "checking" keeps its rows and the next run finishes the work with the
 // same result.
-func (m *maintainer) admit(ctx context.Context, p policy, r *maintenanceResult) error {
+func (m *maintainer) admit(ctx context.Context, p policy, may func() error, r *maintenanceResult) error {
 	incoming, err := m.partitions(ctx, "incoming")
 	if err != nil {
 		return err
 	}
 	for _, e := range incoming {
-		if err := m.db.exec(ctx, fmt.Sprintf("ALTER TABLE flowwatch.incoming MOVE PARTITION ID '%d' TO TABLE flowwatch.checking", e.Start), nil); err != nil {
+		// A partition cannot be a query parameter. This is an integer.
+		if err := m.change(ctx, promoting, may, "incoming", fmt.Sprintf("ALTER TABLE %%s MOVE PARTITION ID '%d' TO TABLE flowwatch.checking", e.Start), nil); err != nil {
 			return err
 		}
 	}
@@ -108,7 +135,7 @@ func (m *maintainer) admit(ctx context.Context, p policy, r *maintenanceResult) 
 		AND export_at >= toDateTime(fromUnixTimestamp64Milli({since:Int64}, 'UTC')))`
 	const decidable = "export_at > toDateTime({until:UInt32}, 'UTC')"
 	const limits = " SETTINGS max_threads = 2, max_memory_usage = 1000000000, max_bytes_before_external_sort = 300000000"
-	ps := params{"open": "[" + strings.Join(open, ",") + "]", "since": p.SinceMilli, "until": until}
+	ps := p.bind(params{"open": "[" + strings.Join(open, ",") + "]", "until": until})
 	type counts struct{ Total, Expired, Undecidable uint64 }
 	n, err := query[counts](ctx, m.db, "SELECT count() AS Total, countIf(NOT "+current+") AS Expired, countIf("+current+" AND NOT "+decidable+`) AS Undecidable
 		FROM flowwatch.checking`, ps)
@@ -118,10 +145,10 @@ func (m *maintainer) admit(ctx context.Context, p policy, r *maintenanceResult) 
 	if len(n) != 1 {
 		return errors.New("unexpected reply from ClickHouse")
 	}
-	const accept = " WHERE " + current + " AND " + decidable
+	const accept = " WHERE " + current + " AND " + decidable + " AND " + unchanged
 	// The export times come first, so that they are known even if this stops here and
 	// the database deletes the events by itself later.
-	if err := m.db.exec(ctx, "INSERT INTO flowwatch.hours SELECT hour, max(export_at) FROM flowwatch.checking"+accept+" GROUP BY hour", ps); err != nil {
+	if _, err := m.insert(ctx, may, "INSERT INTO flowwatch.hours SELECT hour, max(export_at) FROM flowwatch.checking"+accept+" GROUP BY hour", ps); err != nil {
 		return err
 	}
 	// Work in slices, so that a backlog cannot exceed the memory limit. All deliveries
@@ -135,13 +162,13 @@ func (m *maintainer) admit(ctx context.Context, p policy, r *maintenanceResult) 
 	const stored = " FROM flowwatch.events WHERE (" + replayKey + ") IN (SELECT " + replayKey + " FROM flowwatch.checking WHERE " + slice + ")"
 	for i := range rows/m.sliceRows + 1 {
 		ps["slice"] = i
-		n, err := m.db.insert(ctx, "INSERT INTO flowwatch.events SELECT * FROM flowwatch.checking"+accept+" AND "+slice+
+		n, err := m.insert(ctx, may, "INSERT INTO flowwatch.events SELECT * FROM flowwatch.checking"+accept+" AND "+slice+
 			" AND ("+replayKey+") NOT IN (SELECT "+replayKey+stored+") ORDER BY "+replayKey+", ingest_order LIMIT 1 BY "+replayKey+limits, ps)
 		if err != nil {
 			return err
 		}
 		admitted += n
-		n, err = m.db.insert(ctx, "INSERT INTO flowwatch.conflicts SELECT "+replayKey+`, c.content_hash, least(c.hour, e.hour), least(c.expires_at, e.expires_at)
+		n, err = m.insert(ctx, may, "INSERT INTO flowwatch.conflicts SELECT "+replayKey+`, c.content_hash, least(c.hour, e.hour), least(c.expires_at, e.expires_at)
 			FROM (SELECT * FROM flowwatch.checking`+accept+" AND "+slice+`) AS c
 			INNER JOIN (SELECT `+replayKey+", content_hash, hour, expires_at"+stored+") AS e USING ("+replayKey+`)
 			WHERE c.content_hash != e.content_hash`+limits, ps)
@@ -150,7 +177,7 @@ func (m *maintainer) admit(ctx context.Context, p policy, r *maintenanceResult) 
 		}
 		conflicting += n
 	}
-	if err := m.db.exec(ctx, "TRUNCATE TABLE flowwatch.checking", nil); err != nil {
+	if err := m.change(ctx, promoting, may, "checking", emptyTable, nil); err != nil {
 		return err
 	}
 	r.Admitted, r.Conflicting, r.Expired, r.Undecidable = admitted, conflicting, n[0].Expired, n[0].Undecidable
@@ -160,32 +187,35 @@ func (m *maintainer) admit(ctx context.Context, p policy, r *maintenanceResult) 
 	return nil
 }
 
-func (m *maintainer) buildHour(ctx context.Context, hour, dayExpires int64, p policy) error {
-	return m.db.exec(ctx, `INSERT INTO flowwatch.hourly
+func (m *maintainer) buildHour(ctx context.Context, may func() error, hour, dayExpires int64, p policy) error {
+	_, err := m.insert(ctx, may, `INSERT INTO flowwatch.hourly
 		SELECT toStartOfDay(hour) AS day, hour, exporter_id, direction, sampling, count(), count(bytes_delta), count(packets_delta),
 			sum(toUInt128(ifNull(bytes_delta, 0))), sum(toUInt128(ifNull(packets_delta, 0))), {version:UInt64}, toDateTime({expires:UInt32}, 'UTC')
-		FROM flowwatch.events FINAL`+countedEvents+` GROUP BY hour, exporter_id, direction, sampling
+		FROM flowwatch.events FINAL`+countedEvents+` AND `+unchanged+` GROUP BY hour, exporter_id, direction, sampling
 		SETTINGS max_threads = 2, max_memory_usage = 1000000000`,
-		params{"hour": hour, "ids": m.gateways, "since": p.SinceMilli, "version": m.now().UnixNano(), "expires": dayExpires})
+		p.bind(params{"hour": hour, "ids": m.gateways, "version": m.now().UnixNano(), "expires": dayExpires}))
+	return err
 }
 
 const countedEvents = ` WHERE hour = toDateTime({hour:UInt32}, 'UTC') AND has({ids:Array(UUID)}, exporter_id)
 	AND observed_at >= fromUnixTimestamp64Milli({since:Int64}, 'UTC')`
 
-func (m *maintainer) buildDay(ctx context.Context, day, expires int64) error {
-	return m.db.exec(ctx, `INSERT INTO flowwatch.daily
+func (m *maintainer) buildDay(ctx context.Context, may func() error, day, expires int64, p policy) error {
+	_, err := m.insert(ctx, may, `INSERT INTO flowwatch.daily
 		SELECT day, exporter_id, direction, sampling, sum(flows), sum(flows_with_bytes), sum(flows_with_packets), sum(bytes), sum(packets),
 			{version:UInt64}, toDateTime({expires:UInt32}, 'UTC')
-		FROM flowwatch.hourly FINAL WHERE day = toDateTime({day:UInt32}, 'UTC')
+		FROM flowwatch.hourly FINAL WHERE day = toDateTime({day:UInt32}, 'UTC') AND `+unchanged+`
 		GROUP BY day, exporter_id, direction, sampling`,
-		params{"day": day, "version": m.now().UnixNano(), "expires": expires})
+		p.bind(params{"day": day, "version": m.now().UnixNano(), "expires": expires}))
+	return err
 }
 
-// verifiedGateways returns an array literal for a query parameter.
+// verifiedGateways returns an array literal for a query parameter. If an exporter was both
+// verified and removed with the same revision, it counts as removed.
 func (m *maintainer) verifiedGateways(ctx context.Context) (string, error) {
 	type entry struct{ ID string }
 	rows, err := query[entry](ctx, m.db, `SELECT toString(exporter_id) AS ID FROM flowwatch.gateways
-		GROUP BY exporter_id HAVING argMax(verified, revision) ORDER BY ID`, nil)
+		GROUP BY exporter_id HAVING argMax(verified, (revision, NOT verified)) ORDER BY ID`, nil)
 	ids := make([]string, len(rows))
 	for i, r := range rows {
 		ids[i] = "'" + r.ID + "'"
@@ -207,12 +237,12 @@ func (m *maintainer) count(ctx context.Context, sql string, p params) (uint64, e
 
 // dropUnverified deletes the totals of exporters that are not verified gateways.
 // Views already hide them.
-func (m *maintainer) dropUnverified(ctx context.Context) error {
+func (m *maintainer) dropUnverified(ctx context.Context, look func() error) error {
 	for _, table := range []string{"hourly", "daily"} {
 		const where = " WHERE NOT has({ids:Array(UUID)}, exporter_id)"
 		n, err := m.count(ctx, "SELECT count() AS N FROM flowwatch."+table+where, params{"ids": m.gateways})
 		if err == nil && n > 0 {
-			err = m.db.exec(ctx, "ALTER TABLE flowwatch."+table+" DELETE"+where+" SETTINGS mutations_sync = 1", params{"ids": m.gateways})
+			err = m.change(ctx, expiring, look, table, "ALTER TABLE %s DELETE"+where+" SETTINGS mutations_sync = 1", params{"ids": m.gateways})
 		}
 		if err != nil {
 			return err
@@ -222,9 +252,9 @@ func (m *maintainer) dropUnverified(ctx context.Context) error {
 }
 
 // purgeAll deletes everything and checks that nothing is left.
-func (m *maintainer) purgeAll(ctx context.Context) error {
+func (m *maintainer) purgeAll(ctx context.Context, look func() error) error {
 	m.built = map[int64]uint64{}
-	if err := purge(ctx, m.db); err != nil {
+	if err := purge(ctx, m.db.as(maintainID), look); err != nil {
 		return err
 	}
 	n, err := storedRows(ctx, m.db)
@@ -236,12 +266,22 @@ func (m *maintainer) purgeAll(ctx context.Context) error {
 
 const day = 24 * time.Hour
 
+// expiryLimit is how long each of the two expiry steps may take, whatever else is slow.
+const expiryLimit = time.Minute
+
 func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 	var r maintenanceResult
 	local, unproven := m.record()
+	withdrawn := func() error {
+		now, err := m.record()
+		if err != nil || now.State != stateWithdrawn && now.State != stateOff {
+			return errChangedMeanwhile
+		}
+		return nil
+	}
 	if unproven == nil && (local.State == stateWithdrawn || local.State == stateOff) {
 		found, err := storedRows(ctx, m.db)
-		err = errors.Join(err, m.purgeAll(ctx))
+		err = errors.Join(err, m.purgeAll(ctx, withdrawn))
 		r.Purged = err == nil
 		if local.State == stateWithdrawn {
 			r.Record = local.State
@@ -254,24 +294,42 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 	if err != nil {
 		return r, err
 	}
-	if !p.Enabled || p.check() != nil {
+	off := func(p policy) bool { return !p.Enabled || p.check() != nil }
+	if off(p) {
 		// Repeat the purge: an insert may have been under way during withdrawal.
-		err := m.purgeAll(ctx)
+		err := m.purgeAll(ctx, func() error {
+			now, err := loadPolicy(ctx, m.db)
+			if err == nil && !off(now) {
+				err = errChangedMeanwhile
+			}
+			return err
+		})
 		r.Purged = err == nil
 		return r, err
 	}
 	// Without proof, detail stays blocked. Nothing says that it was withdrawn either, so
-	// it is not deleted early: expiry goes on as the policy says.
+	// it is not deleted early: expiry goes on as the policy says, and nothing else does.
 	switch {
 	case unproven != nil:
 		r.Record = "missing or damaged"
-	case local.State == stateChanging:
+	case local.State != stateEnabled:
 		r.Record = local.State
+	case p.tied:
+		r.Record = "for a policy that is ambiguous"
 	case local.Revision != p.Revision || local.SinceMilli != p.SinceMilli:
 		r.Record = "for another policy"
 	}
 	if p.SinceMilli != m.since { // everything was deleted since the last run
 		m.built, m.since = map[int64]uint64{}, p.SinceMilli
+	}
+	if p.Revision != m.terms.Revision || p.SinceMilli != m.terms.SinceMilli {
+		m.terms, m.least = p, p
+	} else if !p.same(m.terms) || !p.same(m.least) {
+		if r.Record == "" {
+			r.Record = "for other limits"
+		}
+		p.RawHours, p.HourlyDays, p.DailyDays = min(p.RawHours, m.least.RawHours), min(p.HourlyDays, m.least.HourlyDays), min(p.DailyDays, m.least.DailyDays)
+		m.least = p
 	}
 	now := m.now()
 	type clock struct{ Now int64 }
@@ -281,25 +339,62 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 		return r, errors.New("the clocks of this host and the database differ, so expiry cannot be trusted")
 	}
 
-	gateways, err := m.verifiedGateways(ctx)
-	if err != nil {
-		return r, err
-	}
-	if gateways != m.gateways { // rebuild with the new set
-		m.built, m.gateways = map[int64]uint64{}, gateways
-	}
-	var failed []error
-	if err := m.dropUnverified(ctx); err != nil {
-		failed = append(failed, err)
-	}
-	// A failure here must not stop expiry below.
-	if err := m.admit(ctx, p, &r); err != nil {
-		failed = append(failed, err)
-	}
+	// Another live maintainer may be promoting. Expiry does not care.
+	single := m.alone()
 
+	// Expiry first, so that nothing in promotion can delay it. And again afterwards, for
+	// hours whose last rows have only now been counted.
+	// But if nothing can be promoted, this is the only time.
+	if err := m.expire(ctx, p, now, r.Record != "", &r); err != nil {
+		return r, err // no promotion, because that could take the time that expiry needs
+	}
+	if single != nil {
+		return r, single
+	}
+	if r.Record != "" {
+		return r, nil // nothing can be permitted, and no run is recorded as complete
+	}
+	if m.settled != p.Revision { // once for each opt-in, and after every start
+		if err := m.db.settle(ctx, p); err != nil {
+			return r, err // the writer waits for a complete run
+		}
+		m.settled = p.Revision
+	}
+	generation := local.generation()
+	may := func() error {
+		if m.ask == nil {
+			return errNotGranted
+		}
+		return m.ask(ctx, askPromote, generation)
+	}
+	err = m.promote(ctx, p, now, may, &r)
+	err = errors.Join(err, m.expire(ctx, p, m.now(), true, &r))
+	if err == nil {
+		var n uint64
+		n, err = m.insert(ctx, may, "INSERT INTO flowwatch.maintenance SELECT fromUnixTimestamp64Milli({at:Int64}, 'UTC') WHERE "+unchanged,
+			p.bind(params{"at": m.now().UnixMilli()}))
+		if err == nil && n != 1 {
+			err = errors.New("the policy changed during maintenance")
+		}
+	}
+	// After any failure, no run is recorded as complete, so the writer stops if it persists.
+	r.Refused = errors.Is(err, errNotGranted)
+	return r, err
+}
+
+// promote makes stored rows visible and counts them. It ends with the first refusal.
+func (m *maintainer) promote(ctx context.Context, p policy, now time.Time, may func() error, r *maintenanceResult) error {
+	var failed []error
+	refused := func(err error) bool {
+		failed = append(failed, err)
+		return errors.Is(err, errNotGranted)
+	}
+	if err := m.admit(ctx, p, may, r); err != nil && refused(err) {
+		return errors.Join(failed...)
+	}
 	stored, err := m.partitions(ctx, "events")
 	if err != nil {
-		return r, err
+		return errors.Join(append(failed, err)...)
 	}
 	// Rebuild hours with new rows, but never in the last minute before expiry. Once
 	// rows start to go, recalculating an hour would lose history.
@@ -310,8 +405,10 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 		if m.built[e.Start] == e.Block || !now.Before(p.deadline(events, hour).Add(-time.Minute)) || !now.Before(p.deadline(hourly, d)) {
 			continue
 		}
-		if err := m.buildHour(ctx, e.Start, p.deadline(hourly, d).Unix(), p); err != nil {
-			failed = append(failed, err)
+		if err := m.buildHour(ctx, may, e.Start, p.deadline(hourly, d).Unix(), p); err != nil {
+			if refused(err) {
+				break
+			}
 			continue
 		}
 		m.built[e.Start] = e.Block
@@ -322,9 +419,9 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 		if !now.Before(p.deadline(daily, d)) {
 			continue
 		}
-		if err := m.buildDay(ctx, d.Unix(), p.deadline(daily, d).Unix()); err != nil {
-			failed = append(failed, err)
-			for hour := range m.built { // try again next time
+		if err := m.buildDay(ctx, may, d.Unix(), p.deadline(daily, d).Unix(), p); err != nil {
+			failed = append(failed, err) // after a refusal, each day is refused and built later
+			for hour := range m.built {  // try again next time
 				if time.Unix(hour, 0).UTC().Truncate(day).Equal(d) {
 					delete(m.built, hour)
 				}
@@ -333,16 +430,46 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 		}
 		r.DaysBuilt++
 	}
+	return errors.Join(failed...)
+}
 
+func dropPartition(start int64) string {
+	return fmt.Sprintf("ALTER TABLE %%s DROP PARTITION ID '%d'", start)
+}
+
+// expire deletes what is due, and checks that it is gone. It needs no grant. Everything goes
+// sealMargin before its deadline. Only rows that promotion may still count in this run wait
+// for that, until the last minute. After promotion, done says that they have had their chance.
+func (m *maintainer) expire(ctx context.Context, p policy, now time.Time, done bool, r *maintenanceResult) error {
+	ctx, cancel := context.WithTimeout(ctx, expiryLimit)
+	defer cancel()
+	var failed []error
+	// What is due now was due before the next opt-in as well. But a statement that empties a
+	// whole table, and comes after that, would hit its rows.
+	same := func() error {
+		now, err := loadPolicy(ctx, m.db)
+		if err == nil && now.Revision != p.Revision {
+			err = errChangedMeanwhile
+		}
+		return err
+	}
+	due := func(t tier, start int64, margin time.Duration) bool {
+		return !now.Before(p.deadline(t, time.Unix(start, 0).UTC()).Add(-margin))
+	}
+	chance := time.Minute // nothing is counted later than that: see promote
+	if done {
+		chance = sealMargin
+	}
+	stored, err := m.partitions(ctx, "events")
+	if err != nil {
+		failed = append(failed, err)
+	}
 	for _, e := range stored {
-		// Go early once every row is counted. Otherwise keep trying until the deadline,
-		// which always wins.
-		expires := p.deadline(events, time.Unix(e.Start, 0).UTC())
 		complete := m.built[e.Start] == e.Block
-		if now.Before(expires.Add(-sealMargin)) || !complete && now.Before(expires) {
+		if !due(events, e.Start, sealMargin) || !complete && !due(events, e.Start, chance) {
 			continue
 		}
-		if err := m.drop(ctx, "events", e.Start); err != nil {
+		if err := m.change(ctx, expiring, same, "events", dropPartition(e.Start), nil); err != nil {
 			failed = append(failed, err)
 			continue
 		}
@@ -352,27 +479,70 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 		delete(m.built, e.Start)
 		r.Dropped++
 	}
-	for table, t := range map[string]tier{"conflicts": events, "hourly": hourly, "daily": daily} {
+	for table, t := range map[string]tier{"incoming": events, "conflicts": events, "hourly": hourly, "daily": daily} {
 		parts, err := m.partitions(ctx, table)
 		if err != nil {
 			failed = append(failed, err)
 			continue
 		}
 		for _, e := range parts {
-			if !now.Before(p.deadline(t, time.Unix(e.Start, 0).UTC()).Add(-sealMargin)) {
-				if err := m.drop(ctx, table, e.Start); err != nil {
-					failed = append(failed, err)
-					continue
-				}
-				r.Dropped++
+			if !due(t, e.Start, sealMargin) {
+				continue
+			}
+			if err := m.change(ctx, expiring, same, table, dropPartition(e.Start), nil); err != nil {
+				failed = append(failed, err)
+				continue
+			}
+			if table == "incoming" {
+				r.Expired += e.Rows
+			}
+			r.Dropped++
+		}
+	}
+	// Rows stay here only if promotion stopped halfway. The table can only be emptied as a
+	// whole, and its first hour decides.
+	checking, err := m.partitions(ctx, "checking")
+	if err != nil {
+		failed = append(failed, err)
+	}
+	for _, e := range checking {
+		if due(events, e.Start, chance) {
+			if err := m.change(ctx, expiring, same, "checking", emptyTable, nil); err != nil {
+				failed = append(failed, err)
+				break
+			}
+			for _, e := range checking {
+				r.Expired += e.Rows
+			}
+			r.Dropped += len(checking)
+			break
+		}
+	}
+	// The totals of exporters that are not gateways any more go as well.
+	gateways, err := m.verifiedGateways(ctx)
+	if err == nil {
+		if gateways != m.gateways { // rebuild with the new set
+			m.built, m.gateways = map[int64]uint64{}, gateways
+		}
+		err = m.dropUnverified(ctx, same)
+	}
+	if err != nil {
+		failed = append(failed, err)
+	}
+	for table, t := range map[string]tier{"incoming": events, "checking": events, "events": events, "conflicts": events, "hourly": hourly, "daily": daily} {
+		parts, err := m.partitions(ctx, table)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		for _, e := range parts {
+			if due(t, e.Start, 0) {
+				failed = append(failed, errors.New("expired data is still stored"))
+				break
 			}
 		}
 	}
-	if len(failed) > 0 {
-		// No completion is recorded, so the writer stops if this persists.
-		return r, errors.Join(failed...)
-	}
-	return r, m.db.exec(ctx, "INSERT INTO flowwatch.maintenance SELECT fromUnixTimestamp64Milli({at:Int64}, 'UTC')", params{"at": m.now().UnixMilli()})
+	return errors.Join(failed...)
 }
 
 type mismatch struct {

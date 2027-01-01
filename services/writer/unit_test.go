@@ -162,7 +162,7 @@ func TestErrorsHideServerMessage(t *testing.T) {
 }
 
 func TestQueueLimitsAndAccounting(t *testing.T) {
-	w, err := newWriter(nil, anyPolicy{})
+	w, err := newWriter(nil, anyPolicy{}, granted)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestQueueLimitsAndAccounting(t *testing.T) {
 }
 
 func TestAdmission(t *testing.T) {
-	w, err := newWriter(nil, anyPolicy{})
+	w, err := newWriter(nil, anyPolicy{}, granted)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestAdmission(t *testing.T) {
 func TestOrderFollowsHostClock(t *testing.T) {
 	now := time.Date(2026, 1, 2, 12, 30, 0, 0, time.UTC)
 	order := func(now time.Time, waited time.Duration) any {
-		w, err := newWriter(nil, anyPolicy{})
+		w, err := newWriter(nil, anyPolicy{}, granted)
 		if err != nil {
 			t.Fatal(err)
 		}

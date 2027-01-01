@@ -503,7 +503,7 @@ func TestNoSocketWithoutPolicy(t *testing.T) {
 		s.now = time.Now().UTC()
 		spoil(s)
 		path := socketDir(t)
-		if err := write(context.Background(), s.db, anyPolicy{}, false, path); !errors.Is(err, errDisabled) {
+		if err := write(context.Background(), s.db, anyPolicy{}, granted, false, path); !errors.Is(err, errDisabled) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if files, _ := os.ReadDir(filepath.Dir(path)); len(files) != 0 {
@@ -512,7 +512,7 @@ func TestNoSocketWithoutPolicy(t *testing.T) {
 	}
 	s := startStandIn(t)
 	s.now = time.Now().UTC()
-	if err := write(context.Background(), s.db, anyPolicy{}, false, "/nonexistent/TEST-ONLY"); err == nil || strings.Contains(err.Error(), "TEST-ONLY") {
+	if err := write(context.Background(), s.db, anyPolicy{}, granted, false, "/nonexistent/TEST-ONLY"); err == nil || strings.Contains(err.Error(), "TEST-ONLY") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -743,7 +743,22 @@ func TestListenerProcess(t *testing.T) {
 	path := socketDir(t)
 	base := filepath.Dir(filepath.Dir(path))
 	program, secret := filepath.Join(base, "flowwatch-store"), filepath.Join(base, "password")
-	if out, err := exec.Command("go", "build", "-o", program, ".").CombinedOutput(); err != nil {
+	// The same program, except that it does not discard its first minute, and looks more often. That is tested in
+	// TestWithdrawalDuringOutage.
+	source, err := os.ReadFile("writer.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const minute, check = "quietStart = time.Minute", "checkEvery: 3 * time.Second"
+	here, overlay, changed := "", filepath.Join(base, "overlay.json"), filepath.Join(base, "writer.go")
+	if here, err = os.Getwd(); err != nil || strings.Count(string(source), minute) != 1 || strings.Count(string(source), check) != 1 {
+		t.Fatal("the constant has changed")
+	}
+	replaced, _ := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(here, "writer.go"): changed}})
+	if err := errors.Join(os.WriteFile(changed, []byte(strings.NewReplacer(minute, "quietStart = time.Nanosecond", check, "checkEvery: 50 * time.Millisecond").Replace(string(source))), 0o600), os.WriteFile(overlay, replaced, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", "build", "-overlay", overlay, "-o", program, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
 	if err := os.WriteFile(secret, []byte("TEST-ONLY"), 0o644); err != nil {
@@ -756,7 +771,13 @@ func TestListenerProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	records := s.recorded(t)
+	p, err := loadPolicy(context.Background(), s.client("test_policy"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	permission := newSite(t, nil)
+	permission.active(record{1, stateEnabled, p.Revision, p.SinceMilli, 0, "T", ""})
+	records, keys := permission.record, saveKeys(t, permission.lab.clients["writer"])
 	var logs []*strings.Builder
 	start := func() *exec.Cmd {
 		t.Helper()
@@ -765,7 +786,8 @@ func TestListenerProcess(t *testing.T) {
 		cmd := exec.Command(program, "write", "-socket", path)
 		cmd.Dir, cmd.Stderr, cmd.Stdout, cmd.SysProcAttr = "/", log, log, credential
 		cmd.Env = []string{"FLOWWATCH_FLOW_OUTPUT=on", "FLOWWATCH_DETAIL_STORAGE=on", "FLOWWATCH_CLICKHOUSE_URL=" + s.url,
-			"FLOWWATCH_CLICKHOUSE_USER=test_writer", "FLOWWATCH_CLICKHOUSE_PASSWORD_FILE=" + secret, recordEnv + "=" + string(records)}
+			"FLOWWATCH_CLICKHOUSE_USER=test_writer", "FLOWWATCH_CLICKHOUSE_PASSWORD_FILE=" + secret, recordEnv + "=" + string(records),
+			grantEnv + "=" + permission.addr, grantKeysEnv + "=" + keys}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -777,6 +799,10 @@ func TestListenerProcess(t *testing.T) {
 			}
 			return err == nil
 		})
+		// Rows are accepted after a run of maintenance that is newer than this start.
+		time.Sleep(300 * time.Millisecond)
+		s.maintain(s.maintainer(time.Now().UTC()))
+		time.Sleep(300 * time.Millisecond)
 		return cmd
 	}
 	// final returns the last counts, once the process has ended.
@@ -935,7 +961,7 @@ func TestOneTurnAndOneWaits(t *testing.T) {
 func TestPausedInsideRow(t *testing.T) {
 	const rowWait, rounds = 200 * time.Millisecond, 12
 	if os.Getenv("FLOWWATCH_TEST_PAUSE") != "" {
-		w, err := newWriter(nil, anyPolicy{})
+		w, err := newWriter(nil, anyPolicy{}, granted)
 		if err != nil {
 			t.Fatal(err)
 		}

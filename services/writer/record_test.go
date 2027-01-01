@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,7 +19,7 @@ import (
 	"time"
 )
 
-func recordDir(t *testing.T) records {
+func recordDir(t testing.TB) records {
 	t.Helper()
 	dir := t.TempDir()
 	for _, d := range []string{dir, filepath.Dir(dir)} { // so that another user can read it
@@ -45,8 +44,30 @@ func (s *server) recorded(t *testing.T) records {
 
 func (d records) put(t *testing.T, r record) {
 	t.Helper()
-	if _, err := d.change(func(record) (record, error) { return r, nil }); err != nil {
+	if _, err := d.set(func(record) (record, error) { return r, nil }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// set is change, and fills in what every record has.
+func (d records) set(decide func(record) (record, error)) (record, error) {
+	return d.change(func(old record, token string) (record, error) {
+		r, err := decide(old)
+		r.Version, r.Token = 1, token
+		if r.State == statePrepared {
+			r.Generation = r.grant().generation()
+		}
+		return r, err
+	})
+}
+
+// from makes a change only if nobody else has changed the record since.
+func (r record) from(token string) func(record) (record, error) {
+	return func(old record) (record, error) {
+		if old.Token != token {
+			return record{}, errChangedMeanwhile
+		}
+		return r, nil
 	}
 }
 
@@ -65,6 +86,20 @@ func (s *server) as(role string) connector {
 
 // at is a clock that stands still.
 func at(t time.Time) func() time.Time { return func() time.Time { return t } }
+
+// denied is a grant service that confirms nothing.
+func denied(context.Context, string, string) error { return errNotGranted }
+
+// alone are commands without a live folder and without a grant service.
+func alone(d records, connect connector, now time.Time) command {
+	return command{record: d, live: "missing", connect: connect, ask: denied, clock: at(now)}
+}
+
+func (d records) disable(ctx context.Context, connect connector, asked time.Time, clock func() time.Time) (withdrawal, error) {
+	c := alone(d, connect, asked)
+	c.clock = clock
+	return c.disable(ctx, disableOptions{asked: asked})
+}
 
 func disableAt(d records, connect connector, now time.Time) error {
 	_, err := d.disable(context.Background(), connect, now, at(now))
@@ -88,7 +123,17 @@ func TestDetailRecordCases(t *testing.T) {
 	}
 	d := recordDir(t)
 	permitted := 0
-	for _, c := range cases {
+	for i := 0; i < len(cases); i++ {
+		c := cases[i]
+		// No opt-in gets a revision in the upper half of the range, so that a withdrawal has
+		// a higher one left. This program refuses what another reader may accept.
+		if c.Name == "enabled, with a revision above 2^63" && c.Permits {
+			c.Permits = false
+			highest := c
+			highest.Name, highest.Permits = "enabled, with the highest revision", true
+			highest.File = strings.Replace(c.File, "9223372036854775809", "9223372036854775807", 1)
+			cases = append(cases, highest)
+		}
 		if err := os.WriteFile(filepath.Join(string(d), recordName), []byte(c.File), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -156,8 +201,8 @@ func TestDetailRecord(t *testing.T) {
 		"no revision":          {text(func(r *record) { r.Revision = 0 }), false},
 		"also withdrawn":       {text(func(r *record) { r.WithdrawnAt = 1 }), false},
 		"changing":             {text(func(r *record) { r.State = stateChanging }), false},
-		"withdrawn":            {text(func(r *record) { *r = record{1, stateWithdrawn, 0, 0, 1, "t"} }), false},
-		"off":                  {text(func(r *record) { *r = record{1, stateOff, 0, 0, 1, "t"} }), false},
+		"withdrawn":            {text(func(r *record) { *r = record{1, stateWithdrawn, 0, 0, 1, "t", ""} }), false},
+		"off":                  {text(func(r *record) { *r = record{1, stateOff, 0, 0, 1, "t", ""} }), false},
 		"another revision":     {text(func(r *record) { r.Revision++ }), false},
 		"turned on at another": {text(func(r *record) { r.SinceMilli++ }), false},
 	} {
@@ -214,7 +259,7 @@ func TestWithdrawalNeedsNoDatabase(t *testing.T) {
 		t.Error("an unconfirmed deletion was reported as done")
 	}
 	// Asking again keeps the time of the first request, and enable cannot undo it.
-	if disableAt(d, away, began.Add(time.Hour)) == nil || d.enable(ctx, away, keep, began) == nil {
+	if disableAt(d, away, began.Add(time.Hour)) == nil || alone(d, away, began).enable(ctx, keep) == nil {
 		t.Error("no error without a database")
 	}
 	if r := d.state(t, stateWithdrawn); r.WithdrawnAt != began.UnixMilli() {
@@ -225,19 +270,15 @@ func TestWithdrawalNeedsNoDatabase(t *testing.T) {
 		t.Errorf("%v %v", info, err)
 	}
 
-	// A change of the limits blocks as well, until it is confirmed. A refused one does nothing.
+	// Limits cannot be changed while storage is on. The attempt changes nothing.
 	d.put(t, enabled)
-	if d.enable(ctx, away, policy{RawHours: 25, HourlyDays: 3, DailyDays: 3}, began) == nil {
-		t.Error("accepted 25 hours")
+	if alone(d, away, began).enable(ctx, keep) == nil {
+		t.Error("enabled twice")
 	}
 	d.state(t, stateEnabled)
-	if d.enable(ctx, away, keep, began) == nil {
-		t.Error("no error without a database")
-	}
-	d.state(t, stateChanging)
 
 	// Maintenance cannot delete, and says since when.
-	m := newMaintainer(nil, d)
+	m := newMaintainer(nil, d, denied)
 	m.db, err = newClient("http://127.0.0.1:1", "u", "p")
 	if err != nil {
 		t.Fatal(err)
@@ -292,13 +333,13 @@ func TestWithdrawalNotWritten(t *testing.T) {
 		}
 		locked(false)
 		// A marker counts more than a grant, and enable cannot pass it.
-		if err := os.WriteFile(path, record{1, stateEnabled, 7, 1, 0, "t"}.line(), 0o644); err != nil {
+		if err := os.WriteFile(path, record{1, stateEnabled, 7, 1, 0, "t", ""}.line(), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := d.permits(); !errors.Is(err, errDisabled) {
 			t.Errorf("%s: %v", name, err)
 		}
-		if d.enable(ctx, away, keep, began) == nil {
+		if alone(d, away, began).enable(ctx, keep) == nil {
 			t.Errorf("%s: enabled", name)
 		}
 		// Once it can be written, it is in the record, with the first time.
@@ -357,7 +398,7 @@ func TestMarkerArrivesDuringChange(t *testing.T) {
 		if state == stateOff || state == stateWithdrawn {
 			next = record{State: state, WithdrawnAt: late}
 		}
-		_, err := d.change(func(record) (record, error) { return next, d.mark(early) })
+		_, err := d.set(func(record) (record, error) { return next, d.mark(early) })
 		if !errors.Is(err, errChangedMeanwhile) {
 			t.Errorf("%s: %v", state, err)
 		}
@@ -374,9 +415,9 @@ func TestMarkerArrivesDuringChange(t *testing.T) {
 			t.Errorf("%s: %v, %v", state, marked, err)
 		}
 	}
-	// What is a marker, and what is not.
-	for name, want := range map[string]bool{"withdrawn-1798735490000": true, "withdrawn-0798735490000": false, "withdrawn-179873549000": false,
-		"withdrawn-17987354900001": false, "withdrawn-1798735490000.tmp": false, "xwithdrawn-1798735490000": false, "withdrawn--798735490000": false} {
+	// Every name that begins like a marker refuses, also one without a valid time.
+	for name, want := range map[string]bool{"withdrawn-1798735490000": true, "withdrawn-0798735490000": true, "withdrawn-": true,
+		"withdrawn-1798735490000.tmp": true, "xwithdrawn-1798735490000": false, "withdrawn": false} {
 		d := recordDir(t)
 		d.put(t, record{State: stateEnabled, Revision: 1, SinceMilli: 1})
 		if err := os.Mkdir(filepath.Join(string(d), name), 0o755); err != nil { // the type does not matter
@@ -392,7 +433,7 @@ func TestMarkerArrivesDuringChange(t *testing.T) {
 func TestRecordModes(t *testing.T) {
 	d := recordDir(t)
 	old := syscall.Umask(0o077)
-	_, err := d.change(func(record) (record, error) { return record{State: stateOff, WithdrawnAt: 1}, nil })
+	_, err := d.set(func(record) (record, error) { return record{State: stateOff, WithdrawnAt: 1}, nil })
 	syscall.Umask(old)
 	if err != nil {
 		t.Fatal(err)
@@ -467,7 +508,7 @@ func TestCleanupStaysInDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		off := func(record) (record, error) { return record{State: stateOff, WithdrawnAt: 1}, nil }
-		if _, err := d.change(off); err == nil {
+		if _, err := d.set(off); err == nil {
 			t.Errorf("%s: changed without the lock", configured)
 		}
 		kept(left)
@@ -475,7 +516,7 @@ func TestCleanupStaysInDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if _, err := d.change(off); err != nil {
+		if _, err := d.set(off); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Lstat(left); !errors.Is(err, os.ErrNotExist) {
@@ -518,12 +559,12 @@ func TestRecordChangesTogether(t *testing.T) {
 	for range 4 {
 		changing.Go(func() {
 			for range 25 {
-				r, err := d.change(func(old record) (record, error) { return old, nil })
+				r, err := d.set(func(old record) (record, error) { return old, nil })
 				if err != nil {
 					t.Error(err)
 					return
 				}
-				_, err = d.change(record{State: stateEnabled, Revision: r.Revision + 1, SinceMilli: 1}.from(r.Token))
+				_, err = d.set(record{State: stateEnabled, Revision: r.Revision + 1, SinceMilli: 1}.from(r.Token))
 				if err != nil && !errors.Is(err, errChangedMeanwhile) {
 					t.Error(err)
 				}
@@ -534,12 +575,12 @@ func TestRecordChangesTogether(t *testing.T) {
 	changing.Wait()
 	close(stop)
 	reading.Wait()
-	r, err := d.change(func(old record) (record, error) { return old, nil })
+	r, err := d.set(func(old record) (record, error) { return old, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = disableAt(d, away, time.Now())
-	if _, err := d.change(record{State: stateEnabled, Revision: 1, SinceMilli: 1}.from(r.Token)); !errors.Is(err, errChangedMeanwhile) {
+	if _, err := d.set(record{State: stateEnabled, Revision: 1, SinceMilli: 1}.from(r.Token)); !errors.Is(err, errChangedMeanwhile) {
 		t.Errorf("an older command ended with %v", err)
 	}
 	d.state(t, stateWithdrawn)
@@ -638,7 +679,7 @@ func TestPurgeIsChecked(t *testing.T) {
 	d := recordDir(t)
 	d.put(t, record{State: stateWithdrawn, WithdrawnAt: 1})
 	for left = range 2 {
-		if r, err := newMaintainer(db, d).run(context.Background()); r.Purged != (left == 0) || (err == nil) != (left == 0) {
+		if r, err := newMaintainer(db, d, denied).run(context.Background()); r.Purged != (left == 0) || (err == nil) != (left == 0) {
 			t.Errorf("%d rows left: %+v, %v", left, r, err)
 		}
 	}
@@ -649,378 +690,6 @@ const (
 	liveCount   = "SELECT count() FROM flowwatch.live_flows"
 	storedCount = "SELECT count() FROM flowwatch.events"
 )
-
-// The program itself: storage goes away, detail is withdrawn, storage and the programs return.
-func TestWithdrawalDuringOutage(t *testing.T) {
-	s := startServer(t)
-	s.setUp()
-	d := recordDir(t)
-	base := filepath.Dir(string(d))
-	program, secret := filepath.Join(base, "flowwatch-store"), filepath.Join(base, "password")
-	if out, err := exec.Command("go", "build", "-o", program, ".").CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	if err := os.WriteFile(secret, []byte("TEST-ONLY"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	run := func(role, input string, args ...string) (string, error) {
-		cmd := exec.Command(program, args...)
-		cmd.Stdin = strings.NewReader(input)
-		cmd.Env = []string{"FLOWWATCH_FLOW_OUTPUT=on", "FLOWWATCH_DETAIL_STORAGE=on", "FLOWWATCH_CLICKHOUSE_URL=" + s.url,
-			"FLOWWATCH_CLICKHOUSE_USER=test_" + role, "FLOWWATCH_CLICKHOUSE_PASSWORD_FILE=" + secret, recordEnv + "=" + string(d)}
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
-	must := func(role, input string, args ...string) string {
-		t.Helper()
-		out, err := run(role, input, args...)
-		if err != nil {
-			t.Fatalf("%v: %v %s", args, err, out)
-		}
-		return out
-	}
-	event := func(sequence int) string {
-		now := time.Now().UTC()
-		return flowSpec{sequence: sequence, at: now, exported: now, bytes: `"10"`}.line()
-	}
-	enableArgs := []string{"enable", "-raw-hours", "24", "-hourly-days", "30", "-daily-days", "30"}
-	turnOn := func() {
-		t.Helper()
-		must("policy", "", enableArgs...)
-		must("maintenance", "", "maintain", "-once")
-		time.Sleep(1100 * time.Millisecond) // flow times have whole seconds
-	}
-
-	// Allowed: an event is stored and can be read.
-	turnOn()
-	must("writer", event(1), "write")
-	must("maintenance", "", "maintain", "-once")
-	s.expect("test_read_flows", liveCount, "1")
-
-	docker(t, "stop", "-t", "10", s.container)
-	if out, err := run("policy", "", "disable"); err == nil {
-		t.Errorf("disable without a database reported success: %s", out)
-	}
-	docker(t, "start", s.container)
-	s.connect()
-
-	// The database still has the old policy and the event. Nothing may use them.
-	s.expect("test_admin", storedCount, "1")
-	for range 2 { // each run is a restarted program
-		out, err := run("writer", event(2), "write")
-		if err == nil || !strings.Contains(out, errDisabled.Error()) {
-			t.Errorf("the writer after the outage: %v %s", err, out)
-		}
-	}
-	p, err := loadPolicy(context.Background(), s.client("test_policy"))
-	if err != nil || !p.Enabled {
-		t.Errorf("this test expects the old policy: %+v, %v", p, err)
-	}
-	if d.authorize(p) == nil {
-		t.Error("the record permits reading")
-	}
-	// Maintenance deletes without the operator, and the withdrawal stays pending.
-	if out := must("maintenance", "", "maintain", "-once"); !strings.Contains(out, `"purged":true`) || !strings.Contains(out, `"detail_record":"withdrawn"`) {
-		t.Errorf("maintenance: %s", out)
-	}
-	for _, table := range activityTables {
-		s.expect("test_admin", "SELECT count() FROM flowwatch."+table, "0")
-	}
-	pending := d.state(t, stateWithdrawn)
-
-	// The operator repeats it. That ends the withdrawal and permits nothing.
-	must("policy", "", "disable")
-	if off := d.state(t, stateOff); off.WithdrawnAt != pending.WithdrawnAt {
-		t.Error("the time of the withdrawal changed")
-	}
-	docker(t, "restart", s.container)
-	s.connect()
-	if out, err := run("writer", event(3), "write"); err == nil {
-		t.Errorf("the writer after a restart: %s", out)
-	}
-
-	// Only enable permits again, from empty.
-	turnOn()
-	s.expect("test_read_flows", liveCount, "0")
-	must("writer", event(4), "write")
-	must("maintenance", "", "maintain", "-once")
-	s.expect("test_read_flows", "SELECT groupArray(sequence) FROM flowwatch.live_flows", "[4]")
-}
-
-func TestRecordAndDatabase(t *testing.T) {
-	s := startServer(t)
-	s.setUp()
-	ctx, now := context.Background(), time.Now().UTC()
-	d := recordDir(t)
-	db := s.client("test_policy")
-	current := func() policy {
-		t.Helper()
-		p, err := loadPolicy(ctx, db)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	on := func(p policy, at time.Time) {
-		t.Helper()
-		if err := d.enable(ctx, s.as("policy"), p, at); err != nil {
-			t.Fatal(err)
-		}
-		if err := d.authorize(current()); err != nil {
-			t.Error(err)
-		}
-	}
-	maintained := func() maintenanceResult {
-		t.Helper()
-		m := s.maintainer(now)
-		m.record = d.read
-		return s.maintain(m)
-	}
-	sequence := 0
-	store := func() {
-		t.Helper()
-		sequence++
-		s.store(now, flowSpec{sequence: sequence, at: now.Add(-time.Minute), exported: now, bytes: `"1"`}.line())
-		maintained()
-	}
-	short := policy{RawHours: 2, HourlyDays: 3, DailyDays: 3}
-
-	s.expect("test_read_flows", readPolicy, "")
-	on(keep, now.Add(-time.Hour))
-	maintained()
-	store()
-	s.expect("test_read_flows", liveCount, "1")
-
-	// A change keeps the data, also when it is interrupted before or after the database has it.
-	on(short, now)
-	s.expect("test_read_flows", liveCount, "1")
-	for _, step := range []string{"before", "after"} {
-		p := current()
-		d.put(t, record{State: stateChanging, Revision: p.Revision, SinceMilli: p.SinceMilli})
-		if step == "after" {
-			if err := enable(ctx, db, keep, now); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if d.authorize(current()) == nil {
-			t.Errorf("%s: an unfinished change permits", step)
-		}
-		if r := maintained(); r.Purged || r.Record != stateChanging {
-			t.Errorf("%s: %+v", step, r)
-		}
-		on(keep, now)
-		s.expect("test_read_flows", liveCount, "1")
-	}
-
-	// Another policy than the recorded one blocks, and is not deleted early.
-	if err := enable(ctx, db, short, now); err != nil {
-		t.Fatal(err)
-	}
-	if d.authorize(current()) == nil {
-		t.Error("another policy permits")
-	}
-	if r := maintained(); r.Purged || r.Record != "for another policy" {
-		t.Errorf("%+v", r)
-	}
-	s.expect("test_admin", storedCount, "1")
-	on(keep, now)
-
-	// Without proof, enable deletes nothing and starts nothing. Maintenance goes on with expiry only.
-	path := filepath.Join(string(d), recordName)
-	p := current()
-	proof := record{State: stateEnabled, Revision: p.Revision, SinceMilli: p.SinceMilli}
-	refused := func(name string) {
-		t.Helper()
-		before, rows := current(), s.value("test_admin", storedCount)
-		if rows == "0" {
-			t.Errorf("%s: nothing is stored, so this proves nothing", name)
-		}
-		for range 2 {
-			if err := d.enable(ctx, s.as("policy"), keep, now); !errors.Is(err, errAmbiguous) {
-				t.Errorf("%s: enable ended with %v", name, err)
-			}
-		}
-		if after := current(); after.Revision != before.Revision || d.authorize(after) == nil {
-			t.Errorf("%s: %+v", name, after)
-		}
-		s.expect("test_admin", storedCount, rows)
-	}
-	for name, spoil := range map[string]func() error{
-		"missing":   func() error { return nil },
-		"damaged":   func() error { return os.WriteFile(path, []byte("{"), 0o644) },
-		"directory": func() error { return os.Mkdir(path, 0o755) },
-		"unreadable": func() error {
-			return errors.Join(os.WriteFile(path, record{1, stateEnabled, p.Revision, p.SinceMilli, -1, "t"}.line(), 0o644), os.Chmod(path, 0))
-		},
-	} {
-		if err := errors.Join(os.Remove(path), spoil()); err != nil {
-			t.Fatal(err)
-		}
-		left, _ := os.Lstat(path)
-		refused(name)
-		if now, _ := os.Lstat(path); (left == nil) != (now == nil) || left != nil && !os.SameFile(left, now) {
-			t.Errorf("%s: the evidence was replaced", name)
-		}
-		if r := maintained(); r.Purged || r.Record != "missing or damaged" {
-			t.Errorf("%s: %+v", name, r)
-		}
-		s.expect("test_admin", storedCount, "1")
-		_ = os.Remove(path)
-		d.put(t, proof)
-	}
-	for name, r := range map[string]record{
-		"newer than the database": {State: stateEnabled, Revision: p.Revision + 1, SinceMilli: p.SinceMilli},
-		"turned on at another":    {State: stateEnabled, Revision: p.Revision, SinceMilli: p.SinceMilli - 1},
-		"first start interrupted": {State: stateChanging},
-		"off":                     {State: stateOff, WithdrawnAt: 1},
-	} {
-		d.put(t, r)
-		refused(name)
-		d.put(t, proof)
-	}
-	// The policy is off, but data is left.
-	s.exec("INSERT INTO flowwatch.policy SELECT revision + 1, false, enabled_since, changed_at, 0, 0, 0 FROM flowwatch.policy ORDER BY revision DESC LIMIT 1")
-	refused("off with data")
-
-	// disable decides to delete, and reports whether that was in time.
-	deadline := func(name string, asked time.Time, want string) {
-		t.Helper()
-		out, err := d.disable(ctx, s.as("policy"), asked, at(now))
-		if err != nil || !out.Deleted || out.Deadline != want || out.BlockedBy != "detail record" {
-			t.Errorf("%s: %+v, %v, want %s", name, out, err, want)
-		}
-		s.expect("test_admin", storedCount, "0")
-		d.state(t, stateOff)
-	}
-	long := now.Add(-25 * time.Hour)
-	deadline("data is there, but late", long, "missed")
-	deadline("nothing is left, but late", long, "unproven")
-	deadline("in time", now, "met")
-	// Even with nothing left, an unfinished withdrawal is finished by disable only.
-	d.put(t, record{State: stateWithdrawn, WithdrawnAt: now.UnixMilli()})
-	if d.enable(ctx, s.as("policy"), keep, now) == nil || current().Enabled {
-		t.Error("enable passed an unfinished withdrawal")
-	}
-	d.state(t, stateWithdrawn)
-	deadline("finished", now, "met")
-	on(keep, now.Add(-time.Hour))
-	store()
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-	deadline("no record of an earlier withdrawal", now, "unproven")
-
-	// The deadline passes while disable is under way. The clock is asked first at the start,
-	// then before counting, and last after the deletion.
-	for _, c := range []struct {
-		name   string
-		passes int // the first look at the clock that is too late
-		data   bool
-		want   string
-	}{
-		{"while waiting for the database", 2, true, "missed"},
-		{"during the deletion", 3, true, "unproven"},
-		{"while waiting, with nothing left", 2, false, "unproven"},
-		{"not at all", 4, true, "met"},
-	} {
-		on(keep, now.Add(-time.Hour))
-		if c.data {
-			store()
-		}
-		asked := now.Add(time.Second - withdrawalLimit)
-		looks := 0
-		out, err := d.disable(ctx, s.as("policy"), asked, func() time.Time {
-			if looks++; looks >= c.passes {
-				return now.Add(2 * time.Second)
-			}
-			return now
-		})
-		if err != nil || !out.Deleted || out.Deadline != c.want || looks != 3 {
-			t.Errorf("%s: %+v, %v, %d looks, want %s", c.name, out, err, looks, c.want)
-		}
-		s.expect("test_admin", storedCount, "0")
-	}
-
-	// A marker is enough for maintenance: it deletes, and says if that was late.
-	on(keep, now.Add(-time.Hour))
-	for _, c := range []struct {
-		asked time.Time
-		late  bool
-	}{{now, false}, {long, true}} {
-		store()
-		if err := d.mark(c.asked.UnixMilli()); err != nil {
-			t.Fatal(err)
-		}
-		if r := maintained(); !r.Purged || r.Record != stateWithdrawn || r.Overdue != c.late {
-			t.Errorf("%+v", r)
-		}
-		s.expect("test_admin", storedCount, "0")
-		if r := maintained(); !r.Purged || r.Overdue {
-			t.Errorf("nothing was left: %+v", r)
-		}
-		if err := disableAt(d, s.as("policy"), now); err != nil {
-			t.Fatal(err)
-		}
-		if r := d.state(t, stateOff); r.WithdrawnAt != c.asked.UnixMilli() {
-			t.Errorf("withdrawn at %d", r.WithdrawnAt)
-		}
-		on(keep, now.Add(-time.Hour))
-	}
-
-	// A copy of the database from before a withdrawal returns: off in the record, on in the database.
-	store()
-	s.exec("CREATE TABLE flowwatch.test_policy ENGINE = Memory AS SELECT * FROM flowwatch.policy")
-	s.exec("CREATE TABLE flowwatch.test_events ENGINE = Memory AS SELECT * FROM flowwatch.events")
-	if err := disableAt(d, s.as("policy"), now); err != nil {
-		t.Fatal(err)
-	}
-	d.state(t, stateOff)
-	restore := func() {
-		t.Helper()
-		s.exec("TRUNCATE TABLE flowwatch.policy")
-		s.exec("INSERT INTO flowwatch.policy SELECT * FROM flowwatch.test_policy")
-		s.exec("INSERT INTO flowwatch.events SELECT * FROM flowwatch.test_events")
-		s.expect("test_read_flows", liveCount, "1")
-		if p := current(); !p.Enabled || d.authorize(p) == nil {
-			t.Errorf("an old copy permits: %+v", p)
-		}
-	}
-	restore()
-	if r := maintained(); !r.Purged {
-		t.Errorf("%+v", r)
-	}
-	s.expect("test_admin", storedCount, "0")
-	restore()
-	refused("old copy")
-	if err := disableAt(d, s.as("policy"), now); err != nil {
-		t.Fatal(err)
-	}
-	on(keep, now.Add(-time.Hour))
-	s.expect("test_admin", storedCount, "0")
-
-	// Two commands at once: the withdrawal comes while enable waits for the database.
-	err := d.enable(ctx, func() (*client, error) {
-		if err := disableAt(d, s.as("policy"), now); err != nil {
-			t.Error(err)
-		}
-		return s.as("policy")()
-	}, keep, now)
-	if !errors.Is(err, errChangedMeanwhile) {
-		t.Errorf("enable ended with %v", err)
-	}
-	d.state(t, stateOff)
-	if d.authorize(current()) == nil {
-		t.Error("enable undid a withdrawal")
-	}
-
-	// The record cannot be written: the database still deletes, and the command fails.
-	if disableAt("/does/not/exist", s.as("policy"), now) == nil {
-		t.Error("success without a record")
-	}
-	if current().Enabled {
-		t.Error("the database was not told")
-	}
-}
 
 // The API tells "off" from "nothing found" with this view.
 func TestReadPolicy(t *testing.T) {

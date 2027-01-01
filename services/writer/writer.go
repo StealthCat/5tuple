@@ -1,12 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,6 +26,10 @@ const (
 	acceptMargin = 2 * sealMargin
 	// The writer stops if expiry has not been enforced for this long.
 	maintenanceLimit = 5 * time.Minute
+	// quietStart is how long the writer discards everything once the grant service has
+	// first permitted storage. What waited in the socket or the collector goes with it, and
+	// so does every row that a deletion from before this opt-in could still hit.
+	quietStart = time.Minute
 )
 
 // metrics are totals since start. Received always equals the sum of the others,
@@ -43,6 +47,7 @@ type metrics struct {
 	RejectedReceiptFuture uint64 `json:"rejected_receipt_in_future"`
 	RejectedReceiptOld    uint64 `json:"rejected_receipt_too_old"`
 
+	DroppedAtStart   uint64 `json:"dropped_at_start"`
 	DroppedQueueFull uint64 `json:"dropped_queue_full"`
 	DroppedTooOld    uint64 `json:"dropped_too_long_in_queue"`
 	DroppedRefused   uint64 `json:"dropped_refused_by_database"`
@@ -83,6 +88,7 @@ func (q queued) clock(now time.Time, mono time.Duration) time.Time {
 type writer struct {
 	db     *client
 	record detailRecord
+	ask    authority
 	schema *jsonschema.Schema
 	now    func() time.Time     // may be set back or forward at any time
 	mono   func() time.Duration // only ever moves forward
@@ -102,6 +108,18 @@ type writer struct {
 	queue *queue
 	stop  chan struct{} // closed to finish what is queued and return
 	order uint64
+	quiet time.Duration // see quietStart
+	// opens is when rows are first accepted, by the monotonic clock. 0 means not yet known.
+	opens atomic.Int64
+	// bound is the one grant that this process writes for. Under another one it ends, and
+	// its queue with it.
+	bound atomic.Pointer[string]
+	// terms is the policy of that grant. The record does not contain the limits.
+	terms atomic.Pointer[policy]
+	// found is the newest maintenance run at the first permission, in Unix milliseconds, also
+	// if it lies in the future. If the clock was set back, it can be from before the opt-in and
+	// later than it. So rows are accepted only after one that is later than this.
+	found atomic.Pointer[int64]
 	// lastRun is when maintenance last completed, as far as known, by the monotonic clock.
 	lastRun atomic.Int64
 
@@ -115,13 +133,13 @@ type detailRecord interface {
 	authorize(policy) error
 }
 
-func newWriter(db *client, d detailRecord) (*writer, error) {
+func newWriter(db *client, d detailRecord, ask authority) (*writer, error) {
 	schema, err := compileSchema()
 	if err != nil {
 		return nil, err
 	}
 	start := time.Now()
-	return &writer{db: db, record: d, schema: schema, now: time.Now, mono: func() time.Duration { return time.Since(start) }, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
+	return &writer{db: db, record: d, ask: ask, schema: schema, now: time.Now, mono: func() time.Duration { return time.Since(start) }, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
 		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, rowWait: 5 * time.Second, liveWait: liveWait, drainWait: drainWait, checkEvery: 3 * time.Second, queue: newQueue(50000), stop: make(chan struct{})}, nil
 }
 
@@ -148,6 +166,10 @@ func (w *writer) read(ctx context.Context, r io.Reader) error {
 // then on measured by the monotonic clock.
 func (w *writer) arrive(e event) (queued, bool) {
 	now, mono := w.now(), w.mono()
+	if opens := time.Duration(w.opens.Load()); w.quiet > 0 && (opens == 0 || mono < opens) {
+		w.count(func(m *metrics) { m.DroppedAtStart++ })
+		return queued{}, false
+	}
 	age := max(now.Sub(e.received), 0) // a receipt slightly in the future gains nothing
 	switch {
 	case e.received.After(now.Add(maxReceiptSkew)):
@@ -190,30 +212,86 @@ var errDisabled = errors.New("detailed storage is disabled")
 // cannot be reached is a different error and may be retried.
 // The local record is asked first, so a withdrawal ends writing also without the database.
 func (w *writer) permitted(ctx context.Context) (policy, error) {
-	if _, err := w.record.permits(); err != nil {
+	r, err := w.record.permits()
+	if err != nil {
 		return policy{}, err
+	}
+	if g := r.generation(); !w.bound.CompareAndSwap(nil, &g) && *w.bound.Load() != g {
+		return policy{}, fmt.Errorf("%w: storage was turned off and on again", errDisabled)
 	}
 	p, err := loadPolicy(ctx, w.db)
 	if err != nil {
 		return p, err
 	}
-	if !p.Enabled || p.check() != nil {
+	if !p.on() {
 		return p, errDisabled
 	}
 	type run struct {
-		At int64 `json:"at"`
+		At     int64 `json:"at"`
+		Newest int64 `json:"newest"`
 	}
-	rows, err := query[run](ctx, w.db, `SELECT toUnixTimestamp64Milli(max(completed_at)) AS at
-		FROM flowwatch.maintenance WHERE completed_at <= fromUnixTimestamp64Milli({latest:Int64}, 'UTC')`,
-		params{"latest": w.now().Add(time.Minute).UnixMilli()}) // a run in the future proves nothing
+	after := int64(-1)
+	if w.found.Load() != nil {
+		after = *w.found.Load()
+	}
+	rows, err := query[run](ctx, w.db, `SELECT toUnixTimestamp64Milli(max(completed_at)) AS newest,
+		toUnixTimestamp64Milli(maxIf(completed_at, completed_at <= fromUnixTimestamp64Milli({latest:Int64}, 'UTC')
+			AND completed_at >= fromUnixTimestamp64Milli({changed:Int64}, 'UTC')
+			AND toUnixTimestamp64Milli(completed_at) > {after:Int64})) AS at FROM flowwatch.maintenance`,
+		// A run in the future proves nothing, and neither does one from before this opt-in.
+		params{"latest": w.now().Add(time.Minute).UnixMilli(), "changed": p.Changed, "after": after})
 	if err != nil {
 		return p, err
 	}
-	if len(rows) != 1 || w.now().Sub(time.UnixMilli(rows[0].At)) > maintenanceLimit {
+	if len(rows) != 1 {
+		return p, errors.New("unexpected reply from ClickHouse")
+	}
+	first := w.quiet > 0 && w.found.CompareAndSwap(nil, &rows[0].Newest)
+	if !first && rows[0].At == 0 && w.quiet > 0 && w.opens.Load() == 0 {
+		return p, errNoRun
+	}
+	if w.now().Sub(time.UnixMilli(rows[0].At)) > maintenanceLimit {
 		return p, errors.Join(errDisabled, errors.New("maintenance has not run in the last 5 minutes, so expiry is not enforced"))
 	}
 	w.lastRun.Store(int64(w.mono() - w.now().Sub(time.UnixMilli(rows[0].At))))
-	return p, w.record.authorize(p) // read again, after waiting for the database
+	if err := w.record.authorize(p); err != nil { // read again, after waiting for the database
+		return p, err
+	}
+	if !w.terms.CompareAndSwap(nil, &p) && !w.terms.Load().same(p) {
+		return p, fmt.Errorf("%w: the limits were changed while storage was on", errDisabled)
+	}
+	if first {
+		return p, errNoRun
+	}
+	return p, nil
+}
+
+// store asks the grant service whether this process may store right now. Each answer is
+// good for one insert.
+func (w *writer) store(ctx context.Context) error {
+	g := w.bound.Load()
+	if g == nil || w.ask == nil {
+		return errNotGranted
+	}
+	return w.ask(ctx, askStore, *g)
+}
+
+// errNoRun is normal for some seconds after every start.
+var errNoRun = errors.New("waiting until maintenance has finished another run")
+
+// begin checks everything, and starts the time in which rows are still discarded.
+func (w *writer) begin(ctx context.Context) error {
+	if _, err := w.permitted(ctx); err != nil {
+		return err
+	}
+	if w.opens.Load() > 0 || w.quiet == 0 {
+		return nil
+	}
+	if err := w.store(ctx); err != nil {
+		return err
+	}
+	w.opens.Store(int64(w.mono() + w.quiet))
+	return nil
 }
 
 // watch checks the policy without waiting for events, and returns an error once writing
@@ -226,7 +304,7 @@ func (w *writer) watch(ctx context.Context) error {
 		case <-time.After(w.checkEvery):
 		}
 		attempt, cancel := context.WithTimeout(ctx, w.checkEvery)
-		_, err := w.permitted(attempt)
+		err := w.begin(attempt)
 		cancel()
 		if errors.Is(err, errDisabled) {
 			return err
@@ -315,7 +393,7 @@ func (w *writer) run(ctx context.Context) error {
 func (w *writer) settle() {
 	w.count(func(m *metrics) {
 		m.DroppedDisabled += m.Received - m.Written - m.Capabilities - m.RejectedInvalid - m.RejectedExpired -
-			m.RejectedFuture - m.RejectedBeforeEnable - m.RejectedReceiptFuture - m.RejectedReceiptOld - m.Unconfirmed - m.DroppedQueueFull - m.DroppedTooOld - m.DroppedRefused - m.DroppedDisabled
+			m.RejectedFuture - m.RejectedBeforeEnable - m.RejectedReceiptFuture - m.RejectedReceiptOld - m.Unconfirmed - m.DroppedAtStart - m.DroppedQueueFull - m.DroppedTooOld - m.DroppedRefused - m.DroppedDisabled
 	})
 }
 
@@ -342,13 +420,10 @@ func (w *writer) deliver(ctx context.Context, batch []queued) error {
 				cancel()
 				return nil
 			}
-			var body []byte
-			if body, err = encode(batch); err == nil {
-				_, err = w.db.do(attempt, "INSERT INTO flowwatch.incoming FORMAT JSONEachRow", nil, body)
-				if err != nil && !surelyNotStored(err, hours(batch)) {
-					for i := range batch {
-						batch[i].maybeStored = true
-					}
+			var sure bool
+			if sure, err = w.insert(attempt, p, batch); err != nil && !sure {
+				for i := range batch {
+					batch[i].maybeStored = true
 				}
 			}
 		}
@@ -427,15 +502,132 @@ func hours(batch []queued) int {
 	return len(seen)
 }
 
-func encode(batch []queued) ([]byte, error) {
-	var b bytes.Buffer
-	e := json.NewEncoder(&b)
-	for _, q := range batch {
-		if err := e.Encode(q.row); err != nil {
-			return nil, &dbError{} // cannot happen with validated rows; do not retry
+// insert sends the batch once. If it fails, sure says that nothing was stored.
+func (w *writer) insert(ctx context.Context, p policy, batch []queued) (sure bool, err error) {
+	sql, first := conditional(batch), true
+	db := w.db.as(insertID).with("max_query_size", fmt.Sprint(len(sql)+1000))
+	err = whenFree(ctx, func() error {
+		sure = true // until it is really sent
+		if !first {
+			if now, err := w.permitted(ctx); err != nil {
+				return err
+			} else if !now.same(p) {
+				return errDisabled
+			}
+		}
+		first = false
+		return w.store(ctx)
+	}, func() error {
+		n, err := db.insert(ctx, sql, p.bind(params{}))
+		sure = busy(err) || surelyNotStored(err, hours(batch))
+		if err == nil && n != uint64(len(batch)) {
+			sure, err = n == 0, errors.New("the policy changed before the rows were stored")
+		}
+		return err
+	})
+	if busy(err) { // may be sent again later, unlike other refusals
+		err = errors.New("another insert is still running")
+	}
+	return sure, err
+}
+
+// columns are those of flowwatch.incoming, with the same order and types.
+var columns = strings.Split(`exporter_id UUID;
+	session_id UUID;
+	observation_domain UInt32;
+	export_at DateTime('UTC');
+	sequence UInt32;
+	set_index UInt16;
+	record_index UInt16;
+	template_id UInt16;
+	template_revision UInt32;
+	received_at DateTime64(9, 'UTC');
+	observed_at DateTime64(3, 'UTC');
+	observed_from Enum8('end' = 1, 'start' = 2, 'export' = 3);
+	hour DateTime('UTC');
+	start_utc Nullable(DateTime64(3, 'UTC'));
+	end_utc Nullable(DateTime64(3, 'UTC'));
+	family Nullable(UInt8);
+	src_addr Nullable(IPv6);
+	dst_addr Nullable(IPv6);
+	src_port Nullable(UInt16);
+	dst_port Nullable(UInt16);
+	protocol Nullable(UInt8);
+	ingress_interface Nullable(UInt32);
+	egress_interface Nullable(UInt32);
+	ingress_vlan Nullable(UInt16);
+	egress_vlan Nullable(UInt16);
+	bytes_delta Nullable(UInt64);
+	packets_delta Nullable(UInt64);
+	bytes_total Nullable(UInt64);
+	packets_total Nullable(UInt64);
+	direction Enum8('absent' = 0, 'ingress' = 1, 'egress' = 2, 'unknown' = 3, 'unsupported' = 4);
+	nat_evidence Enum8('absent' = 0, 'post_translation_fields' = 1, 'unknown' = 3, 'unsupported' = 4);
+	sampling Enum8('absent' = 0, 'record' = 1, 'options' = 2, 'unknown' = 3, 'unsupported' = 4);
+	sampling_legacy_interval Nullable(UInt32);
+	sampling_legacy_algorithm Nullable(UInt8);
+	sampling_selector_algorithm Nullable(UInt16);
+	sampling_packet_interval Nullable(UInt32);
+	sampling_packet_space Nullable(UInt32);
+	unknown_fields Array(LowCardinality(String));
+	unsupported_fields Array(LowCardinality(String));
+	content_hash UInt64;
+	ingest_order UInt64;
+	expires_at DateTime('UTC')`, ";\n\t")
+
+// escape is for texts inside quotes in SQL.
+var escape = strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+
+func literal(b *strings.Builder, name, kind string, v any) {
+	number := strings.Contains(kind, "UInt")
+	switch v := v.(type) {
+	case nil:
+		b.WriteString("NULL")
+	case []string:
+		b.WriteByte('[')
+		for i, s := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			b.WriteString("'" + escape.Replace(s) + "'")
+		}
+		b.WriteByte(']')
+	default:
+		if s := fmt.Sprint(v); number {
+			b.WriteString(s)
+		} else {
+			b.WriteString("'" + escape.Replace(s) + "'")
 		}
 	}
-	return b.Bytes(), nil
+}
+
+// conditional is an insert that stores either the whole batch or, if the policy is not the
+// given one any more, nothing. A plain INSERT with rows cannot have a condition, and
+// input() needs a right that the writer does not have.
+func conditional(batch []queued) string {
+	var b strings.Builder
+	var names, picks []string
+	b.WriteByte('[')
+	for i, q := range batch {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('(')
+		for j, c := range columns {
+			name, kind, _ := strings.Cut(c, " ")
+			if i == 0 {
+				names, picks = append(names, name), append(picks, fmt.Sprintf("r.%d", j+1))
+			}
+			if j > 0 {
+				b.WriteByte(',')
+			}
+			literal(&b, name, kind, q.row[name])
+		}
+		b.WriteByte(')')
+	}
+	b.WriteByte(']')
+	return "INSERT INTO flowwatch.incoming (" + strings.Join(names, ", ") + ") SELECT " + strings.Join(picks, ", ") +
+		" FROM (SELECT arrayJoin(CAST('" + escape.Replace(b.String()) + "' AS Array(Tuple(" + strings.Join(columns, ", ") + ")))) AS r) WHERE " + unchanged
 }
 
 // admit applies the retention policy and completes the rows that pass.

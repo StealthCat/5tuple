@@ -18,9 +18,13 @@ import (
 
 const usage = `usage: flowwatch-store COMMAND
   migrate     create or update the schema
-  enable      turn storage on, or change retention: -raw-hours N -hourly-days N -daily-days N
+  enable      turn storage on, if it is off and empty: -raw-hours N -hourly-days N -daily-days N
   gateway     confirm that an exporter is a shared gateway: -verify ID, or take that back: -remove ID
   disable     block all use and delete all stored data; after a failure, -requested-at TIME keeps the original time
+  disable-durable
+              the same without the live folder and keys; it can never confirm that detail is no longer in use
+  grant-service
+              answer whether detail may be used, for disposable labs only
   write       store flow v1 JSON Lines from standard input, or from a private socket: -socket PATH
   maintain    enforce expiry and update rollups until stopped, or once with -once
   reconcile   compare totals between tiers
@@ -46,7 +50,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	var p policy
-	var once, block bool
+	var once, block, fresh bool
 	var s sizing
 	var verify, remove, path string
 	var asked time.Time
@@ -70,7 +74,10 @@ func run(ctx context.Context, args []string) error {
 	case "write":
 		flags.BoolVar(&block, "block", false, "when the queue is full, slow the input down until an event reaches its deadline, instead of dropping it at once")
 		flags.StringVar(&path, "socket", "", "absolute path of a Unix socket to create and read, instead of standard input")
-	case "disable":
+	case "disable", "disable-durable":
+		if args[0] == "disable" {
+			flags.BoolVar(&fresh, "fresh-lab", false, "only for a test harness that has just made every folder and the database itself: nothing was ever stored or shown")
+		}
 		flags.Func("requested-at", "when the withdrawal was asked for, if earlier than now and not recorded, such as 2027-01-31T12:00:00Z", func(text string) (err error) {
 			asked, err = time.Parse(time.RFC3339Nano, text)
 			if err == nil && asked.Year() < 2002 { // markers need 13 digits
@@ -78,7 +85,7 @@ func run(ctx context.Context, args []string) error {
 			}
 			return err
 		})
-	case "migrate", "reconcile":
+	case "migrate", "reconcile", "grant-service":
 	default:
 		return errors.New(usage)
 	}
@@ -107,19 +114,29 @@ func run(ctx context.Context, args []string) error {
 		return s.print(os.Stdout)
 	}
 	d := recordsFromEnv()
+	live := records(os.Getenv(liveEnv))
 	switch args[0] { // these block detail before they need the database
 	case "enable":
-		return d.enable(ctx, clientFromEnv, p, time.Now())
-	case "disable":
-		if asked.IsZero() {
-			asked = time.Now()
-		}
+		return command{record: d, live: live, connect: clientFromEnv, ask: grantFromEnv(roleEnable), clock: time.Now}.enable(ctx, p)
+	case "disable", "disable-durable":
 		if asked.After(time.Now()) {
 			return errors.New("-requested-at is in the future")
 		}
-		out, err := d.disable(ctx, clientFromEnv, asked, time.Now)
+		c := command{record: d, live: live, connect: clientFromEnv, ask: grantFromEnv(roleDisable), clock: time.Now}
+		if args[0] == "disable-durable" {
+			c.live = ""
+		} else if live == "" {
+			c.live = "missing" // the record comes first, and then this fails
+		}
+		out, err := c.disable(ctx, disableOptions{asked: asked, fresh: fresh})
 		report("withdrawal", out)
 		return err
+	case "grant-service":
+		addr := os.Getenv(grantEnv)
+		if addr == "" {
+			addr = ":9443"
+		}
+		return serveGrants(ctx, d, live, addr, grantFolder("/run/grant-server"))
 	case "write":
 		if _, err := d.permits(); err != nil {
 			return err
@@ -141,7 +158,7 @@ func run(ctx context.Context, args []string) error {
 	case "gateway":
 		return setGateway(ctx, db, verify+remove, verify != "", time.Now())
 	case "reconcile":
-		compared, bad, err := newMaintainer(db, d).reconcile(ctx)
+		compared, bad, err := newMaintainer(db, d, nil).reconcile(ctx)
 		if err != nil {
 			return err
 		}
@@ -151,9 +168,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	case "maintain":
-		return maintainLoop(ctx, newMaintainer(db, d), once)
+		return maintainLoop(ctx, newMaintainer(db, d, grantFromEnv(roleMaintain)), once)
 	}
-	return write(ctx, db, d, block, path)
+	return write(ctx, db, d, grantFromEnv(roleWriter), block, path)
 }
 
 func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
@@ -179,14 +196,14 @@ func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
 }
 
 // write stores rows from standard input, or from the socket if path is set.
-func write(ctx context.Context, db *client, d detailRecord, block bool, path string) error {
-	w, err := newWriter(db, d)
+func write(ctx context.Context, db *client, d detailRecord, ask authority, block bool, path string) error {
+	w, err := newWriter(db, d, ask)
 	if err != nil {
 		return err
 	}
-	w.block = block
-	if _, err := w.permitted(ctx); err != nil {
-		return err
+	w.block, w.quiet = block, quietStart
+	if err := w.begin(ctx); errors.Is(err, errDisabled) || err != nil && !errors.Is(err, errNotGranted) && !errors.Is(err, errNoRun) {
+		return err // without the service or a new run, watch goes on asking, and rows are discarded until then
 	}
 	source := func(ctx context.Context) error {
 		read := make(chan error, 1)
