@@ -134,6 +134,55 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       assert.equal(await p.evaluate(() => document.activeElement.id), 'ov-compare');
       assert.equal(await p.evaluate(() => document.getAnimations().length), 0);
     }],
+    ['wall-clock coverage survives whole windows crossing the end and overlapping', async open => {
+      const results = [];
+      for (const [extra, overlap] of [[60, false], [240, false], [240, true]]) {
+        const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+          // Keep the 13:48–13:52 gap. Extend the last window beyond 14:00,
+          // or extend an earlier window into the following four.
+          const row = data.rows.at(overlap ? -6 : -1);
+          row.end_utc = new Date(Date.parse(row.end_utc) + extra * 1000).toISOString();
+          row.covered_seconds += extra;
+          data.totals.covered_seconds += extra;
+        });
+        const t = await open({ url: LIVE, scenario: 'gaps', edit });
+        results.push([await t.text('.ov-coverage'), await t.text('.ov-lead'), await t.text('.fw-total'),
+          await t.page.getAttribute('.ov-coverage circle:nth-child(2)', 'stroke-dasharray')]);
+      }
+      assert.deepEqual(results.map(r => r[0].split('\n')[0]), ['93.3%', '93.3%', '93.3%']);
+      for (const [label, lead, , arc] of results) {
+        assert.match(label, /56 min of 1 h/);
+        assert.match(lead, /4 min without data/);
+        assert.ok(Math.abs(parseFloat(arc) - 100 * 56 / 60) < 1e-9);
+      }
+      assert.deepEqual(results.map(r => r[2]), ['0.12 records/s', '0.11 records/s', '0.11 records/s']);
+    }],
+    ['truncated gaps suppress the ring and comparison without hiding the measured rate', async open => {
+      const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+        data.coverage.gaps_truncated = true;
+      });
+      const t = await open({ url: LIVE, scenario: 'gaps', edit });
+      assert.match(await t.lead(), /Time coverage is unknown/);
+      assert.doesNotMatch(await t.text('.ov-lead'), /4 min without data/);
+      assert.match(await t.text('.ov-coverage'), /Unknown/);
+      assert.equal(await t.page.locator('.ov-coverage svg').count(), 0);
+      assert.match(await t.text('.traffic'), /0\.12 records\/s[\s\S]*Comparison unavailable/);
+    }],
+    ['pending time counts against coverage separately from actual missing time', async open => {
+      const edit = alter((op, b) => op.startsWith('windows') && newest(b), data => {
+        const last = data.rows.pop();
+        data.totals.windows--;
+        data.totals.covered_seconds -= last.covered_seconds;
+        for (const k of Object.keys(last.counts)) data.totals.counts[k] = String(BigInt(data.totals.counts[k]) - BigInt(last.counts[k]));
+        const { source_id, start_utc, end_utc } = last;
+        data.coverage.gaps.push({ source_id, start_utc, end_utc, reason: 'not_yet' });
+        data.coverage.reasons.push('not_yet');
+      });
+      const t = await open({ url: LIVE, scenario: 'gaps', edit });
+      assert.match(await t.text('.ov-coverage'), /91\.7%[\s\S]*55 min of 1 h[\s\S]*1 min not yet received/);
+      assert.match(await t.text('.ov-lead'), /4 min without data/);
+      assert.match(await t.range(), /13:00 to 13:59/);
+    }],
     ['aggregate profile and viewers never ask for detail', async open => {
       for (const scenario of ['aggregate', 'viewer']) {
         const t = await open({ scenario });
