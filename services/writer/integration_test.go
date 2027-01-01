@@ -884,7 +884,8 @@ func TestStore(t *testing.T) {
 	})
 }
 
-// logsOn counts the system logs in a server's effective settings. They are usable only as
+// logsOn counts the system logs in a server's effective settings, with the one whose name
+// doesn't end in _log: it keeps messages that could not be read. The settings are usable only as
 // a whole document that holds a value from our flowwatch.xml.
 func logsOn(settings []byte) (on int, usable bool) {
 	var doc struct {
@@ -896,7 +897,7 @@ func logsOn(settings []byte) (on int, usable bool) {
 		return 0, false
 	}
 	for _, section := range doc.Other {
-		if strings.HasSuffix(section.XMLName.Local, "_log") {
+		if name := section.XMLName.Local; strings.HasSuffix(name, "_log") || name == "dead_letter_queue" {
 			on++
 		}
 	}
@@ -916,6 +917,7 @@ func TestLogsOn(t *testing.T) {
 		{"spaces", "<clickhouse>\n    " + ours + "\n    <query_log>\n        <table>query_log</table>\n    </query_log>\n</clickhouse>", 1, true},
 		{"tabs", "<clickhouse>\n\t" + ours + "\n\t<query_log\n\t>\n\t</query_log>\n</clickhouse>", 1, true},
 		{"inline", "<clickhouse>" + ours + "<iceberg_metadata_log/><query_log a=\"1\"/></clickhouse>", 2, true},
+		{"another name", "<clickhouse>" + ours + "<dead_letter_queue/></clickhouse>", 1, true},
 		{"empty", "", 0, false},
 		{"only a comment", "<!-- " + ours + " -->", 0, false},
 		{"truncated", "<clickhouse>" + ours + "<query_log>", 0, false},
