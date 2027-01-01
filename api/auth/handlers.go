@@ -67,9 +67,8 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 	// An impossible name still goes through the same steps as an unknown one,
 	// but shares one throttle entry.
 	name, _ := cleanName(in.Name)
-	list, err := s.accounts.load()
+	list, observed, err := s.snapshot()
 	if err != nil {
-		s.log.Error("accounts unavailable", "reason", err.Error())
 		deny(w, ErrUnavailable)
 		return
 	}
@@ -87,7 +86,7 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.throttle.succeeded(name)
-	if !s.start(w, r, x) {
+	if !s.start(w, r, x, observed[x.key()]) {
 		return
 	}
 	s.audit(x.ID, "sign_in", "ok", "", "")
@@ -96,14 +95,29 @@ func (s *Service) signIn(w http.ResponseWriter, r *http.Request) {
 
 // start binds a new session token to the account, ending any session the
 // request came with.
-func (s *Service) start(w http.ResponseWriter, r *http.Request, x account) bool {
-	if err := s.sessions.RenewToken(r.Context()); err != nil {
-		deny(w, ErrUnavailable)
+func (s *Service) start(w http.ResponseWriter, r *http.Request, x account, generation string) bool {
+	if err := s.rotate(r.Context(), x, generation); err != nil {
+		deny(w, err)
 		return false
 	}
-	s.sessions.Put(r.Context(), "id", x.ID)
-	s.sessions.Put(r.Context(), "stamp", x.Stamp)
 	return true
+}
+
+func (s *Service) rotate(ctx context.Context, x account, generation string) error {
+	s.accountMu.Lock()
+	defer s.accountMu.Unlock()
+	if _, err := s.loadLocked(); err != nil {
+		return err
+	}
+	if generation == "" || s.generations[x.key()] != generation {
+		return ErrSignedOut
+	}
+	if err := s.sessions.RenewToken(ctx); err != nil {
+		return ErrUnavailable
+	}
+	s.sessions.Put(ctx, "id", x.ID)
+	s.sessions.Put(ctx, "generation", generation)
+	return nil
 }
 
 func (s *Service) mayTry(w http.ResponseWriter, r *http.Request, name, stamp string) bool {
@@ -167,7 +181,10 @@ func (s *Service) recordActivity(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) signOut(w http.ResponseWriter, r *http.Request) {
 	id := s.sessions.GetString(r.Context(), "id")
-	if err := s.sessions.Destroy(r.Context()); err != nil {
+	s.accountMu.Lock()
+	err := s.sessions.Destroy(r.Context())
+	s.accountMu.Unlock()
+	if err != nil {
 		deny(w, ErrUnavailable)
 		return
 	}
@@ -194,11 +211,11 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	s.throttle.succeeded(x.Name)
 	verifier, err := s.hash(r.Context(), in.New)
+	var observed generations
 	if err == nil {
-		err = s.accounts.update(func(list []account) ([]account, error) {
-			// The session or account may have changed while hashing.
-			if _, err := s.current(r.Context()); err != nil {
-				return nil, err
+		observed, err = s.update(r.Context(), func(actor account, list []account) ([]account, error) {
+			if actor.ID != x.ID {
+				return nil, ErrSignedOut
 			}
 			i := slices.IndexFunc(list, func(y account) bool { return y.ID == x.ID })
 			list[i].Verifier, list[i].Stamp = verifier, rand.Text()
@@ -210,7 +227,7 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The new stamp ended every session of this account. Keep this one.
-	if s.start(w, r, x) {
+	if s.start(w, r, x, observed[x.key()]) {
 		reply(w, http.StatusOK, s.view(r.Context(), x))
 	}
 }
@@ -225,9 +242,13 @@ type accountView struct {
 func viewOf(x account) accountView { return accountView{x.ID, x.Name, x.Role, x.Disabled} }
 
 func (s *Service) listAccounts(w http.ResponseWriter, r *http.Request) {
-	list, err := s.accounts.load()
+	actor, list, err := s.currentSnapshot(r.Context())
 	if err != nil {
-		deny(w, ErrUnavailable)
+		deny(w, err)
+		return
+	}
+	if err := s.permitted(actor.Role, ManageAccounts); err != nil {
+		deny(w, err)
 		return
 	}
 	views := make([]accountView, len(list))
@@ -338,12 +359,13 @@ func (s *Service) deleteAccount(w http.ResponseWriter, r *http.Request) {
 // adminUpdate checks the caller again under the file lock. Otherwise an admin
 // removed while a request is hashing could still make one last change.
 func (s *Service) adminUpdate(r *http.Request, change func([]account) ([]account, error)) error {
-	return s.accounts.update(func(list []account) ([]account, error) {
-		if err := s.Allowed(r.Context(), ManageAccounts); err != nil {
+	_, err := s.update(r.Context(), func(actor account, list []account) ([]account, error) {
+		if err := s.permitted(actor.Role, ManageAccounts); err != nil {
 			return nil, err
 		}
 		return change(list)
 	})
+	return err
 }
 
 func (s *Service) actor(r *http.Request) string { return s.sessions.GetString(r.Context(), "id") }

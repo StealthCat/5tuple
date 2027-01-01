@@ -53,8 +53,8 @@ type account struct {
 	Role     Role   `json:"role"`
 	Disabled bool   `json:"disabled"`
 	Verifier string `json:"verifier"`
-	// Stamp changes with the password, role or disabled state. A session
-	// carries the stamp it was created under and ends when they differ.
+	// Stamp changes with the password, role or disabled state. A change
+	// ends the service's current session generation for this account.
 	Stamp string `json:"stamp"`
 }
 

@@ -68,6 +68,7 @@ A missing or ended session gets 401, a missing permission 403 and an unreadable 
 - **Sessions** end after 30 minutes without an interaction, and after 12 hours in any case. They also end on sign-out, and when the account's role, password or disabled state changes.
 - **Interactions** are reported by the page with `POST /api/session/activity`. Send it when a person clicks, types or navigates, at most once a minute, and never from a timer. No other request extends a session, so polling cannot keep an unattended page signed in. `GET /api/session` returns `idle_ends_utc` and `ends_utc` for a warning.
 - **Restart** signs everyone out, because sessions are kept in memory only. Run one service process.
+- **Account changes** end the affected account's session generation when the service commits a change or observes a changed account. Returning an earlier file cannot bring that generation back. A change outside this process that disappears between observations is undetectable. The service still trusts the current account file for new sign-ins. A stale file could accept an old password. Protect its integrity and freshness independently and bootstrap fresh accounts after recovery.
 - **Throttling** has three limits. Each answers 429 with `Retry-After`.
   - Per name: after five failed attempts, a one-minute wait that doubles up to 15 minutes. It applies to everyone, so guessing at a name delays its owner too. Existing sessions are not affected.
   - Per client: 5 attempts a minute after a burst of 10. One client cannot use up the shared limit.
