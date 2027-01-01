@@ -261,11 +261,11 @@ test('contrast of the page and every dialog in every theme', async p => {
   assert.equal(new Set([backs['light light'], backs['dark light'], backs['oxblood light']]).size, 3);
 });
 test('suspended evaluation is said plainly and never looks like health', async p => {
-  const halt = (reason, more = () => {}) => edit(p, `(() => { const d = preview.mock.data; d.evaluation = ${JSON.stringify({ state: 'suspended', reason })}; (${more})(d); return preview.inbox.refresh(); })()`);
+  const halt = (reason, more = {}) => edit(p, ([reason, more]) => { Object.assign(preview.mock.data, { evaluation: { state: 'suspended', reason } }, more); return preview.inbox.refresh(); }, [reason, more]);
   await halt('history_unavailable');
   assert.match(await text(p, '#inbox'), /Rules are not being checked since [\s\S]*history cannot be read[\s\S]*Cannot judge/);
   assert.equal((await titles(p)).length, 2); // open alerts stay
-  await halt('state_missing', d => { d.incidents = []; d.evaluated_through_utc = null; });
+  await halt('state_missing', { incidents: [], evaluated_through_utc: null });
   const all = await text(p, '#inbox');
   assert.match(all, /Rules are not being checked, so new problems are not shown\. There is no saved alert state[\s\S]*not a sign of health/); assert.doesNotMatch(all, /Watching|No open alerts|Within limits/);
   await halt('<img src=x>'); assert.match(await text(p, '#inbox'), /no known reason/); assert.equal(await p.locator('#inbox img').count(), 0);
