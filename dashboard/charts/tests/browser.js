@@ -15,17 +15,17 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
 (async () => {
   const browser = await chromium.launch();
   const problems = [];
-  async function visit(options, media) {
+  async function visit(options, media, theme = 'system') {
     const context = await browser.newContext({ viewport: DESKTOP, colorScheme: 'light', locale: 'en-US', ...options });
     // The named drawings exercise the device scheme via an explicit System choice.
-    await context.addInitScript(() => localStorage.setItem('flowwatch.theme', 'system'));
+    await context.addInitScript((value) => localStorage.setItem('flowwatch.theme', value), theme);
     const page = await context.newPage();
     page.on('pageerror', (e) => problems.push(e.message));
     page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()); });
     page.on('request', (r) => { if (!r.url().startsWith(folder)) problems.push('request ' + r.url()); });
     if (media) await page.emulateMedia(media);
     await page.goto(url);
-    assert.equal(await page.inputValue('#theme'), 'system');
+    assert.equal(await page.inputValue('#theme'), theme);
     if (!media?.forcedColors) assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor),
       options?.colorScheme === 'dark' ? 'rgb(8, 19, 39)' : 'rgb(243, 246, 246)');
     return page;
@@ -328,11 +328,9 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
 
     const jobs = [];
     for (const colorScheme of ['light', 'dark']) for (const theme of ['light', 'dark', 'oxblood']) for (const width of [768, 1280]) jobs.push((async () => {
-      const page = await visit({ colorScheme, viewport: { width, height: 5000 } }, { colorScheme, forcedColors: 'active' });
-      await page.context().addInitScript((t) => localStorage.setItem('flowwatch.theme', t), theme);
-      await page.reload(); // a theme chosen on an open page does not change the color scheme in forced colors
+      // The theme is set before loading: chosen on an open page, it does not change the color scheme in forced colors.
+      const page = await visit({ colorScheme, viewport: { width, height: 5000 } }, { colorScheme, forcedColors: 'active' }, theme);
       const where = `${theme} theme on a ${colorScheme} canvas at ${width}px`;
-      assert.equal(await page.inputValue('#theme'), theme);
       const paint = (styles) => page.evaluate((o) => document.querySelectorAll('.fc-plot text').forEach((t) => { t.style.fill = o.fill || ''; t.style.visibility = o.visibility || ''; }), styles);
       const labels = await page.$$eval('.fc-plot text', (all) => all.map((t) => {
         const r = t.getBoundingClientRect();
