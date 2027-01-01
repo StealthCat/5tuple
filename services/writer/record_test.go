@@ -416,6 +416,84 @@ func TestRecordModes(t *testing.T) {
 	}
 }
 
+// A change clears what a killed program left, in exactly the configured directory and under
+// its lock. The name of the directory is a name, never a pattern.
+func TestCleanupStaysInDirectory(t *testing.T) {
+	parent := t.TempDir()
+	const stale = recordName + ".new-123456789"
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("synthetic"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := func(path string) {
+		t.Helper()
+		if b, err := os.ReadFile(path); err != nil || string(b) != "synthetic" {
+			t.Errorf("%s was changed: %q, %v", path, b, err)
+		}
+	}
+	for configured, sibling := range map[string]string{"records[1]": "records1", "state*": "state-other", "data?": "data1"} {
+		d, other := records(filepath.Join(parent, configured)), filepath.Join(parent, sibling)
+		for _, dir := range []string{string(d), other} {
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		left, sentinel := filepath.Join(string(d), stale), filepath.Join(other, stale)
+		write(left)
+		write(sentinel)
+
+		// Other entries are not the writer's temporary files, whatever they look like.
+		var others []string
+		for _, name := range []string{"note", recordName + ".new-", recordName + ".new-copy", recordName + ".new-1.bak", "x" + recordName + ".new-1"} {
+			others = append(others, filepath.Join(string(d), name))
+			write(others[len(others)-1])
+		}
+		folder, link := filepath.Join(string(d), recordName+".new-2"), filepath.Join(string(d), recordName+".new-3")
+		if err := errors.Join(os.Mkdir(folder, 0o755), os.Symlink(sentinel, link)); err != nil {
+			t.Fatal(err)
+		}
+		below := filepath.Join(string(d), "below")
+		if err := os.Mkdir(below, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		others = append(others, filepath.Join(below, stale))
+		write(others[len(others)-1])
+
+		// Without the lock nothing is cleared: the file may belong to a running command.
+		lock := filepath.Join(string(d), recordName+".lock")
+		if err := os.Mkdir(lock, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		off := func(record) (record, error) { return record{State: stateOff, WithdrawnAt: 1}, nil }
+		if _, err := d.change(off); err == nil {
+			t.Errorf("%s: changed without the lock", configured)
+		}
+		kept(left)
+		if err := os.Remove(lock); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := d.change(off); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Lstat(left); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: the stale file is still there: %v", configured, err)
+		}
+		for _, path := range append(others, sentinel) {
+			kept(path)
+		}
+		if info, err := os.Lstat(folder); err != nil || !info.IsDir() {
+			t.Errorf("%s: the folder is gone: %v", configured, err)
+		}
+		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s: the link is gone: %v", configured, err)
+		}
+		d.state(t, stateOff)
+	}
+}
+
 // Readers see a whole record at any time, and no withdrawal is lost among other changes.
 func TestRecordChangesTogether(t *testing.T) {
 	d := recordDir(t)
@@ -465,7 +543,17 @@ func TestRecordChangesTogether(t *testing.T) {
 		t.Errorf("an older command ended with %v", err)
 	}
 	d.state(t, stateWithdrawn)
-	if left, _ := filepath.Glob(filepath.Join(string(d), "*.new-*")); len(left) > 0 {
+	files, err := os.ReadDir(string(d))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, f := range files {
+		if f.Name() != recordName && f.Name() != recordName+".lock" {
+			left = append(left, f.Name())
+		}
+	}
+	if len(left) > 0 {
 		t.Errorf("left behind: %v", left)
 	}
 }

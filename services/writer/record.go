@@ -181,11 +181,7 @@ func (d records) change(decide func(old record) (record, error)) (record, error)
 		return record{}, err
 	}
 	defer unlock()
-	if left, err := filepath.Glob(filepath.Join(string(d), recordName+".new-*")); err == nil {
-		for _, path := range left { // of a program that was killed
-			_ = os.Remove(path)
-		}
-	}
+	d.clear()
 	old, err := d.read()
 	if err != nil {
 		old = record{}
@@ -220,6 +216,23 @@ func (d records) change(decide func(old record) (record, error)) (record, error)
 		return r, d.sync()
 	}
 	return r, nil
+}
+
+// temporaryName is what replace calls its files.
+var temporaryName = regexp.MustCompile(`^` + regexp.QuoteMeta(recordName) + `\.new-[0-9]+$`)
+
+// clear removes the temporary files of a program that was killed. Call it with the lock.
+// It looks only at the entries of this one directory. Any that stay do no harm.
+func (d records) clear() {
+	files, err := os.ReadDir(string(d))
+	if err != nil {
+		return
+	}
+	for _, f := range files {
+		if f.Type().IsRegular() && temporaryName.MatchString(f.Name()) {
+			_ = os.Remove(filepath.Join(string(d), f.Name()))
+		}
+	}
 }
 
 // replace returns once the new record would survive a power loss.
