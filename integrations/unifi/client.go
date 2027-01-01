@@ -320,8 +320,12 @@ func (c *controller) subnets(ctx context.Context, budget *int, clock func() time
 		return nil, false, false, &failure{reason: Schema}
 	}
 	whole = true
-	add := func(p netip.Prefix, err error) {
-		if err != nil || p.Bits() == 0 {
+	// Each range must belong to the address family that it is given for.
+	fits := func(a netip.Addr, raw *json.RawMessage) bool {
+		return a.Is4() == (raw == v4) && !a.Is4In6() && a.Zone() == ""
+	}
+	add := func(p netip.Prefix, err error, raw *json.RawMessage) {
+		if err != nil || p.Bits() == 0 || !fits(p.Addr(), raw) {
 			whole = false
 			return
 		}
@@ -336,20 +340,24 @@ func (c *controller) subnets(ctx context.Context, budget *int, clock func() time
 			whole = false
 			continue
 		}
-		if f.HostIPAddress != nil && f.PrefixLength != nil {
-			a, err := netip.ParseAddr(*f.HostIPAddress)
-			if err == nil {
-				add(a.Prefix(*f.PrefixLength))
-			} else {
+		var a netip.Addr
+		if f.HostIPAddress != nil {
+			if a, err = netip.ParseAddr(*f.HostIPAddress); err != nil || !fits(a, raw) {
 				whole = false
+				continue
 			}
+		}
+		if a.IsValid() && f.PrefixLength != nil {
+			p, err := a.Prefix(*f.PrefixLength)
+			add(p, err, raw)
 		} else if raw == v4 {
 			whole = false // both are required for IPv4
 		} else {
 			hidden = true
 		}
 		for _, s := range f.AdditionalHostIPSubnets {
-			add(netip.ParsePrefix(s))
+			p, err := netip.ParsePrefix(s)
+			add(p, err, raw)
 		}
 	}
 	return out, whole, hidden, nil

@@ -125,3 +125,56 @@ func TestRequestsInTheFirstMinute(t *testing.T) {
 		t.Error(at, sent)
 	}
 }
+
+// A range in the configuration of the other address family is not as expected. It names no network,
+// and the network it was for counts as having a range that is not known.
+func TestRangesKeepToTheirFamily(t *testing.T) {
+	const four, six = "ipv4Configuration", "ipv6Configuration"
+	range4 := m{"hostIpAddress": "192.0.2.9", "prefixLength": 29}
+	range6 := m{"hostIpAddress": "2001:db8::1", "prefixLength": 64}
+	ip4, ip6 := "192.0.2.10", "2001:db8::10"
+	both := func(ip string) map[string]string { return map[string]string{ip4: ip, ip6: ip} }
+	for name, x := range map[string]struct {
+		detail m
+		label  map[string]string // by address, "" if unavailable
+	}{
+		"both as expected":           {m{four: range4, six: range6}, both("Small")},
+		"more ranges as expected":    {m{four: with(range4, "additionalHostIpSubnets", []string{"198.51.100.0/24"}), six: with(range6, "additionalHostIpSubnets", []string{"2001:db8:1::/64"})}, both("Small")},
+		"IPv4 only":                  {m{four: range4}, map[string]string{ip4: "Small", ip6: "Large"}},
+		"delegated prefix":           {m{four: range4, six: m{"interfaceType": "PREFIX_DELEGATION"}}, map[string]string{ip4: "Small", ip6: ""}},
+		"length without an address":  {m{four: range4, six: m{"prefixLength": 64}}, map[string]string{ip4: "Small", ip6: ""}},
+		"IPv4 under IPv6":            {m{six: range4}, both("")},
+		"IPv4 under both":            {m{four: range4, six: range4}, both("")},
+		"IPv6 under IPv4":            {m{four: range6}, both("")},
+		"swapped":                    {m{four: range6, six: range4}, both("")},
+		"IPv4 under IPv6, no length": {m{four: range4, six: m{"hostIpAddress": "192.0.2.9"}}, both("")},
+		"IPv4 in IPv6 form":          {m{six: m{"hostIpAddress": "::ffff:192.0.2.9", "prefixLength": 125}}, both("")},
+		"with a zone":                {m{six: m{"hostIpAddress": "2001:db8::1%eth0", "prefixLength": 64}}, both("")},
+		"more IPv4 under IPv6":       {m{four: range4, six: with(range6, "additionalHostIpSubnets", []string{"192.0.2.8/30"})}, both("")},
+		"more IPv6 under IPv4":       {m{four: with(range4, "additionalHostIpSubnets", []string{"2001:db8::/80"}), six: range6}, both("")},
+		"more IPv4 in IPv6 form":     {m{four: range4, six: with(range6, "additionalHostIpSubnets", []string{"::ffff:192.0.2.8/126"})}, both("")},
+	} {
+		k := start36(t)
+		k.network(899, 39, "Large", "2001:db8::/48")
+		k.network(900, 40, "Small", "")
+		for family, c := range x.detail {
+			k.detail[id(900)][family] = c
+		}
+		k.clients = append(k.clients, wired(3, "six", ip6, 901))
+		v := k.inventory()
+		for ip, label := range x.label {
+			a := k.at(v, ip, 0)
+			want(t, a, Resolved, map[string]string{ip4: "nas", ip6: "six"}[ip])
+			state := Resolved
+			if label == "" {
+				state = Unavailable
+			}
+			if l := a.Network; l.State != state || strings.Join(l.Names, " ") != label {
+				t.Errorf("%s, %s: %+v", name, ip, l)
+			}
+		}
+		if v.Health().Reason != OK || k.count() != 7 { // clients, networks, four details and devices
+			t.Errorf("%s: %+v, %d requests", name, v.Health(), k.count())
+		}
+	}
+}
