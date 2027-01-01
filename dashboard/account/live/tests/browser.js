@@ -4,14 +4,14 @@ const assert = require('node:assert/strict'), fs = require('node:fs'), path = re
 const root = path.join(__dirname, '../../..'), shots = path.join(__dirname, '../screenshots'), update = process.argv.includes('--update');
 const ORIGIN = 'https://flowwatch.test', PAGE = ORIGIN + '/account/live/index.html', TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 const NAME = 'synthetic-admin', SECRET = 'synthetic password one', T0 = Date.parse('2026-12-01T14:00:00Z');
-const reads = require('./reads.js'), SHELL = ORIGIN + '/shell/live.html', ACT = '/api/session/activity', pause = ms => new Promise(r => setTimeout(r, ms));
-const PRIVATE = /192\.0\.2|198\.51\.100|2001:db8|\d,\d{3}|synthetic-admin/; // addresses, totals and the name
+const reads = require('./reads.js'), alertService = require('../../../features/alerts/tests/service.js'), SHELL = ORIGIN + '/shell/live.html', ACT = '/api/session/activity', pause = ms => new Promise(r => setTimeout(r, ms));
+const PRIVATE = /192\.0\.2|198\.51\.100|2001:db8|\d,\d{3}|Source 0\d{3}|synthetic-admin/; // addresses, totals, alert sources and the name
 const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(r => setTimeout(r, 25)); } throw new Error('Timed out: ' + what); };
 
 (async () => {
   const browser = await chromium.launch(), failures = [];
   async function visit({ live = false, signedIn = false, edit, url = PAGE, role = 'admin', ...options } = {}) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options }), service = { signedIn, edit, role, calls: [], problems: [], idle: T0 + 1800000, now: T0 + 20000 };
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options }), service = { signedIn, edit, role, calls: [], problems: [], idle: T0 + 1800000, now: T0 + 20000 }, alerts = alertService(role);
     await context.route('**/*', async route => {
       const q = route.request(), u = new URL(q.url());
       if (u.protocol === 'file:') return route.continue();
@@ -27,6 +27,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       let a = await service.edit?.(method, u.pathname, body);
       if (a === 'down') return route.abort('connectionrefused');
       if (!a && u.pathname.startsWith('/api/v1/')) a = service.signedIn ? [200, reads(u.pathname, body, service.now)] : [401, { error: 'sign_in_required' }];
+      if (!a && u.pathname.startsWith('/api/alerts')) a = await alerts.answer(u.pathname, body, service);
       if (!a) {
         if (u.pathname.endsWith('/activity') && service.signedIn) service.idle = live ? service.now + 1800000 : service.idle + 600000;
         if (method === 'DELETE') { service.signedIn = false; a = [204]; }
@@ -130,7 +131,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       }
     },
     'live shell: every sign-in and account link leads to this page': async open => {
-      for (const view of ['overview', 'investigate', 'collector']) {
+      for (const view of ['overview', 'investigate', 'collector', 'alerts']) {
         const t = await open({ live: true, url: SHELL + '#page=' + view }); await t.shown(t.page, /Sign in/);
         const hrefs = await t.page.getByRole('link', { name: /Sign in|Account/, includeHidden: true }).evaluateAll(all => all.map(a => a.href)); assert.ok(hrefs.length >= 2); assert.ok(hrefs.every(h => h === PAGE));
         await t.page.locator(view === 'investigate' ? '.fw-header' : 'main').getByRole('link', { name: view === 'investigate' ? 'Account' : 'Sign in' }).click(); await t.page.waitForURL(PAGE); await t.title('Sign in');
@@ -144,17 +145,17 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const [a, b] = [await phone.page.locator('.account').boundingBox(), await phone.page.locator('#source').boundingBox()]; assert.ok(a.height >= 40 && (b.x - a.x - a.width >= 8 || b.y >= a.y + a.height), 'targets apart'); if (update) for (const [name, size] of [['live-shell-phone', { width: 390, height: 844 }], ['live-shell-desktop', { width: 1280, height: 900 }]]) { await phone.page.setViewportSize(size); await pause(300); await phone.page.screenshot({ path: path.join(shots, name + '.png') }); }
     },
     'live shell: sign-out in another tab clears everything at once, whatever is still on its way': async open => {
-      for (const view of ['overview', 'investigate', 'collector']) {
+      for (const view of ['overview', 'investigate', 'collector', 'alerts']) {
         const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); await p.click('#settings'); const themes = await p.locator('#theme option').evaluateAll(all => all.map(o => o.value)); assert.equal(themes.length, 4); await p.selectOption('#theme', 'oxblood'); await p.keyboard.press('Escape'); const look = () => p.evaluate(() => [document.documentElement.dataset.theme, document.getElementById('theme').value]), chosen = await look(); assert.equal(chosen[1], 'oxblood');
         const range = { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }; assert.ok(await p.evaluate(range => FlowLive.investigate({ range, filter: { address: ['192.0.2.14'] } }), range)); await t.shown(p, /observed records/);
-        if (view !== 'investigate') { await p.click('.fw-nav [data-page="' + view + '"]'); await t.shown(p, view === 'overview' ? PRIVATE : /datagrams/); }
+        if (view !== 'investigate') { await p.click('.fw-nav [data-page="' + view + '"]'); await t.shown(p, { overview: PRIVATE, collector: /datagrams/, alerts: /Source 0001/ }[view]); }
         const account = await t.open(PAGE); await until(async () => await account.innerText('#title') === 'Signed in', 'account');
         // A read with private data is held, and so is the page that comes after, so what is left of this one can be seen.
-        let held = []; t.service.edit = (m, path, body) => path.startsWith('/api/v1/') ? new Promise(go => held.push(() => go([200, reads(path, body, t.service.now)]))) : undefined;
-        await p.click('#toggle'); await p.click('#range'); await p.click('#picker [type=submit]'); await until(() => held.length, 'read on its way'); await p.click('#range');
+        let held = []; t.service.edit = (m, path, body) => path === '/api/alerts' ? new Promise(go => held.push(() => go([200, alertService('admin').list()]))) : path.startsWith('/api/v1/') ? new Promise(go => held.push(() => go([200, reads(path, body, t.service.now)]))) : undefined;
+        await p.click('#toggle'); await p.click('#range'); await p.click('#picker [type=submit]'); if (view === 'alerts') await p.click('[data-key=refresh]'); await until(() => held.length, 'read on its way'); await p.click('#range');
         let next, first = true; await p.route(SHELL + '**', route => { if (!first) return route.fallback(); first = false; return new Promise(go => { next = () => { go(); return route.fallback(); }; }); }); const was = await p.evaluate(() => {
           window.before = true; const c = new BroadcastChannel('test'); // how the old page says what it still holds
-          c.onmessage = e => { if (e.data !== 'look') return; const dialogs = document.querySelectorAll('dialog[open]').length; dispatchEvent(new PopStateEvent('popstate')); const drill = FlowLive.investigate({ range: { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }, filter: {} }); c.postMessage([document.documentElement.outerHTML, FlowLive.handoff.get().filter, dialogs, [...document.querySelectorAll('#overview, #flows, #health')].every(n => n.hidden), window.before, drill]); };
+          c.onmessage = e => { if (e.data !== 'look') return; const dialogs = document.querySelectorAll('dialog[open]').length; dispatchEvent(new PopStateEvent('popstate')); const drill = FlowLive.investigate({ range: { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }, filter: {} }); c.postMessage([document.documentElement.outerHTML, FlowLive.handoff.get().filter, dialogs, [...document.querySelectorAll('#overview, #flows, #health, #alerts')].every(n => n.hidden), window.before, drill]); };
           return FlowLive.handoff.get().filter.address?.[0];
         }); assert.equal(was, '192.0.2.14');
         await account.bringToFront(); await account.click('#leave'); await until(async () => /You are signed out/.test(await account.innerText('body')), 'signed out'); await until(() => next, 'reload');

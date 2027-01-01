@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="../pages/overview/overview.css">
 <link rel="stylesheet" href="../pages/flows/flows.css">
 <link rel="stylesheet" href="../pages/health/health.css">
+<link rel="stylesheet" href="../features/alerts/inbox.css">
 <script src="../ui/ui.js"></script>
 <script defer src="../ui/graphics.js"></script>
 <script defer src="view.js"></script>
@@ -28,6 +29,9 @@
 <script defer src="../pages/flows/flows.js"></script>
 <script defer src="../pages/health/model.js"></script>
 <script defer src="../pages/health/health.js"></script>
+<script defer src="../features/alerts/model.js"></script>
+<script defer src="../features/alerts/client.js"></script>
+<script defer src="../features/alerts/inbox.js"></script>
 <script defer src="../account/live/session.js"></script>
 <script defer src="live.js"></script>
 <script defer src="shell.js"></script>
@@ -43,6 +47,7 @@
     <nav class="fw-nav" aria-label="Main">
       <a data-page="overview" href="#page=overview"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>Overview</a>
       <a data-page="investigate" href="#page=investigate"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M5 10h2l2-3 2 6 2-3h2"/></svg>Investigate</a>
+      <a data-page="alerts" href="#page=alerts"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>Alerts</a>
       <a data-page="collector" href="#page=collector"><svg class="fw-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.1M7 17h.1"/></svg>Collector</a>
     </nav>
     <div class="fw-header__tools">
@@ -76,6 +81,7 @@
   <div id="overview"></div>
   <div id="flows" hidden></div>
   <div id="health" hidden></div>
+  <div id="alerts" class="fw-stack" hidden></div>
 </main>
 
 <dialog class="fw-dialog" id="drawer" aria-labelledby="drawer-title">

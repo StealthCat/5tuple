@@ -2,7 +2,7 @@
 
 Connects the [alert inbox](../../features/alerts/README.md) to [local sign-in](../auth/README.md), the [summary history](../../services/summary/README.md) and a state file. Off unless you turn it on. Use synthetic data only.
 
-It sends no notifications and never reads flow details. The dashboard shell does not link to the page yet.
+It sends no notifications and never reads flow details. The [Alerts page](../../dashboard/features/alerts/README.md) of the live dashboard shows them, and says so when they are off.
 
 **Supported on Linux only**, where CI runs it. On other Unix systems the same checks are built in but untested. On Windows neither access rights nor links are checked, and a rename is not confirmed by the disk, so use it there for development only.
 
