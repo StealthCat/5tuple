@@ -6,7 +6,6 @@
 .ov-lead ul { padding-left: 1.2em; }
 .ov-lead .fw-button { background: var(--fw-panel); }
 .ov-choices { display: flex; flex-wrap: wrap; gap: 12px; }
-.ov-choices .fw-field { flex: 0 1 220px; }
 .ov-plot h3 { font-size: var(--fw-size-body); }
 .ov-panels .fw-button--quiet { margin-left: -14px; }
 .ov-chip { overflow-wrap: anywhere; }
@@ -18,6 +17,66 @@ button.ov-item { cursor: pointer; }
 button.ov-item:hover { background: var(--fw-soft); }
 .ov-name { font-weight: 600; overflow-wrap: anywhere; }
 .ov-value { color: var(--fw-text-2); }
-.ov-item svg { grid-column: 1 / -1; width: 100%; height: 6px; border-radius: 3px; background: var(--fw-page); fill: var(--fw-observed); }
+.ov-item svg { grid-column: 1 / -1; width: 100%; height: 8px; border-radius: 3px; background: var(--fw-neutral-fill); fill: var(--fw-observed); }
 @media (max-width: 960px) { .ov-panels { grid-template-columns: minmax(0, 1fr); } }
 @media (forced-colors: active) { .ov-item svg { fill: CanvasText; border: 1px solid CanvasText; } }
+
+/* The paired strands belong to the status header, never the measured plot. */
+.ov-lead { position: relative; isolation: isolate; }
+.ov-ribbons { position: absolute; inset: 0 0 0 auto; width: 36%; height: 100%; pointer-events: none; z-index: -1; mask-image: linear-gradient(to right, transparent, black 55%); }
+.ov-lead:not(.fw-good) .ov-ribbons { display: none; }
+.ov-lead.fw-good .fw-notice__body { max-width: 64%; }
+.ov-page .traffic {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  background: linear-gradient(135deg, var(--fw-soft), transparent 36%), var(--fw-panel);
+}
+.ov-page .traffic > * { min-width: 0; grid-column: 1 / -1; }
+.ov-page #ov-traffic { grid-column: 1; }
+.ov-page .ov-choices { grid-column: 2; margin: 0; justify-content: flex-end; }
+.ov-page .traffic > p:empty { display: none; }
+.ov-choices label { color: var(--fw-text-2); font-size: var(--fw-size-small); }
+.ov-choices .fw-field { display: flex; align-items: center; gap: 8px; }
+.ov-choices .fw-input { width: auto; max-width: 100%; min-width: 0; }
+.ov-summary .fw-total { font-size: clamp(2rem, 3.8vw, 3.2rem); font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.05em; }
+.ov-summary p { margin-top: 5px; font-size: var(--fw-size-body); }
+.ov-summary strong { color: var(--fw-action); }
+.ov-page .ov-plot { margin-top: 18px; }
+.ov-plot .fc-head { border-top: 1px solid var(--fw-rule); padding-top: 14px; }
+.ov-plot .fc-wash { opacity: .38; mask-image: linear-gradient(to bottom, currentColor, transparent); }
+.ov-plot .fc-tip { box-shadow: 0 6px 20px color-mix(in srgb, var(--fw-header) 20%, transparent); }
+.ov-plot .fc-dot { stroke-width: 2.5; }
+.ov-coverage { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; padding-block: 10px; }
+.ov-coverage svg { width: min(100px, 36%); fill: none; stroke: var(--fw-rule); stroke-width: 10; }
+.ov-coverage circle + circle { stroke: var(--fw-observed); }
+.ov-coverage .ov-ticks, .ov-coverage path { stroke: var(--fw-text-2); stroke-width: 4; }
+.ov-coverage strong { display: block; font-size: var(--fw-size-total); letter-spacing: -.04em; line-height: 1.15; }
+.ov-arrivals { border-top: 1px solid var(--fw-rule); padding-top: 14px; }
+.ov-arrivals svg { height: 58px; margin-block: 10px; }
+.ov-page .fw-metrics dd { text-align: right; }
+.ov-lists h3 { color: var(--fw-text-2); }
+.ov-item .ov-value { font-weight: 600; }
+.ov-lists > :nth-child(2) > ol svg { fill: var(--fw-prior); }
+.ov-item:focus-visible, div.ov-item { background: var(--fw-soft); }
+.ov-item { transition: background-color var(--fw-fast); }
+@media (max-width: 1400px) {
+  .ov-page .ov-choices:has(.fw-field:nth-child(2):not([hidden])) { grid-column: 1 / -1; justify-content: flex-start; margin-top: 8px; }
+}
+@media (max-width: 700px) {
+  .ov-ribbons { display: none; }
+  .ov-lead.fw-good .fw-notice__body { max-width: none; }
+  .ov-lead { padding: 12px 15px; }
+  .ov-page .ov-choices { grid-column: 1 / -1; justify-content: flex-start; margin-top: 8px; }
+  .ov-choices .fw-field { flex: 1 1 245px; flex-wrap: wrap; }
+  .ov-choices select { flex: 1; min-width: 130px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ov-page, #later, .ov-plot > .fc, .ov-page .top, .ov-lead h2 { animation: fw-enter var(--fw-enter) var(--fw-ease); }
+}
+@media (forced-colors: active) {
+  .ov-ribbons { display: none; }
+  .ov-coverage svg { forced-color-adjust: none; stroke: GrayText; }
+  .ov-coverage circle + circle { stroke: CanvasText; }
+  .ov-coverage .ov-ticks, .ov-coverage path { stroke: CanvasText; }
+  .ov-page .ov-lists .ov-item svg { fill: CanvasText; }
+  .ov-plot .fc-wash { opacity: .1; mask-image: none; }
+}

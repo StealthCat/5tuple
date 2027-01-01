@@ -41,7 +41,7 @@ def config():
         sys.exit("FLOWWATCH_BIND and FLOWWATCH_EXPORTER must be single IPv4 addresses")
     m = re.fullmatch(r"(\d+(?:\.\d+)?)(ms|s|m|h)", setting("FLOWWATCH_INTERVAL"))
     seconds = float(m[1]) * {"ms": .001, "s": 1, "m": 60, "h": 3600}[m[2]] if m else 0
-    if bind.is_unspecified or exporter.is_unspecified or not seconds:
+    if not bind.is_loopback or exporter.is_unspecified or not seconds:
         sys.exit("invalid settings")
     return str(bind), str(exporter), seconds
 
@@ -123,8 +123,12 @@ def main():
     bind, exporter, interval = config()
     # The harness takes the UDP socket as the sign of readiness, so it comes last.
     web = http.server.HTTPServer((bind, 0), http.server.BaseHTTPRequestHandler) if FAULT == "web" else None
+    extra = None
+    if FAULT == "extra-udp":
+        extra = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        extra.bind((bind, 0))
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("0.0.0.0" if FAULT == "wildcard-bind" else bind, 2055))
+    sock.bind((bind, 2055))
     print("stand-in collector ready", file=sys.stderr, flush=True)
     stopping = []
     if FAULT != "abrupt-stop":
@@ -152,6 +156,8 @@ def main():
         elif select.select([sock], [], [], min(left, 0.1))[0]:
             receive(sock, exporter, known, c)
     sock.close()
+    if extra:
+        extra.close()
     if web:
         web.server_close()
 
