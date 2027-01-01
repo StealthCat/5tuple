@@ -72,13 +72,24 @@ and UTC whole seconds in the form `2027-01-01T00:00:00Z`.
   `start_revision`. Use only synthetic opaque IDs matching
   `[a-z][a-z0-9_-]{0,31}` for source, generation and gateway.
 * The manifest adds `captured_utc`, `summary_seconds` (whole hours from 1 to
-  720), `detail_seconds` (whole days from 3 to 30) and `rows`. Rows have
+  720), `detail_seconds` (hourly aggregates only, whole days from 3 to 30),
+  `detail_history` and `rows`. Raw and daily eligibility cannot be inferred.
+  The trusted producer must supply every earlier applicable hourly limit
+  since storage was last off, in replacement order, as objects with
+  `seconds` (same bounds) and `replaced_utc` at or before capture.
+  Use `[]` only when no earlier limits apply. Missing or null history is
+  refused. The verifier cannot detect an omission by the trusted producer.
+  Block store integration until the producer can prove completeness.
+  Rows have
   `store`, `gateway`, `end_utc` and unsigned `count`. The producer must
   prove initial authorization, completeness and prior deletion before export.
-  Only aggregate summary windows and verified complete hourly aggregates
+  Only aggregate summary windows and elapsed hourly aggregates
   (`detail`) are represented. End times are exclusive. Reject duplicate
   store/gateway/end keys, partial hours and future rows. Omit the incomplete
-  backup hour and all daily totals. There is no estimate for missing coverage.
+  backup hour and all daily totals. Late arrivals can leave even elapsed
+  hours incomplete. Report the full 24 hours before capture as at risk.
+  Any future store restore must refuse events before the next UTC day
+  after recovery to protect restored hours and avoid partial daily totals.
 * The journal is one JSON object per line, including the final LF. An empty
   file is valid only at the starting revision. Each event adds consecutive
   `revision`, nondecreasing `effective_utc`, `scope` (summary, detail or
@@ -110,13 +121,19 @@ completion can attest success. An unresolved change blocks the whole restore.
 A grant takes effect no earlier than completion. No event opens a reader.
 The production outage path must independently remain closed if recording fails.
 
-For each store, advance the expiry floor using the old limit up to each change,
+For summaries, advance the expiry floor using the old limit up to each change,
 the applicable limit at its effective time and the current limit at verification.
 Never lower a floor. Disabling excludes that store's backup rows. Removing a
 gateway excludes its own rows only. Neither re-enabling nor granting again
 revives old rows. The 90-minute control survives a one-hour limit applied
 40 minutes ago and subsequently extended. The window ending exactly at the
 cutoff is excluded. A final clock and checkpoint check precedes publication.
+
+For hourly totals, subtract one hour from the exclusive end and take
+midnight UTC on that day. Exclude the row at or after that midnight plus
+the shortest applicable limit. An earlier limit applies if the day began
+at or before its replacement. Every backup day precedes the journal, so
+all subsequent reductions bind those days even after failure or extension.
 
 ## Evidence and limits
 

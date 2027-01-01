@@ -53,7 +53,7 @@ def rehearse(root, controller, command):
         dict(store="detail", gateway="b", end_utc=stamp(hour), count=14),
     ]
     data = encode(dict(**identity, captured_utc=stamp(captured), summary_seconds=86400,
-                       detail_seconds=2592000, rows=rows))
+                       detail_seconds=2592000, detail_history=[], rows=rows))
     manifest.write_bytes(data)
     key = secrets.token_hex(32).encode()
     require(crypt(home, manifest, archive, key, False), "backup failed")

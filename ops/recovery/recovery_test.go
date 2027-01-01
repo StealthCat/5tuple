@@ -40,7 +40,7 @@ func sample(t *testing.T) *fixture {
 	now := time.Now().UTC().Truncate(24 * time.Hour).Add(-12 * time.Hour)
 	stamp := func(age time.Duration) string { return now.Add(-age).Format(time.RFC3339) }
 	id := Identity{1, "source-a", "backup-a", 10}
-	m := Manifest{id, stamp(time.Hour), 86400, 30 * 86400, []Row{
+	m := Manifest{id, stamp(time.Hour), 86400, 30 * 86400, []HourlyLimit{}, []Row{
 		{"summary", "a", stamp(5 * time.Hour), 11},
 		{"summary", "a", stamp(90 * time.Minute), 12},
 		{"summary", "a", stamp(100 * time.Minute), 13},

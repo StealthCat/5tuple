@@ -11,15 +11,22 @@ type Row struct {
 	End     string `json:"end_utc"`
 	Count   uint64 `json:"count"`
 }
+type HourlyLimit struct {
+	Seconds  int    `json:"seconds"`
+	Replaced string `json:"replaced_utc"`
+}
+
 type Manifest struct {
 	Identity
-	Captured string `json:"captured_utc"`
-	Summary  int    `json:"summary_seconds"`
-	Detail   int    `json:"detail_seconds"`
-	Rows     []Row  `json:"rows"`
+	Captured string        `json:"captured_utc"`
+	Summary  int           `json:"summary_seconds"`
+	Detail   int           `json:"detail_seconds"`
+	History  []HourlyLimit `json:"detail_history"`
+	Rows     []Row         `json:"rows"`
 }
 
 type policy struct {
+	hourly  bool
 	limit   int
 	floor   time.Time
 	removed map[string]bool
@@ -32,11 +39,37 @@ func validLimit(store string, seconds int) bool {
 	return seconds >= 3*86400 && seconds <= 30*86400 && seconds%86400 == 0
 }
 
-func (p *policy) advance(at time.Time) {
-	cutoff := at.Add(-time.Duration(p.limit) * time.Second)
+func (p *policy) excludeThrough(cutoff time.Time) {
 	if cutoff.After(p.floor) {
 		p.floor = cutoff
 	}
+}
+
+func (p *policy) advance(at time.Time) {
+	p.excludeThrough(at.Add(-time.Duration(p.limit) * time.Second))
+}
+
+// A prior hourly limit excludes a UTC day start iff it is at or before
+// both the replacement time and now minus that limit (writer policy.deadline).
+// Fold the cutoffs once, instead of scanning history for every row.
+func (p *policy) priorLimits(history []HourlyLimit, captured, now time.Time) error {
+	if history == nil {
+		return refused
+	}
+	var last time.Time
+	for _, h := range history {
+		replaced, err := utc(h.Replaced)
+		if err != nil || replaced.Before(last) || replaced.After(captured) || !validLimit("detail", h.Seconds) {
+			return refused
+		}
+		cutoff := now.Add(-time.Duration(h.Seconds) * time.Second)
+		if replaced.Before(cutoff) {
+			cutoff = replaced
+		}
+		p.excludeThrough(cutoff)
+		last = replaced
+	}
+	return nil
 }
 
 // Rows all predate the journal. No grant can undo a prior withdrawal.
@@ -44,7 +77,9 @@ func (p *policy) apply(c Change, at time.Time) {
 	p.advance(at)
 	switch c.Action {
 	case "retention":
-		if c.Seconds < p.limit || c.Phase == "complete" {
+		// Every backup day predates every journal change. For those days
+		// the shortest hourly limit keeps running even after an extension.
+		if c.Seconds < p.limit || (!p.hourly && c.Phase == "complete") {
 			p.limit = c.Seconds
 		}
 	case "disable":
@@ -83,7 +118,10 @@ func replay(data, log []byte, cp Checkpoint, now time.Time, final bool) ([]Row, 
 	}
 	stores := map[string]*policy{
 		"summary": {limit: m.Summary, removed: map[string]bool{}},
-		"detail":  {limit: m.Detail, removed: map[string]bool{}},
+		"detail":  {hourly: true, limit: m.Detail, removed: map[string]bool{}},
+	}
+	if err := stores["detail"].priorLimits(m.History, captured, now); err != nil {
+		return nil, err
 	}
 	last, rev := captured, m.Start
 	var pending *Change
@@ -142,7 +180,8 @@ func replay(data, log []byte, cp Checkpoint, now time.Time, final bool) ([]Row, 
 			if end != end.Truncate(time.Hour) {
 				return nil, refused
 			}
-			if end.Add(-time.Hour).Before(p.floor) {
+			day := end.Add(-time.Hour).UTC().Truncate(24 * time.Hour)
+			if !day.After(p.floor) {
 				continue
 			}
 		}
