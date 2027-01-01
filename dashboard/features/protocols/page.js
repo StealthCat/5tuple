@@ -68,7 +68,7 @@ const FlowProtocolsPage = (() => {
       const mine = request, moved = new AbortController(), { signal } = moved, away = () => moved.abort();
       for (const type of ['focusin', 'pointerdown']) document.addEventListener(type, away, { signal, capture: true });
       await load();
-      const left = signal.aborted || request !== mine || main.busy || document.activeElement !== document.body;
+      const left = signal.aborted || request !== mine || main.busy;
       away();
       if (!left) for (const at of [control, '.pp-refresh', '.pp-retry', '#pp-measure', '.fw-empty h2']) { const n = body.querySelector(at); if (n) { if (n.tagName === 'H2') n.tabIndex = -1; n.focus(); return; } }
     }

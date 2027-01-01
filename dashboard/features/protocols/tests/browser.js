@@ -143,6 +143,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         await mode(t, ''); await retry(t); await says(t, /Each counts once/); assert.equal(await at(t), live ? 'Refresh' : 'pp-measure', 'after success');
       }
       const none = await open({}, {}, setup); await refuse(none); await none.p.evaluate(() => { mode = ''; const real = fake.api.rankings, zero = FlowFixtures.service([]); fake.api.rankings = zero.api.rankings; }); await retry(none); await says(none, /No records observed/); assert.equal(await at(none), 'No records observed');
+      const over = await open({}, {}, setup); await refuse(over); await over.p.evaluate(() => { fake.api.status = async () => ({ ok: false, kind: 'signed_out' }); }); await retry(over); await says(over, /Signed out/); await rest(); assert.ok(await over.p.evaluate(() => document.activeElement === document.body), 'the session ended');
       // Moved on while the answer was on its way: to a control, by a click on plain text, to another page, or out of the session.
       for (const how of ['retry', 'measure']) for (const [move, left] of [['focus', 'elsewhere'], ['back', 'BODY'], ['click', 'BODY'], ['leave', 'BODY'], ['clear', 'BODY'], ['range', 'BODY']]) {
         const t = await open({}, {}, setup), p = t.p; await p.evaluate(() => { const b = document.createElement('button'); b.id = 'elsewhere'; b.textContent = 'x'; document.body.prepend(b); });
