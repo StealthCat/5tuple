@@ -218,6 +218,14 @@ function empty() {
     <p>${unavailable?'Summary v1 has no endpoint identities or flow records. Check collector health on the overview.':'The selected period has no observations. Check the export destination and listener before interpreting activity.'}</p>
     ${unavailable?action('overview','Back to overview','primary'):action('settings','Change demo state','primary')}</section>`;
 }
+function viewContent(view) {
+  switch (view) {
+    case 'investigate': return investigation();
+    case 'devices': return ranking(true);
+    case 'device': return detail();
+    default: return overview();
+  }
+}
 function render(focus) {
   const {study,theme,mode,health,view,id} = state;
   document.body.className=study+' '+theme;
@@ -226,7 +234,7 @@ function render(focus) {
   const blocked=mode==='aggregate' && view!=='overview';
   const crumb=view==='device'&&!blocked?action('devices','Devices','link')+icon('right'):'';
   const banner=health==='degraded'?`<div class="notice warn">${icon('alert')}<span><b>Partial data.</b> 18 datagrams referenced unknown templates. ${windowData().gap?'Four windows are missing.':''}</span>${action('health','Check collector','link')}</div>`:'';
-  const content = health==='empty'||blocked ? empty() : banner+({overview,investigate:investigation,devices:()=>ranking(true),device:detail}[view]());
+  const content = health==='empty'||blocked ? empty() : banner+viewContent(view);
   $('main').innerHTML=heading(blocked?'Aggregate mode':title,crumb)+content+
     '<footer>Observed records only · Sampling unknown<span>IPFIX · '+(mode==='aggregate'?'Summary v1':'Synthetic detail')+'</span></footer>';
   if(focus==='main') { $('main').focus({preventScroll:true}); window.scrollTo(0,0); }
@@ -281,12 +289,18 @@ document.addEventListener('click',event=>{
   if(['settings','health','range','source','protocol'].includes(key)){show(key,el);return;}
   if(key==='theme'){state.theme=state.theme==='light'?'dark':'light';render('theme');return;}
   if(key==='clear'){state.filter=null;state.protocol='All';state.range='hour';render('source');return;}
-  if(key.startsWith('device-')){state.id=Number(key.split('-')[1]);state.view='device';}
+  if(!key) return;
+  if(key.startsWith('device-')){
+    const id=devices.findIndex((_,i)=>key==='device-'+i);
+    if(id<0) return;
+    state.id=id;state.view='device';
+  }
   else if(key==='peak'||key==='flows'){
     state.filter=state.view==='device'?state.id:null;
     state.protocol='All';state.view='investigate';
     if(key==='peak')state.range='peak';
-  }else state.view=key;
+  }else if(['overview','devices','investigate'].includes(key)) state.view=key;
+  else return;
   render('main');
 });
 
