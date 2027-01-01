@@ -55,12 +55,25 @@ type manifest struct {
 	Hourly, Daily string // row counts and digests
 }
 
-// omissions says what a successful recovery leaves out.
+// omissions says what a successful recovery leaves out. Nothing between IncompleteFrom and
+// AcceptFrom can be recovered.
 type omissions struct {
 	IncompleteFrom time.Time // the hour of the backup: this and later hours are left out
-	OmittedDay     time.Time // the day of the backup has no daily total
-	LateFrom       time.Time // flows for hours since then may have arrived after the backup
-	AcceptFrom     time.Time // nothing observed earlier may be stored
+	OmittedDay     time.Time // the day of the backup: this and later days have no daily total
+	LateFrom       time.Time // totals of hours since then may lack flows that arrived after the backup
+	AcceptFrom     time.Time // the next UTC day: nothing observed earlier may be stored
+}
+
+// omissionsOf uses the longest time that the writer ever accepts a late flow, not the limit at
+// the backup or now. This is conservative: changes of the limit cannot make the gap look smaller.
+func omissionsOf(started, now time.Time) omissions {
+	const longestRaw = 24 * time.Hour
+	return omissions{
+		IncompleteFrom: started.UTC().Truncate(time.Hour),
+		OmittedDay:     started.UTC().Truncate(day),
+		LateFrom:       started.UTC().Add(-longestRaw).Truncate(time.Hour),
+		AcceptFrom:     now.UTC().Truncate(day).Add(day),
+	}
 }
 
 const archivedTables = "TABLE flowwatch.hourly, TABLE flowwatch.daily"
@@ -287,13 +300,7 @@ func (r *recovery) reconcile() []step {
 			if r.policy, r.gateways, err = allowed(r.changes, r.manifest.Seq); err != nil {
 				return err
 			}
-			started := time.UnixMilli(r.manifest.StartedMilli).UTC()
-			r.report = omissions{
-				IncompleteFrom: started.Truncate(time.Hour),
-				OmittedDay:     started.Truncate(day),
-				LateFrom:       started.Add(-r.policy.limit(events)).Truncate(time.Hour),
-				AcceptFrom:     r.now.Truncate(day).Add(day),
-			}
+			r.report = omissionsOf(time.UnixMilli(r.manifest.StartedMilli), r.now)
 			return nil
 		}},
 		{"check the archive", func() error {
@@ -595,6 +602,7 @@ func TestRestore(t *testing.T) {
 			time.Sleep(1100 * time.Millisecond) // the rule has a resolution of a second
 			o.keepFor(keep)
 		}},
+		{"shortened", func(o *operator) { o.keepFor(policy{RawHours: 2, HourlyDays: 3, DailyDays: 4}) }},
 		{"gateway removed", func(o *operator) { o.verify(gatewayID, false) }},
 		{"gateway removed and verified again", func(o *operator) { o.verify(gatewayID, false); o.verify(gatewayID, true) }},
 		{"turned off", func(o *operator) { o.turnOff() }},
@@ -634,12 +642,16 @@ func TestRestore(t *testing.T) {
 		"gateway removed":                    {"(0,0,0)\t(0,0,0)", expected[otherID]},
 		"gateway removed and verified again": {"(0,0,0)\t(0,0,0)", expected[otherID]},
 		"shortened then extended":            {},
+		"shortened":                          {},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := fresh(t)
 			r := plan(d, histories[name])
 			if err := r.run(); err != nil {
 				t.Fatal(err)
+			}
+			if want := now.Add(-24 * time.Hour).Truncate(time.Hour); !r.report.LateFrom.Equal(want) {
+				t.Errorf("late flows possible since %s, reported %s", want, r.report.LateFrom)
 			}
 			d.closed()
 			d.expect("test_admin", unopened, "0")
@@ -829,6 +841,11 @@ func TestRestore(t *testing.T) {
 		check()
 		d.expect("test_read_totals", hourOf(from), "1\t7")
 		d.reconcile(m, days)
+		docker(t, "restart", d.container)
+		d.connect()
+		d.maintain(d.maintainer(next)) // starts afresh and recalculates what it can
+		check()
+		d.expect("test_read_totals", hourOf(from), "1\t7")
 		t.Logf("lost: 2 flows and 1500 bytes of the backup hour, and 1 flow of 60 bytes that arrived late for the hour before; %s without data", from.Sub(r.report.IncompleteFrom))
 	})
 
@@ -908,6 +925,39 @@ func TestRestoreRecord(t *testing.T) {
 		if !slices.Contains(r.days(hourly), start.Add(day)) {
 			t.Error("the next day is gone as well")
 		}
+	}
+
+	// Either side of midnight, for the backup and for the recovery.
+	midnight := start.Add(day)
+	for _, c := range []struct {
+		started, now time.Time
+		want         omissions
+	}{
+		{midnight.Add(-time.Second), midnight.Add(-time.Second), omissions{midnight.Add(-time.Hour), start, midnight.Add(-25 * time.Hour), midnight}},
+		{midnight.Add(-time.Second), midnight, omissions{midnight.Add(-time.Hour), start, midnight.Add(-25 * time.Hour), midnight.Add(day)}},
+		{midnight, midnight, omissions{midnight, midnight, start, midnight.Add(day)}},
+		{midnight, midnight.Add(3*day - time.Second), omissions{midnight, midnight, start, midnight.Add(3 * day)}},
+	} {
+		if got := omissionsOf(c.started, c.now); got != c.want {
+			t.Errorf("backup %s, recovery %s: %+v, want %+v", c.started, c.now, got, c.want)
+		}
+	}
+
+	// A flow that the writer still accepts after the backup is in the reported gap, although the
+	// limit is cut before the recovery.
+	started := time.Date(2026, 12, 17, 12, 30, 0, 0, time.UTC)
+	hour, received := time.Date(2026, 12, 17, 2, 0, 0, 0, time.UTC), started.Add(time.Minute)
+	if !received.Before(keep.deadline(events, hour).Add(-sealMargin)) {
+		t.Error("the writer would refuse this flow")
+	}
+	before := entry(1, started.Add(-day), keep)
+	shorter := entry(2, started.Add(time.Hour), policy{RawHours: 2, HourlyDays: 3, DailyDays: 3})
+	now := started.Add(90 * time.Minute)
+	if p, _, err = allowed([]change{before, shorter}, 1); err != nil || !slices.Contains((&recovery{policy: p, now: now}).days(hourly), hour.Truncate(day)) {
+		t.Errorf("the hour does not come back: %v", err)
+	}
+	if late := omissionsOf(started, now).LateFrom; late.After(hour) {
+		t.Errorf("the gap is reported only from %s", late)
 	}
 
 	for name, c := range map[string]struct {
