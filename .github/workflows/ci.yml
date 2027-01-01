@@ -173,6 +173,12 @@ jobs:
               TestSurelyNotStored TestOrderFollowsHostClock TestDeadline TestAdmission
               TestQueueLimitsAndAccounting TestWriteIsOffByDefault TestErrorsHideServerMessage
               TestContractCases TestFieldStates TestSchemaMatchesContract TestGatewayArguments
+              TestRowsSplitAnywhere TestConnectionCutAnywhere TestBadRowsBetweenGoodOnes
+              TestInputIsCleared TestBlockedRowsKeepTheirDeadlines TestReconnect
+              TestSecondOpenConnection TestOneTurnAndOneWaits TestPausedWriter TestPausedInsideRow
+              TestWaitingConnectionsAreBounded TestSilentConnection TestIdleListenerStops
+              TestListenerStopsUnderLoad TestListenerNormalStop TestListenerBackpressure
+              TestNoSocketWithoutPolicy TestSocketPath TestListenerProcess TestSocketUsers
               TestStore TestMigrationRecovery TestDatabaseCrash TestDiskPressure
               TestOutageThroughExpiry TestLostReply
               TestStore/changing_retention
