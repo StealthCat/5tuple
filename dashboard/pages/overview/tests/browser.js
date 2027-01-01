@@ -51,6 +51,8 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         const f = path.join(root, url.pathname);
         return fs.existsSync(f) ? route.fulfill({ contentType: TYPES[path.extname(f)], body: fs.readFileSync(f) }) : route.fulfill({ status: 404 });
       }
+      // The live shell reports a person's own clicks and keys. Exactly this request, and only there.
+      if (request.method() + ' ' + url.pathname + url.search === 'POST /api/session/activity' && !request.postData() && page.url().startsWith(LIVE)) return route.fulfill({ json: { name: 'synthetic-viewer', role: 'viewer', permissions: ['read_summary'], idle_ends_utc: '2026-12-01T14:30:00Z', ends_utc: '2026-12-02T02:00:00Z' } });
       const op = url.pathname.slice('/api/v1/'.length), body = request.postDataJSON(), shift = api.minutes * MIN;
       if (url.search || request.method() !== (body ? 'POST' : 'GET')) api.problems.push('unexpected request form');
       api.calls.push({ op, body });

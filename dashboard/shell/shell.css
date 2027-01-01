@@ -5,6 +5,7 @@
 .heading p { margin-top: 6px; overflow-wrap: anywhere; }
 .controls { gap: 10px; flex-wrap: wrap; }
 .tool { display: inline-flex; align-items: center; justify-content: center; min-height: var(--fw-target); min-width: var(--fw-target); gap: 8px; padding: 0; background: transparent; border: 0; color: inherit; font: 600 var(--fw-size-small) var(--fw-font); cursor: pointer; }
+.account { margin-inline-end: 12px; text-decoration: none; }
 .tool:hover { color: var(--fw-header-active); }
 #settings { border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent); padding-left: 20px; margin-left: 20px; }
 nav a { gap: 9px; }

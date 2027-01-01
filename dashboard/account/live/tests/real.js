@@ -89,6 +89,18 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   await va.click('#leave'); await says(va, /You are signed out/); await until(async () => /Sign in/.test(await viewer.locator('#overview').innerText().catch(() => '')) && !/\d[\d,]{3,}/.test(await viewer.innerText('#overview')), 'other tab to clear');
   step('another tab of the same browser clears too');
 
+  // A person's own click moves the idle end at the service. Looking, reloading and script events do not. The absolute end stays.
+  const times = p => p.evaluate(async () => { const s = await (await fetch('/api/session')).json(); return [s.idle_ends_utc, s.ends_utc]; }), acts = () => seen.filter(([m, p]) => m === 'POST' && p === '/api/session/activity').length;
+  await signIn(va, VIEWER); await va.waitForURL(SHELL + '**'); await loaded(va); const began = await times(va), sent = acts(); await va.waitForTimeout(1100);
+  await va.evaluate(() => { document.getElementById('toggle').click(); document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })); dispatchEvent(new PopStateEvent('popstate')); }); await va.reload(); await loaded(va); assert.deepEqual([await times(va), acts()], [began, sent]);
+  await va.click('#toggle'); await until(() => acts() === sent + 1, 'activity'); for (let i = 0; i < 5; i++) await va.click('#toggle'); const after = await times(va); assert.ok(Date.parse(after[0]) > Date.parse(began[0])); assert.equal(after[1], began[1]); assert.equal(acts(), sent + 1);
+  step('only a click extends the session, once, and never its absolute end');
+
+  // An ended session is found by the next click, although the paused page asks for nothing itself.
+  await va.reload(); await loaded(va); if (await va.innerText('#toggle') === 'Pause') { await va.evaluate(() => document.getElementById('toggle').click()); await loaded(va); } await stop(); await start(); assert.match(await va.innerText('#overview'), /\d[\d,]{3,}/);
+  await va.keyboard.press('Shift'); await says(va, /Sign in/); assert.doesNotMatch(await va.innerText('main'), /\d[\d,]{3,}/); await va.goto(LIVE);
+  step('a session that ended at the service clears the live page');
+
   // Sessions live in memory: a restart ends them. Then the service is away.
   await signIn(va, VIEWER); await va.waitForURL(SHELL + '**'); await loaded(va); await stop(); await start(); const ended = await b.open(LIVE); await title(ended, 'Sign in'); await va.reload(); await says(va, /Sign in/);
   await stop(); await ended.reload(); await says(ended, /not available/); await start(); await ended.click('#again'); await title(ended, 'Sign in');
