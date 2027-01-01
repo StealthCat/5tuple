@@ -150,15 +150,13 @@ function investigationTable(root, columns, load) {
       if (token === request) {
         wrap.inert = false;
         wrap.removeAttribute('aria-busy');
-        wrap.style.minHeight = '';
+        // Empty after a failed page, the region would be a keyboard stop without height or visible outline.
+        wrap.style.minHeight = !page && opener && opener !== 'sort' ? '48px' : '';
         if (opener && (document.activeElement === document.body || document.activeElement.id === opener)) {
           const target = (opener === 'sort' ? find('[aria-sort] button') : find('.name')) || wrap;
           target.focus({ preventScroll: true });
           // The pager can be far below the first row: bring the page along, with room for the focus outline.
-          if (opener !== 'sort') {
-            if (!page) wrap.style.minHeight = '48px'; // empty after a failure, its outline would not show
-            reveal(target);
-          }
+          if (opener !== 'sort') reveal(target);
         }
       }
     }

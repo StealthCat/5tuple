@@ -118,19 +118,24 @@ const url = pathToFileURL(path.join(root, 'index.html')).href;
     // A page that is late or fails: the message and the focused region show. Focus that has moved on stays, and so does the page.
     for (const [width, height] of [[316, 221], [390, 844]]) {
       await page.setViewportSize({ width, height });
-      for (const [ends, moved] of [['fails', false], ['empty', false], ['fails', true], ['loads', true]]) {
+      for (const [key, ends, moved] of [['next', 'fails', false], ['next', 'empty', false],
+        ['next', 'fails', true], ['prev', 'fails', true], ['next', 'loads', true]]) {
         await page.reload();
         await first.waitFor();
-        await page.evaluate(ends => {
+        await page.evaluate(([key, ends]) => {
           const read = localPages(rows, columns, 100);
           return investigationTable(document.querySelector('.investigation'), columns, async query => {
-            if (query.cursor == null) return read(query);
+            if (query.cursor !== (key === 'next' ? 100 : 0)) return read(query);
             await new Promise(resolve => { window.answer = resolve; });
             if (ends === 'fails') throw new Error('synthetic');
             return ends === 'empty' ? { rows: [], start: 0, total: 0, prev: null, next: null } : read(query);
           });
-        }, ends);
-        await page.focus('#next');
+        }, [key, ends]);
+        if (key === 'prev') {
+          await page.click('#next');
+          await turned('101–200 of');
+        }
+        await page.focus('#' + key);
         await page.keyboard.press('Enter');
         if (moved) await page.focus('#filter');
         const from = await pageY();
@@ -139,6 +144,11 @@ const url = pathToFileURL(path.join(root, 'index.html')).href;
         let now;
         if (moved) {
           now = { filter: await page.evaluate(() => document.activeElement.id === 'filter'), still: await pageY() === from };
+          if (ends === 'fails') { // Compact, Columns, Sort order, Skip to pagination, then the region
+            for (let i = 0; i < 5; i++) await page.keyboard.press('Tab');
+            const { first: device, ...rest } = await focused();
+            Object.assign(now, rest, { region: !device && await page.evaluate(() => document.activeElement.matches('.fw-table-wrap')) });
+          }
         } else {
           const { first: device, ...rest } = await focused();
           now = { ...rest, region: !device && await page.evaluate(() => document.activeElement.matches('.fw-table-wrap')),
@@ -149,8 +159,8 @@ const url = pathToFileURL(path.join(root, 'index.html')).href;
             heads: await page.locator('thead button').count() === (ends === 'empty' ? 7 : 0) };
         }
         const wrong = Object.keys(now).filter(k => !now[k]);
-        if (wrong.length) unseen.push([width, height, ends, moved ? 'after focus moved' : '', wrong].filter(String).join(' '));
-        if (ends === 'fails' && !moved) { // a later success leaves no trace of the failure
+        if (wrong.length) unseen.push([width, height, key, ends, moved ? 'after focus moved' : '', wrong].filter(String).join(' '));
+        if (ends === 'fails') { // a later success leaves no trace of the failure
           await page.fill('#filter', 'Office PC');
           await turned('1–100 of');
           assert.equal(await page.locator('.fw-table-wrap').evaluate(el => el.style.minHeight), '');
