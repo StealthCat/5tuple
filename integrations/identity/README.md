@@ -2,7 +2,7 @@
 
 A Go package that finds which device held an address **at the time of a flow**. It reads DHCP leases from a Technitium DNS Server and PTR names from a private DNS server. It changes nothing on either one.
 
-It is off by default, and nothing in FlowWatch uses it yet. Until the site owner approves this source, use synthetic data only. See the [privacy policy](../../docs/architecture/privacy.md).
+It is off by default, and nothing in 5Tuple uses it yet. Until the site owner approves this source, use synthetic data only. See the [privacy policy](../../docs/architecture/privacy.md).
 
 ## What counts as evidence
 

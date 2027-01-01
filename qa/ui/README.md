@@ -1,6 +1,8 @@
 # Offline dashboard regression checks
 
-Run from this directory. The checked-in reference environment is Windows with Segoe UI, Node 24.22, Playwright 1.62.1, pngjs 7 and headless Chrome 159.0.8154.113. Font rasterization, native date controls and browser versions can change pixels. Use the reference environment for review. Other platforms are unqualified.
+Run from this directory. The commands below install the Playwright version pinned in [package.json](package.json). Set `FW_BROWSER` to the Chrome executable you want to compare.
+
+The [42 reference images](https://github.com/StealthCat/5tuple/pull/149) were captured on Windows with Segoe UI, Node 24.22.3, Playwright 1.62.1, pngjs 7.0.0 and headless Chrome 159.0.8154.113. Playwright 1.66.1 also matched all 42 images with that same Chrome executable. Use the capture environment to investigate differences. Browser versions, native controls and font rendering can affect pixels. Other platforms remain unqualified.
 
 ```powershell
 npm install --no-package-lock
@@ -28,6 +30,8 @@ The same journeys also run at 320 CSS pixels and desktop 200% CSS zoom without i
 Shared UI tests cover normal and high contrast text, focus and chart token pairs. Rendered text sampling uses WCAG relative luminance on opaque RGB surfaces with a 4.5 to 1 minimum for normal text and 3 to 1 for large text. Automation covers a subset of WCAG 2.2 AA.
 
 ## Reviewing failures and updates
+
+The [intermittent phone corner difference](https://github.com/StealthCat/5tuple/pull/117#issuecomment-8270621419) was observed with Playwright 1.62.1 and [independently with 1.66.1](https://github.com/StealthCat/5tuple/pull/149#issuecomment-8272592954). In `phone-dark-empty`, 12 pixels differed at the two upper corners of the investigation card (x = 15–20 and 339–344, y = 171–176). Compare the actual coordinates and record the failure even if an unchanged replay matches. The same thresholds apply to every pixel.
 
 1. Run comparison first. Missing images, dimension changes, alpha differences and any pixel differing by more than one level per RGB channel fail. The one-level allowance handles observed raster rounding.
 2. For each reported visual failure inspect `artifacts/<size>-<theme>-<state>/`. Compare `actual.png`, `expected.png` when available and `diff.png` with changed pixels in pink. Artifacts are ignored and persist between runs. Use the current failure list. Accessibility failures report the assertion directly.
