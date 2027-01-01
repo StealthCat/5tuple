@@ -12,6 +12,8 @@ Observation time includes the start and excludes the end, to nanoseconds. Counts
 
 Each search checks access before each page, with up to 25 explicit pages of 200 records. Partial coverage and further pages limit conclusions. Refresh starts a fresh snapshot. Page departure, access failure, expiry or handoff clearing discards the previous results. Revocation is detected on the next check or shell clear.
 
+Peer detail pages through 10 groups at a time and each open group shows up to 20 contributors per page. First, Previous, Next and Last move within the loaded snapshot. Changing peer or leaving the page discards local positions. The broader search stays above these controls.
+
 ## Checks from the repository root
 
 Use the dashboard's Node, Playwright and Chromium installation.

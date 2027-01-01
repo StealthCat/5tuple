@@ -22,6 +22,41 @@ const FlowConversations = (() => {
     parent.append(label);
     return sel;
   }
+  // Navigation state belongs only to this subtree, never to history or the next snapshot.
+  function paged(items, size, name, renderItem) {
+    const host = node('div'),
+      body = node('div');
+    const last = Math.ceil(items.length / size) - 1;
+    let page = 0;
+    const pager = node('div', '', 'cv-bar');
+    pager.setAttribute('role', 'group');
+    pager.setAttribute('aria-label', name);
+    const label = node('strong');
+    label.tabIndex = -1;
+    label.setAttribute('aria-live', 'polite');
+    const first = button('First', () => show(0));
+    const back = button('Previous', () => show(page - 1));
+    const next = button('Next', () => show(page + 1));
+    const end = button('Last', () => show(last));
+    function show(index, focus = true) {
+      page = index;
+      const start = page * size,
+        slice = items.slice(start, start + size);
+      label.textContent =
+        name + ' ' + fmt(start + 1) + '–' + fmt(start + slice.length) + ' of ' + fmt(items.length);
+      first.disabled = back.disabled = page === 0;
+      next.disabled = end.disabled = page === last;
+      body.replaceChildren(...slice.map(renderItem));
+      if (focus) label.focus();
+    }
+    if (last > 0) {
+      pager.append(label, first, back, next, end);
+      host.append(pager);
+    }
+    host.append(body);
+    show(0, false);
+    return host;
+  }
   function evidence(group) {
     const box = node('details'),
       rows = group.rows;
@@ -33,17 +68,19 @@ const FlowConversations = (() => {
         return;
       }
       if (box.childElementCount > 1) return;
-      for (const row of rows) {
-        const d = node('details'),
-          f = row.flow;
-        d.append(
-          node('summary', row.id + ' · ' + row.observed_utc + ' · ' + f.src_addr + ' → ' + f.dst_addr)
-        );
-        d.ontoggle = () => {
-          if (d.open && d.childElementCount === 1) d.append(node('pre', JSON.stringify(row, null, 2)));
-        };
-        box.append(d);
-      }
+      box.append(
+        paged(rows, 20, 'Contributors', (row) => {
+          const d = node('details'),
+            f = row.flow;
+          d.append(
+            node('summary', row.id + ' · ' + row.observed_utc + ' · ' + f.src_addr + ' → ' + f.dst_addr)
+          );
+          d.ontoggle = () => {
+            if (d.open && d.childElementCount === 1) d.append(node('pre', JSON.stringify(row, null, 2)));
+          };
+          return d;
+        })
+      );
     };
     return box;
   }
@@ -131,34 +168,36 @@ const FlowConversations = (() => {
           'Groups match observed ports, protocol and source in this window. Either direction can be missing. A group may span multiple sessions.'
         )
       );
-      for (const g of p.groups) {
-        const [source, , , local, , remote, proto] = g.tuple;
-        const item = node('article');
-        item.append(
-          node(
-            'strong',
-            'Focus port ' +
-              (local ?? 'absent') +
-              ' · Peer port ' +
-              (remote ?? 'absent') +
-              ' · Protocol ' +
-              (proto ?? 'absent')
-          ),
-          node(
-            'div',
-            (g.caution || (g.twoWay ? 'Both directions observed' : 'One direction observed')) +
-              ' · ' +
-              g.fromFocus.length +
-              ' out · ' +
-              g.toFocus.length +
-              ' in'
-          ),
-          node('small', 'Source ' + source),
-          evidence(g)
-        );
-        detail.append(item);
-      }
       if (broader) detail.append(button('Explore broader flows for ' + model.focus, broader));
+      detail.append(
+        paged(p.groups, 10, 'Groups', (g) => {
+          const [source, , , local, , remote, proto] = g.tuple;
+          const item = node('article');
+          item.append(
+            node(
+              'strong',
+              'Focus port ' +
+                (local ?? 'absent') +
+                ' · Peer port ' +
+                (remote ?? 'absent') +
+                ' · Protocol ' +
+                (proto ?? 'absent')
+            ),
+            node(
+              'div',
+              (g.caution || (g.twoWay ? 'Both directions observed' : 'One direction observed')) +
+                ' · ' +
+                g.fromFocus.length +
+                ' out · ' +
+                g.toFocus.length +
+                ' in'
+            ),
+            node('small', 'Source ' + source),
+            evidence(g)
+          );
+          return item;
+        })
+      );
       if (move) title.focus();
     }
     function drawList() {

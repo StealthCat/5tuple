@@ -88,6 +88,49 @@ const { resolve } = require('node:path');
       await check(1);
       await page.selectOption('#fixture', 'empty');
       await check(0);
+      if (width === 390) {
+        for (const manyGroups of [true, false]) {
+          await page.evaluate((manyGroups) => {
+            preview.api.flows = async ({ cursor = 0, limit }) => {
+              const start = Number(cursor),
+                end = start + limit;
+              const flows = Array.from({ length: limit }, (_, i) =>
+                Fixtures.row(String(start + i).padStart(4, '0'), {
+                  src_port: manyGroups ? 1024 + start + i : 1024
+                })
+              );
+              return {
+                ok: true,
+                data: { flows, next_cursor: end < 5000 ? String(end) : null, coverage: { state: 'complete' } }
+              };
+            };
+            preview.refresh();
+          }, manyGroups);
+          for (let i = 1; i < 25; i++) await page.getByText('Load next page').click();
+          await check(1);
+          await page.getByText(/5,000 grouped records/).waitFor();
+          await page.getByRole('button', { name: /Explore broader/ }).waitFor();
+          if (!manyGroups) await page.locator('article summary').first().press('Enter');
+          const pager = page.getByRole('group', { name: manyGroups ? 'Groups' : 'Contributors' });
+          await pager.getByText('Next').press('Enter');
+          await pager.getByText('Previous').press('Enter');
+          await pager.getByText('Last').press('Enter');
+          assert.match(await pager.locator('strong').innerText(), /5,000 of 5,000/);
+          if (manyGroups) await page.locator('article').last().locator('summary').press('Enter');
+          await page.getByText(/^fixture-4999/).press('Enter');
+          assert.match(await page.locator('pre').innerText(), /fixture-4999/);
+          assert.equal(await page.locator('article').count(), manyGroups ? 10 : 1);
+          const nodes = await page.locator('*').count();
+          console.log(manyGroups ? '5000 groups' : '5000 contributors', nodes, 'nodes');
+          assert.ok(nodes < 400);
+          await page.evaluate((many) => (many ? preview.page.leave() : preview.handoff.clear()), manyGroups);
+          assert.equal(await page.locator('article,[role=group],pre').count(), 0);
+          await page.evaluate(() => preview.refresh());
+          if (!manyGroups) await page.locator('article summary').first().press('Enter');
+          assert.match(await pager.locator('strong').innerText(), / 1–/);
+        }
+        await page.reload();
+      }
       await page.selectOption('#fixture', 'mixed');
       await page.selectOption('#fixture', 'many');
       await page.evaluate(() => {
