@@ -7,7 +7,7 @@
 
 For a portable check of the cases and documented example, run `go test ./...` inside `contracts/summary-v1`. This module needs a separate CI step. Tests here do not bind any ports. With the offline dashboard checked out, run `node --test dashboard.test.cjs` from this same directory to verify the viewer against the shared fixtures. Use Node 24 for exact integer checks.
 
-You need Go 1.23 or later on Linux or macOS, and UDP port 2055 free on 127.0.0.1. From this directory:
+You need Go 1.25 or later on Linux or macOS, and UDP port 2055 free on 127.0.0.1. From this directory:
 
 ```bash
 go run .

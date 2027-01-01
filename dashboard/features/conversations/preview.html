@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Conversations · FlowWatch preview</title>
+    <link rel="stylesheet" href="../../ui/tokens.css" />
+    <link rel="stylesheet" href="conversations.css" />
+    <script defer src="../../read-api/client.js"></script>
+    <script defer src="../../read-api/handoff.js"></script>
+    <script defer src="../../pages/flows/model.js"></script>
+    <script defer src="model.js"></script>
+    <script defer src="conversations.js"></script>
+    <script defer src="tests/fixtures.js"></script>
+    <script defer src="tests/preview.js"></script>
+  </head>
+  <body class="cv-demo">
+    <header>
+      <img src="../../ui/mark.svg" alt="" width="34" height="34" />FlowWatch <span>Synthetic preview</span>
+    </header>
+    <main>
+      <div class="cv-bar">
+        <h1>Conversations</h1>
+        <label
+          >Fixture
+          <select id="fixture">
+            <option value="mixed">Mixed traffic</option>
+            <option value="many">4,096 peers</option>
+            <option value="partial">Missing fields</option>
+            <option value="empty">Empty</option>
+          </select></label
+        >
+      </div>
+      <div id="feature"></div>
+    </main>
+  </body>
+</html>

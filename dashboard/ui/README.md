@@ -18,7 +18,11 @@ The approved [Current direction](../../design/direction/README.md) as plain CSS 
 
 Load `ui.js` in `<head>` without `defer`, so a saved theme applies before the page appears. It works with a content security policy of `script-src 'self'; style-src 'self'`.
 
-The offline viewer (`../index.html`) is still a single file with its own styles. It does not use these yet.
+The offline viewer (`../index.html`) embeds the tokens, sparkline and motion styles, and `graphics.js` to stay portable. When editing these blocks, mirror them in the viewer. The unit suite compares the sources across line endings.
+
+Load `graphics.js` before the page script to use `windowTrace(rows, start, end, value)`. Pass ordered windows with numeric start and end times in the same units as the bounds. The callback supplies a nonnegative measurement. The result contains a step path for a `0 0 100 30` viewBox and the peak, or null for absent or invalid measurements. Use `fw-spark` on the SVG and provide nearby values or an accessible label. The optional fifth argument tests whether a time difference separates windows. Only the offline viewer tolerates timestamp rounding.
+
+`flowRibbons(svg)` draws the decorative paired strands in an empty, hidden-from-assistive-technology SVG with a `0 0 600 360` viewBox. Keep it outside plots. Use `fw-enter` on newly inserted panels. The effect runs for 220 ms and is omitted under reduced motion.
 
 ## Rules
 
