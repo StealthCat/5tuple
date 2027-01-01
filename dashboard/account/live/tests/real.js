@@ -24,7 +24,7 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   const inner = await free(), outer = await free(), ORIGIN = 'https://127.0.0.1:' + outer, seen = [], ca = fs.readFileSync(at('crt'));
   async function start() {
     api = spawn(at('api'), ['-listen', '127.0.0.1:' + inner, '-cert', at('crt'), '-key', at('key'), '-accounts', at('accounts.json'), '-history', at('history.db'), '-source', SOURCE, '-summary-retention', '24h',
-      '-contracts', path.join(repo, 'contracts/api'), '-detail-url', 'http://127.0.0.1:1', '-detail-retention', '24h'], { env: { ...process.env, FLOWWATCH_READ_USER: 'synthetic', FLOWWATCH_READ_PASSWORD: 'synthetic' }, stdio: 'ignore' });
+      '-contracts', path.join(repo, 'contracts/api'), '-detail-url', 'http://127.0.0.1:1', '-detail-retention', '24h'], { env: { ...process.env, FLOWWATCH_FLOW_OUTPUT: 'on', FLOWWATCH_DETAIL_STORAGE: 'on', FLOWWATCH_READ_USER: 'synthetic', FLOWWATCH_READ_PASSWORD: 'synthetic' }, stdio: 'ignore' });
     await until(() => new Promise(done => { const s = net.connect(inner, '127.0.0.1', () => { s.destroy(); done(true); }).on('error', () => done(false)); }), 'service');
   }
   await start();
@@ -53,7 +53,18 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   const ranking = { range: { from_utc: new Date(now - 3600000).toISOString().replace('.000', ''), to_utc: new Date(now).toISOString().replace('.000', '') }, dimension: 'protocol' };
   const step = s => console.log('ok  ' + s);
 
+  // The offline demo on the same origin stays apart: no request, no session.
+  const d = await profile(), demo = await d.open(ORIGIN + '/account/index.html'); await demo.fill('#username', 'alex'); await demo.fill('#password', 'synthetic-demo-only'); await demo.press('#password', 'Enter'); await demo.locator('#private').waitFor();
+  assert.deepEqual([seen.length, (await d.context.cookies()).length], [0, 0]); await d.context.close();
+  step('the demo signs in to nothing');
+
   const a = await profile(), admin = await a.open(SHELL);
+  for (const view of ['overview', 'investigate', 'collector']) { // every link that offers to sign in leads to the live page
+    await admin.goto('about:blank'); await admin.goto(SHELL + '#page=' + view); await admin.locator('.fw-header').getByRole('link', { name: 'Account' }).waitFor();
+    if (view === 'overview' || view === 'collector' && await admin.locator('#health').count()) await admin.locator('main').getByRole('link', { name: 'Sign in' }).waitFor(); else await admin.waitForTimeout(700);
+    for (const link of await admin.getByRole('link', { name: /Sign in|Account/, includeHidden: true }).all()) assert.equal(await link.evaluate(n => n.href), LIVE, view);
+  }
+  await admin.goto('about:blank'); await admin.goto(SHELL);
   await says(admin, /Sign in/); assert.doesNotMatch(await admin.innerText('#overview'), /\d[\d,]{3,}/); assert.equal(await ask(admin, '/api/v1/status'), 401);
   await admin.locator('#overview').getByRole('link', { name: 'Sign in' }).click(); await admin.waitForURL(LIVE);
   await signIn(admin, [ADMIN[0], 'not the password at all']); await says(admin, /not right/); await signIn(admin, ADMIN); await admin.waitForURL(SHELL + '**'); await loaded(admin);

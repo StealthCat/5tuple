@@ -35,4 +35,4 @@ node account/live/tests/real.js
 - `browser.js` uses a made-up service and no network. Add `--update` to refresh the screenshots.
 - `real.js` also needs Go and OpenSSL. It builds the account command, the history command and the API, makes temporary accounts and a certificate, and opens both live pages through a small HTTPS front on loopback. It needs the account link in `shell/live.js`. There is no flow store, so an administrator's detail request ends with 503 and a viewer's with 403.
 
-None of them runs in CI yet. Only Chromium was used. Screen readers, password managers and the 30-minute and 12-hour limits in real time were not tested.
+None of them runs in CI yet. The runner entry and the link in the live shell follow with the shell wiring. Only Chromium was used. Screen readers, password managers and the 30-minute and 12-hour limits in real time were not tested.
