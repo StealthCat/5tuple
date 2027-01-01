@@ -23,8 +23,8 @@ def at(hours_ago):
     return (NOW - timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%S.%f123Z")  # nanoseconds, as Docker writes them
 
 
-def one(age, service="api", project="flowwatch-private", image="flowwatch-private/api:local", driver="json-file", status="running", started=None, finished=ZERO):
-    return {"Name": "/" + MARKER, "Created": at(age), "Config": {"Image": image, "Env": [MARKER], "Labels": {"com.docker.compose.project": project, "com.docker.compose.service": service} if project else None},
+def one(age, service="api", project="flowwatch-private", image="flowwatch-private/api:local", driver="json-file", status="running", started=None, finished=ZERO, oneoff=False):
+    return {"Id": os.urandom(32).hex(), "Name": "/" + MARKER, "Created": at(age), "Config": {"Image": image, "Env": [MARKER], "Labels": {"com.docker.compose.project": project, "com.docker.compose.service": service, "com.docker.compose.oneoff": str(oneoff)} if project else None},
             "HostConfig": {"LogConfig": {"Type": driver}}, "State": {"Status": status, "StartedAt": started or at(age), "FinishedAt": finished, "Error": MARKER}}
 
 
@@ -44,7 +44,7 @@ class Check(unittest.TestCase):
         self.assertEqual((got, text in out), (code, True), out)
 
     def test_ages(self):
-        self.expect(0, "VERIFIED. 2 containers", one(1), one(119.9, "proxy"))
+        self.expect(0, "Docker's logs: VERIFIED", one(1), one(119.9, "proxy"))
         self.expect(1, "due in 48.0 h", one(120))
         self.expect(1, "due in 0.1 h", one(167.9))
         self.expect(1, "OVERDUE", one(168))
@@ -89,8 +89,41 @@ class Check(unittest.TestCase):
         self.expect(2, "project typo", one(1), args=["--project", "flowwatch-private", "--project", "typo"])
         self.expect(2, "another project", one(1), one(1, project="restored"))
         self.expect(2, "another project", one(1), one(1, project=None))
-        self.expect(0, "2 containers", one(1), one(1, project="restored"), args=["--project", "flowwatch-private", "--project", "restored"])
-        self.expect(0, "1 containers", one(1), one(900, project="unrelated", image="busybox"))
+        self.expect(0, "0 other containers", one(1), one(1, project="restored"), args=["--project", "flowwatch-private", "--project", "restored"])
+        self.expect(0, "1 other containers", one(1), one(900, project="unrelated", image="busybox"))
+        self.expect(2, "another project", one(1), one(900, project="5tuple", image="5tuple-collector"))
+        self.expect(1, "enable (one-off): 200.0 h old, exited, OVERDUE", one(1), one(200, "enable", status="exited", oneoff=True))
+        self.expect(1, "writer: 200.0 h old, OVERDUE", one(1), one(200, "writer"))  # left from the detail profile
+
+    def test_the_pilot_stays_blocked(self):
+        for found in ([one(1)], [one(200)], [one(1, driver="syslog")]):
+            self.assertIn("stays blocked until a person", self.run_check(*found)[1])
+
+    def test_a_missed_replacement(self):
+        """Replaced on Monday, missed on Thursday. The daily check warns on Saturday, two days before the limit."""
+        monday = one(0)
+        codes = [self.run_check(monday, clock=NOW + timedelta(days=d))[0] for d in range(8)]
+        self.assertEqual(codes, [0, 0, 0, 0, 0, 1, 1, 1])
+
+    def test_previous_containers(self):
+        """A young replacement does not account for the container it replaced."""
+        old, new = one(100), one(0)
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "ids")
+            args = ["--gone", path]
+            code, ids = self.run_check(old, args=["--list"])
+            self.assertEqual((code, ids.split()), (0, [old["Id"]]))
+            with open(path, "w") as f:
+                f.write(ids)
+            self.expect(0, "1 previous containers were looked for", new, args=args)
+            self.expect(1, "still there", new, old, args=args)
+            self.expect(1, "still there", new, old | {"Config": {"Image": "busybox", "Labels": None}}, args=args)
+            for bad in ("", "abc", MARKER, ids + "x"):
+                with open(path, "w") as f:
+                    f.write(bad)
+                self.expect(2, "empty or damaged", new, args=args)
+            self.expect(2, "cannot be read", new, args=["--gone", path + "x"])
+        self.assertEqual(self.run_check(one(1, project="unrelated", image="busybox"), args=["--list"])[0], 2)
 
     def test_overdue_counts_first(self):
         self.expect(1, "DUE", one(300), one(1, driver="syslog"))

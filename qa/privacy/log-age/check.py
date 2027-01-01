@@ -1,25 +1,29 @@
 #!/usr/bin/env python3
 """Checks that no container log of 5Tuple can be older than 7 days. Read-only. See docs/operations/log-retention.md.
 
-python3 qa/privacy/log-age/check.py [--project NAME ...] [--limit HOURS] [--within HOURS]
+python3 qa/privacy/log-age/check.py [--project NAME ...] [--limit HOURS] [--within HOURS] [--list | --gone FILE]
 
 Docker deletes a log only together with its container, and no entry can be older than the container. So the age of the container
 is the proof, also for a quiet service whose log never rotates. Log text is never read or printed.
+
+A young container says nothing about the one it replaced. So --list prints the IDs of all containers before a replacement, and
+--gone checks afterwards that none of them is left, under any name.
 
 Exit code: 0 verified, 1 a log is overdue or due soon, 2 not verified.
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 
 MAX = 168  # hours, docs/architecture/privacy.md
 SKEW = timedelta(minutes=1)
-IMAGES = "flowwatch-private/"
+IMAGES = ("flowwatch", "5tuple")  # how images of this project begin, whatever started them
 KEPT_HERE = ("json-file", "local")  # drivers whose files go with the container
 OK, DUE, UNVERIFIED = range(3)
-NOT_COVERED = "Not covered: log forwarding outside Docker, the host's journal, snapshots or backups of Docker's data, and output saved by hand."
+BLOCKED = "The pilot stays blocked until a person has also confirmed the copies that Docker does not know: forwarded logs, the host's journal, snapshots or backups of Docker's data, and output saved by hand."
 
 
 class Unverified(Exception):
@@ -67,7 +71,9 @@ def judge(c, projects, now, limit, within):
     if project not in projects:
         if not c["Config"]["Image"].startswith(IMAGES):
             return None
-        return service, UNVERIFIED, "belongs to another project, so name that one too, or remove the container"
+        return service, UNVERIFIED, "belongs to another project or to none. Name that project too, or find out what it is"
+    if labels.get("com.docker.compose.oneoff") == "True":
+        service += " (one-off)"
     created, state = moment(c["Created"]), c["State"]
     times = [t for t in (moment(state["StartedAt"]), moment(state["FinishedAt"])) if t]
     if created is None or created > now + SKEW or any(t < created - SKEW or t > now + SKEW for t in times):
@@ -76,7 +82,7 @@ def judge(c, projects, now, limit, within):
     if driver != "none" and driver not in KEPT_HERE:
         return service, UNVERIFIED, "its log goes to another place, which this check cannot see"
     left = created + limit - now
-    hours = f"{(now - created) / timedelta(hours=1):.1f} h old"
+    hours = f"{(now - created) / timedelta(hours=1):.1f} h old" + ("" if state["Status"] == "running" else ", " + state["Status"])
     if state["Status"] in ("dead", "removing"):
         return service, DUE if left <= within else UNVERIFIED, f"{hours}, and Docker could not finish removing it"
     if driver == "none":
@@ -88,17 +94,19 @@ def judge(c, projects, now, limit, within):
     return service, OK, hours
 
 
-def check(projects, limit, within, clock=lambda: datetime.now(timezone.utc)):
+def check(projects, limit, within, before=(), clock=lambda: datetime.now(timezone.utc)):
     """All results, and the exit code. An overdue log counts before anything that could not be verified."""
     engine = moment(json.loads(docker("info", "--format", "{{json .SystemTime}}")))
     found, now = containers(), clock()
     if engine is None or abs(now - engine) > SKEW:
         raise Unverified("the clocks of Docker and of this program differ")
-    rows = sorted(r for r in (judge(c, projects, now, limit, within) for c in found) if r)
+    rows = [r for r in (judge(c, projects, now, limit, within) for c in found) if r]
+    others = len(found) - len(rows)
+    rows += [("previous container", DUE, "still there, with its log") for c in found if c["Id"] in before]
     seen = {(c["Config"]["Labels"] or {}).get("com.docker.compose.project") for c in found}
     missing = [p for p in projects if p not in seen]
     codes = {r[1] for r in rows} | ({UNVERIFIED} if missing else set())
-    return rows, missing, DUE if DUE in codes else UNVERIFIED if UNVERIFIED in codes else OK
+    return sorted(rows), others, missing, DUE if DUE in codes else UNVERIFIED if UNVERIFIED in codes else OK
 
 
 def hours(text):
@@ -108,14 +116,35 @@ def hours(text):
     return timedelta(hours=n)
 
 
+def previous(path):
+    """The IDs that --list wrote. Anything else would prove nothing."""
+    try:
+        with open(path) as f:
+            ids = f.read().split()
+    except (OSError, UnicodeDecodeError):
+        raise Unverified("the list of previous containers cannot be read") from None
+    if not ids or not all(re.fullmatch("[0-9a-f]{64}", i) for i in ids):
+        raise Unverified("the list of previous containers is empty or damaged")
+    return set(ids)
+
+
 def main(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--project", action="append", help="Compose project, can be repeated (flowwatch-private)")
     p.add_argument("--limit", type=hours, default=hours(MAX), help=f"longest age in hours, at most {MAX}")
     p.add_argument("--within", type=hours, default=hours(48), help="fail this many hours before the limit (48)")
+    both = p.add_mutually_exclusive_group()
+    both.add_argument("--list", action="store_true", help="only print the IDs of the containers, for --gone")
+    both.add_argument("--gone", metavar="FILE", help="also check that none of the containers in this list is left")
     a = p.parse_args(argv)
+    projects = a.project or ["flowwatch-private"]
     try:
-        rows, missing, code = check(a.project or ["flowwatch-private"], a.limit, a.within)
+        if a.list:
+            ids = [c["Id"] for c in containers() if (c["Config"]["Labels"] or {}).get("com.docker.compose.project") in projects]
+            print("\n".join(ids))
+            return OK if ids else UNVERIFIED
+        before = previous(a.gone) if a.gone else ()
+        rows, others, missing, code = check(projects, a.limit, a.within, before)
     except Unverified as e:
         print(f"NOT VERIFIED: {e}.")
         return UNVERIFIED
@@ -126,8 +155,11 @@ def main(argv):
         print(f"{('ok', 'DUE', 'NOT VERIFIED')[c]:12} {service}: {text}")
     for name in missing:
         print(f"{'NOT VERIFIED':12} project {name}: no containers. Is the name right?")
-    print(("VERIFIED", "DUE: recreate the containers now, then check again", "NOT VERIFIED")[code] + f". {len(rows)} containers.")
-    print(NOT_COVERED)
+    if before:
+        print(f"{len(before)} previous containers were looked for.")
+    print(f"{others} other containers on this Docker engine were not checked.")
+    print("Docker's logs: " + ("VERIFIED", "DUE. Replace the containers in time, or stop them", "NOT VERIFIED")[code] + ".")
+    print(BLOCKED)
     return code
 
 
