@@ -234,8 +234,13 @@ class Stack:
 
     def enable(self):
         self.dc("run", "--rm", "-T", "enable")
+        done = int(time.time())
         # A second of grace for the restart delay. After many refused starts Docker waits up to a minute.
-        return until(lambda: self.inspect("writer")["State"]["Health"]["Status"] == "healthy", 75, .5)
+        healthy = until(lambda: self.inspect("writer")["State"]["Health"]["Status"] == "healthy", 75, .5)
+        # Packets carry whole seconds, and the writer refuses what was observed before storage was enabled.
+        if not until(lambda: int(time.time()) > done, 3, .02):
+            raise RuntimeError("the clock did not reach the second after enable")
+        return healthy
 
     def disable(self):
         return self.dc("run", "--rm", "-T", "disable")
