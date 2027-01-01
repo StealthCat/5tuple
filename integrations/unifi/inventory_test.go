@@ -441,10 +441,10 @@ func TestFailures(t *testing.T) {
 		"old path":      {404, "", "", Schema, firstWait, false},
 		"not JSON":      {200, "", "<html>", Schema, firstWait, false},
 		"old envelope":  {200, "", `{"meta":{"rc":"ok"},"data":[]}`, Schema, firstWait, false},
-		"wrong type":    {200, "", `{"offset":"0","limit":200,"count":0,"totalCount":0,"data":[]}`, Schema, firstWait, false},
-		"wrong offset":  {200, "", `{"offset":200,"limit":200,"count":0,"totalCount":0,"data":[]}`, Schema, firstWait, false},
-		"wrong count":   {200, "", `{"offset":0,"limit":200,"count":9,"totalCount":9,"data":[]}`, Schema, firstWait, false},
-		"huge list":     {200, "", `{"offset":0,"limit":200,"count":0,"totalCount":5001,"data":[]}`, TooLarge, firstWait, false},
+		"wrong type":    {200, "", `{"offset":"0","limit":25,"count":0,"totalCount":0,"data":[]}`, Schema, firstWait, false},
+		"wrong offset":  {200, "", `{"offset":200,"limit":25,"count":0,"totalCount":0,"data":[]}`, Schema, firstWait, false},
+		"wrong count":   {200, "", `{"offset":0,"limit":25,"count":9,"totalCount":9,"data":[]}`, Schema, firstWait, false},
+		"huge list":     {200, "", `{"offset":0,"limit":25,"count":0,"totalCount":5001,"data":[]}`, TooLarge, firstWait, false},
 		"huge body":     {200, "", strings.Repeat(" ", maxBody+1), TooLarge, firstWait, false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -690,19 +690,44 @@ func TestConcurrentCallersShareOneRead(t *testing.T) {
 	}
 }
 
+// Clients, networks and devices share one budget. If it is not enough, nothing is concluded.
 func TestBudget(t *testing.T) {
-	k := start36(t)
-	k.clients, k.networks = nil, nil
-	for i := range maxClients {
-		k.clients = append(k.clients, wired(10000+i, "c", "", 901))
-	}
-	for i := range maxNetworks {
-		k.network(2000+i, i+2, "n", "")
-	}
-	v := k.inventory()
-	want(t, k.at(v, "192.0.2.10", 0), None)
-	if v.Health().Reason != OK || k.count() != 77 || k.count() > maxRequests {
-		t.Error(v.Health().Reason, k.count())
+	const others = 4 // networks, two details and devices
+	for name, x := range map[string]struct {
+		pages, extra int // full pages of clients, and clients beyond them
+		slow         bool
+		requests     int
+		enough       bool
+	}{
+		"exactly enough":           {maxRequests - others, 0, true, maxRequests, true},
+		"one client too many":      {maxRequests - others, 1, true, maxRequests, false},
+		"enough for clients alone": {maxRequests, 0, false, maxRequests, true},
+		"more than can be read":    {maxRequests, 1, false, 1, false},
+	} {
+		k := start36(t)
+		v := k.inventory()
+		want(t, k.at(v, "192.0.2.10", 0), Resolved, "nas")
+		k.pass(map[bool]time.Duration{false: time.Minute, true: slow}[x.slow])
+		k.set(func() {
+			for len(k.clients) < x.pages*pageSize+x.extra {
+				k.clients = append(k.clients, wired(10000+len(k.clients), "c", "", 901))
+			}
+		})
+		n := k.count()
+		a, missing := k.at(v, "192.0.2.10", 0), k.at(v, "192.0.2.77", 0)
+		if k.count()-n != x.requests {
+			t.Errorf("%s: %d requests, want %d", name, k.count()-n, x.requests)
+		}
+		if x.enough {
+			want(t, a, Resolved, "nas")
+			want(t, missing, None)
+			continue
+		}
+		want(t, a, Unavailable)
+		want(t, missing, Unavailable)
+		if h := v.Health(); h.Reason != TooLarge || h.Whole || len(v.seen)+len(v.configs) != 0 {
+			t.Errorf("%s: %+v", name, h)
+		}
 	}
 }
 

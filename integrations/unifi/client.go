@@ -54,13 +54,15 @@ type Config struct {
 func (Config) Format(s fmt.State, _ rune) { io.WriteString(s, "unifi.Config") }
 
 const (
-	// These are our own bounds. Ubiquiti's limits for a local controller are not confirmed.
-	pageSize    = 200 // what we ask for; the controller may give smaller pages
+	// The default in Ubiquiti's reference. No larger page is confirmed. The controller may give
+	// smaller ones.
+	pageSize = 25
+	// The rest are our own bounds. Ubiquiti's limits for a local controller are not confirmed.
 	maxBody     = 4 << 20
-	maxClients  = 5000
+	maxClients  = maxRequests * pageSize // more can never be read
 	maxNetworks = 50
 	maxDevices  = 1000
-	maxRequests = 90 // for one refresh
+	maxRequests = 90 // for one whole refresh, whatever it reads
 )
 
 var uuid = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)

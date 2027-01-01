@@ -6,6 +6,8 @@ It is off by default, and nothing in 5Tuple uses it yet. Until the site owner ap
 
 > [!IMPORTANT]
 > Nothing here was tried against a real controller. The endpoints and fields below come from a copy of the Network API 11.1.61 schema in the third-party package `unifi-official-api` 3.11.1. They are **only partly confirmed** by Ubiquiti's public reference. See [what is open](#not-covered-yet).
+>
+> The exact reference for a console is in its own **Network > Integrations**. Compare it with the table below before the first use.
 
 ## What it reads
 
@@ -30,7 +32,7 @@ In that schema a client has no switch port, SSID, VLAN or network. The hardware 
 | --- | --- |
 | `resolved` | One holder and one name |
 | `conflict` | Two holders or two names at that time. For a network: equal ranges, or the flow's VLAN number disagrees. |
-| `none` | The last list was complete and did not have the address. Said for the minute after that list, never for earlier. |
+| `none` | The last list was complete, and none of the **connected** clients in it had the address. A device may still use it, for example one that the controller does not see. Said for the minute after that list, never for earlier. |
 | `unavailable` | Nobody looked then, the list had gaps, or the read failed |
 | `disabled` | A switch is off, or the address is outside the approved networks. Nothing was asked. |
 
@@ -81,7 +83,7 @@ There is one attempt and no retry loop. The next attempt comes only when someone
 | Changed path or envelope, pages that do not add up, too much data | Everything is forgotten at once, because earlier answers may have been misread too | The same |
 | Changed or unknown entry, or a field given twice | The entry is skipped. The list counts as incomplete, so a missing client proves nothing. | None |
 
-The controller may give smaller pages than the 200 entries asked for. Every page must then state the same size, and be full or the last one.
+Lists are asked for in pages of 25, the default in Ubiquiti's reference. The controller may give smaller ones. Every page must then state the same size, and be full or the last one.
 
 Only the exact spelling of a field counts. Errors are fixed text without names, addresses, keys or server responses.
 
@@ -93,9 +95,11 @@ These are this package's own bounds, not Ubiquiti's.
 | --- | --- |
 | Clients | Read at most once a minute, only when someone asks |
 | Networks and devices | Read at most every 10 minutes |
-| One refresh | 90 requests, 10 seconds, 4 MB for each answer. With pages of 25, that is enough for about 2,000 clients. Above that the read is refused. |
-| Entries | 5,000 clients, 50 networks, 1,000 devices |
+| One whole refresh | 90 requests, 10 seconds, 4 MB for each answer |
+| Entries | 2,250 clients, 50 networks, 1,000 devices |
 | Evidence, also of missing clients | 14 minutes, in memory only |
+
+Clients, networks and devices share the 90 requests, and each network needs one more for its details. So about 2,000 clients is an estimate, not a promise: many networks or smaller pages lower it. If the requests run out, the whole read is refused, and nothing is concluded from the part that was read.
 
 If the clock is set back, everything is forgotten, because its age is then unknown. `Close` stops a running request and forgets everything.
 
@@ -113,12 +117,11 @@ Hosted CI does not run this module yet, because its module list is in `.github/w
 
 ## Not covered yet
 
-The lead checked the public reference for #36. It confirms the client list with its page fields, and the basic fields of a client and a network. These points stay open:
+The lead checked the public reference for #36. It confirms the client list with its page fields, and the basic fields of a client and a network. The [public help](https://help.ui.com/hc/en-us/articles/45659771676695-Automate-Hotspot-Guest-Management) confirms the local base path, without naming a version. These points stay open:
 
-- The base path on a local controller. The public examples go through Ubiquiti's cloud connector.
-- The network and device lists in version 11.1.61. Only other versions were found.
+- The network and device lists in version 11.1.61. They are confirmed for 10.6.109.
 - The client fields `type` in a list and `uplinkDeviceId`, the address ranges of a network, and that a client has no port
 - Whether `name` is a hostname or a nickname
-- The largest page, the rate limit, and whether `Retry-After` is sent
+- A page larger than 25, the rate limit of a local controller, and whether `Retry-After` is sent
 - The role that makes a key read-only
 - A real controller, its certificate and its speed
