@@ -37,6 +37,14 @@ The shell rebuilds the fragment from these fields and discards query parameters.
 
 The demo has complete coverage and no detailed records. It never reads a file, polls a service or enables retention. The previews exercise the shared time window while the dedicated chart, table and live pages are developed separately.
 
+## Live page
+
+[live.html](live.html) is the same shell around the [live overview](../pages/overview/README.md). It asks only the service it is served from, so it can't load data when opened from disk. The offline demo above still makes no requests.
+
+- `live.js` provides the source: `start()` resolves once the service clock is known, `now()` replaces the browser clock, and `draw(view)` shows the page. Without it, `shell.js` uses the demo.
+- Investigation and collector pages are not connected yet.
+- Its checks are part of the [overview suite](../pages/overview/README.md#checks).
+
 ## Checks
 
 Run from `dashboard/shell` with Node 24. The browser check uses Playwright with Chromium available to Node. Set `FW_BROWSER` to the path of an installed Chrome executable to use it instead.
