@@ -4,6 +4,8 @@ import os
 import re
 import socket
 import time
+from collections import Counter
+from typing import NamedTuple
 
 from . import scenarios as sc
 from .contract import COUNTERS, ContractError, parse_row, parse_time, total
@@ -14,36 +16,133 @@ PORT = 2055
 SECTIONS = ("startup", "decode", "windows", "runtime", "stop")
 
 
-def sockets(pid="self", inodes=None):
-    """(udp, tcp-listen) sockets in a process's network namespace, as (hex address, port).
+class Unverified(TargetError):
+    """What was seen does not show whose sockets these are. Never to be read as `no sockets`."""
 
-    With `inodes`, only those sockets; used to single out one process.
-    """
+
+class Changed(Unverified):
+    """The target opened or closed something while it was being looked at."""
+
+
+class Sock(NamedTuple):
+    """One socket. The inode tells apart sockets that share an address and port."""
+    proto: str
+    family: int
+    addr: str  # hex, as in /proc
+    port: int
+    uid: str
+    inode: str
+    holders: int = 0  # processes of the target that hold it, if they can be seen
+
+    def same(self):
+        return self[:6]
+
+
+def unique(items):
+    """Every socket once. One identity in two places is a contradiction, whichever was read first."""
+    found = {}
+    for s in items:
+        if found.setdefault(s.inode, s) != s:
+            raise Unverified("one socket was seen in two places")
+    return list(found.values())
+
+
+def parse_table(text, proto, family):
+    """UDP sockets or TCP listeners from the text of a /proc/net file. Anything unexpected is an error."""
+    lines = text.split("\n")
+    if "local_address" not in lines[0] or lines[-1]:
+        raise Unverified(f"the {proto} table for IPv{family} is cut off")
+    end = r"([0-9A-F]{%d}):([0-9A-F]{4})" % (8 if family == 4 else 32)
+    # number, local and remote end, one of the kernel's states 01 to 0D, queues, timer, retransmits, user, timeout, inode
+    line_format = re.compile(rf"\s*\d+: {end} {end} (0[1-9A-D]) \S+ \S+ \S+\s+(\d+)\s+\d+ (\d+)(?: .*)?", re.ASCII)
+    everything, wanted = [], set()
+    for line in lines[1:-1]:
+        m = line_format.fullmatch(line)
+        if not m:
+            raise Unverified(f"the {proto} table for IPv{family} has an unreadable line")
+        addr, port, _, _, state, uid, inode = m.groups()
+        listed = proto == "udp" or state == "0A"
+        if inode != "0":  # closing TCP connections have none
+            everything.append(Sock(proto, family, addr, int(port, 16), uid, inode))
+            if listed:
+                wanted.add(inode)
+        elif listed:
+            raise Unverified(f"a {proto} socket for IPv{family} has no identity")
+    return [s for s in unique(everything) if s.inode in wanted]
+
+
+def sockets(pid="self"):
+    """All (udp, tcp-listen) sockets in a process's network namespace."""
     found = []
-    for proto, state in (("udp", None), ("tcp", "0A")):
-        items = set()
-        for fam in ("", "6"):
+    for proto in ("udp", "tcp"):
+        items = []
+        for family, name in ((4, proto), (6, proto + "6")):
             try:
-                with open(f"/proc/{pid}/net/{proto}{fam}") as f:
-                    lines = f.read().splitlines()[1:]
+                with open(f"/proc/{pid}/net/{name}") as f:
+                    items += parse_table(f.read(), proto, family)
             except FileNotFoundError:
-                continue
-            for line in lines:
-                cols = line.split()
-                addr, port = cols[1].split(":")
-                if state in (None, cols[3]) and (inodes is None or cols[9] in inodes):
-                    items.add((addr, int(port, 16)))
+                if family == 4 or not os.path.exists(f"/proc/{pid}/net/udp"):
+                    raise Unverified(f"no {proto} table") from None  # only IPv6 may be switched off
+            except OSError as e:
+                raise Unverified(f"the {proto} table cannot be read: {e.strerror}") from None
         found.append(items)
+    unique(found[0] + found[1])
     return found
 
 
-def socket_inodes(pid):
-    found = set()
-    for fd in os.listdir(f"/proc/{pid}/fd"):
+def started(pid):
+    """A process's start time, which shows that a PID still means the same process."""
+    with open(f"/proc/{pid}/stat") as f:
+        return f.read().rpartition(")")[2].split()[19]
+
+
+def held(pid):
+    """{(pid, start time): inodes of its sockets} for a process and all its children."""
+    found, todo = {}, [pid]
+    while todo:
+        pid = todo.pop()
         try:
-            found.update(re.findall(r"^socket:\[(\d+)\]$", os.readlink(f"/proc/{pid}/fd/{fd}")))
-        except FileNotFoundError:
-            pass
+            inodes = set()
+            for fd in os.listdir(f"/proc/{pid}/fd"):
+                try:
+                    inodes.update(re.findall(r"^socket:\[(\d+)\]$", os.readlink(f"/proc/{pid}/fd/{fd}")))
+                except FileNotFoundError:
+                    raise Changed("a descriptor was closed meanwhile") from None
+            for task in os.listdir(f"/proc/{pid}/task"):
+                with open(f"/proc/{pid}/task/{task}/children") as f:
+                    todo += f.read().split()
+            found[pid, started(pid)] = frozenset(inodes)
+        except (FileNotFoundError, ProcessLookupError):
+            if os.path.exists(f"/proc/{pid}/stat"):
+                raise Unverified("the children of the target cannot be listed") from None
+            raise Changed("a process of the target ended meanwhile") from None
+        except PermissionError:
+            raise Unverified("the descriptors of the target cannot be read") from None
+    return found
+
+
+def count(items):
+    """Sockets by kind, for messages. Addresses and ports stay out of them."""
+    kinds = Counter(f"{s.proto.upper()}/IPv{s.family}" for s in items)
+    return ", ".join(f"{n} {kind}" for kind, n in sorted(kinds.items()))
+
+
+def bind_problems(udp, addr, uids=None):
+    """Why these are not exactly one UDP socket at `addr`. Empty if they are."""
+    mine = [s for s in udp if (s.family, s.addr, s.port) == (4, addr, PORT)]
+    other = [s for s in udp if s not in mine]
+    found = []
+    if not mine:
+        found.append("no socket at the configured address and port")
+    if len(mine) > 1:
+        found.append(f"{len(mine)} sockets share the configured address and port")
+    if uids is not None and any(s.uid not in uids for s in mine):
+        found.append("the socket at the configured address was opened by another user")
+    if any(s.holders > 1 for s in mine):
+        found.append("several processes hold the configured socket")
+    if other:
+        wild = sum(not s.addr.strip("0") for s in other)
+        found.append(f"further sockets: {count(other)}" + (f", {wild} on a wildcard address" if wild else ""))
     return found
 
 
@@ -109,24 +208,77 @@ class Lab:
         return self.check(name, not diff, diff)
 
     def target_sockets(self):
-        """Sockets the collector opened: its own, or for a container, all new in its namespace."""
-        pid = self.t.pid()
+        """(udp, tcp-listen) sockets that the collector must answer for, and its user IDs if it is a container.
+
+        A local process and its children: every socket they hold now, whoever opened it.
+
+        A container: every socket that is new in the host's namespace. Its descriptors
+        cannot be read, so an unrelated new socket counts as well. Nothing here may excuse
+        one: a cgroup or user ID tells who opened a socket, not who holds it now. Sockets
+        from before the start are left out, so one that is handed to the collector later
+        is not seen.
+        """
         if self.t.kind == "process":
-            return sockets(pid, socket_inodes(pid))
-        return [now - then for now, then in zip(sockets(pid), self.base)]
+            pid = str(self.t.pid())
+            before, found = held(pid), sockets(pid)
+            if held(pid) != before:
+                raise Changed("the sockets of the target changed meanwhile")
+            holders = Counter(i for inodes in before.values() for i in inodes)
+            return [[s._replace(holders=holders[s.inode]) for s in items if s.inode in holders] for items in found] + [None]
+        before = self.identity()
+        found = sockets(before[1])
+        if self.identity() != before:
+            raise Unverified("the container changed meanwhile")
+        known = {s.same() for items in self.base for s in items}
+        return [[s for s in items if s.same() not in known] for items in found] + [before[-1]]
+
+    def identity(self):
+        """Which start of which container this is, and the user IDs of its main process.
+
+        Those are only used to refuse a socket, never to accept one.
+        """
+        info = self.t.inspect()
+        if info["HostConfig"]["NetworkMode"] != "host":
+            raise Unverified("the container is not in the host network")
+        pid = info["State"]["Pid"]
+        try:
+            start = started(pid)
+            with open(f"/proc/{pid}/status") as f:
+                uids = re.search(r"^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$", f.read(), re.M)
+        except OSError:
+            raise Unverified("the container has no running process") from None
+        if not uids:
+            raise Unverified("the user of the container cannot be read")
+        return info["Id"], pid, info["State"]["StartedAt"], start, uids.groups()
 
     def await_socket(self):
+        """Why the collector is not listening on UDP 2055 after 15 s, or None if it is.
+
+        This only waits. Whether the sockets are right is judged afterwards, once, without another try.
+        """
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             if not self.t.running():
-                break
+                return "it exited"
             try:
-                if any(p == PORT for _, p in self.target_sockets()[0]):
-                    return True
-            except OSError:
-                pass
+                if any(s.port == PORT for s in self.target_sockets()[0]):
+                    return None
+            except Changed:
+                pass  # still starting
+            except Unverified as e:
+                if self.t.running():
+                    return f"unverified: {e}"
             time.sleep(0.05)
-        return False
+        return "not listening after 15 s"
+
+    def socket_problems(self):
+        """(UDP, TCP) problems of one look at the sockets."""
+        try:
+            udp, tcp, uids = self.target_sockets()
+            return bind_problems(udp, hex_addr(self.bind), uids), [count(tcp)] if tcp else []
+        except (Unverified, OSError) as e:
+            why = f"unverified: {e if isinstance(e, Unverified) else e.strerror}"
+            return [why], [why]
 
     # -- sections -----------------------------------------------------------
     def startup(self):
@@ -177,18 +329,20 @@ class Lab:
         self.check("windows: end time is current", abs(time.time() - ends[-1]) <= self.interval + 2, ends[-1])
 
     def runtime(self):
-        new, extra = self.target_sockets()
-        self.check("runtime: binds only the configured address on UDP 2055",
-                   new == {(hex_addr(self.bind), PORT)}, f"new UDP sockets {sorted(new)}")
+        udp, tcp = self.socket_problems()
+        self.check("runtime: binds only the configured address on UDP 2055", not udp, "; ".join(udp))
         ports = []
         if self.t.kind == "compose":
             info = self.t.inspect()
             ports = [k for k, v in (info["NetworkSettings"].get("Ports") or {}).items() if v and "tcp" in k]
-        self.check("runtime: no web or other TCP listener", not extra and not ports, f"{sorted(extra)} {ports}")
+        self.check("runtime: no web or other TCP listener", not tcp and not ports,
+                   "; ".join(tcp + [f"{len(ports)} published ports"] * bool(ports)))
 
         if self.t.kind == "compose":
-            with open(f"/proc/{self.t.pid()}/status") as f:
-                uids = re.search(r"^Uid:\s+(.*)$", f.read(), re.M).group(1).split()
+            try:
+                uids = self.identity()[-1]
+            except Unverified:
+                uids = "0"  # unknown, so not shown to be unprivileged
             host = info["HostConfig"]
             self.check("runtime: non-root and unprivileged",
                        "0" not in uids and not host["Privileged"], f"uids {uids}, privileged {host['Privileged']}")
@@ -229,16 +383,21 @@ class Lab:
                 return
             code, took = self.t.stop()
         self.check("stop: exits 0 on SIGTERM within 10 s", code == 0 and took < 10, f"exit {code} after {took:.1f}s")
-        self.check("stop: UDP socket is released", self.port_free(), "address still in use")
+        if not self.check("stop: UDP socket is released", self.clear(), "UDP port 2055 is still in use"):
+            return  # the guard from before the first start holds for this one too
         self.t.start()
-        if not self.check("restart: collector comes back", self.await_socket(), "not listening after 15 s"):
+        why = self.await_socket()
+        if not self.check("restart: collector comes back", why is None, why):
             return
+        udp, tcp = self.socket_problems()
+        self.check("restart: binds only the configured address on UDP 2055", not udp, "; ".join(udp))
+        self.check("restart: no TCP listener", not tcp, "; ".join(tcp))
         self.exchange("restart: template cache starts empty, then recovers", [
             (sc.OK, message(220, sc.v4_data(1))),
             (sc.OK, message(220, sc.v4_template(), sc.v4_data(2))),
         ], dict(datagrams=2, missing_template=1, templates=1, records=1, ipv4=1, octets=2))
         code, _ = self.t.stop()
-        self.check("restart: second stop is clean too", code == 0 and self.port_free(), f"exit {code}")
+        self.check("restart: second stop is clean too", code == 0 and self.clear(), f"exit {code}, or UDP port 2055 still in use")
 
     def output(self):
         """Whole-run checks over everything the collector wrote."""
@@ -274,8 +433,12 @@ class Lab:
         except OSError:
             return False
 
+    def clear(self):
+        """Nobody uses UDP 2055: on any address, or only on ours if self-tests share the host."""
+        return not (self.exclusive and any(s.port == PORT for s in sockets()[0])) and self.port_free()
+
     def run(self):
-        if self.exclusive and any(p == PORT for _, p in sockets()[0]) or not self.port_free():
+        if not self.clear():
             raise TargetError("UDP port 2055 is already in use; refusing to run on this host")
         try:
             for who, addr in ((sc.OK, self.exporter), (sc.WRONG, self.stranger)):
@@ -286,8 +449,9 @@ class Lab:
                 self.startup()
             self.base = sockets()
             self.t.start()
-            if self.check("startup: listens with valid settings", self.await_socket(),
-                          self.t.logs()[1].decode(errors="replace")[-500:] or "not listening after 15 s"):
+            why = self.await_socket()
+            if self.check("startup: listens with valid settings", why is None,
+                          f"{why}\n{self.t.logs()[1].decode(errors='replace')[-500:]}".strip()):
                 for name in ("decode", "windows", "runtime", "stop"):
                     if name in self.sections:
                         getattr(self, name)()
@@ -296,5 +460,5 @@ class Lab:
             for s in self.senders.values():
                 s.close()
             left = self.t.cleanup()
-        self.check("cleanup: nothing left behind", not left and self.port_free(), left or "port still in use")
+        self.check("cleanup: nothing left behind", not left and self.clear(), left or "port still in use")
         return self.results

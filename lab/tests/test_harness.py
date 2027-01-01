@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 from concurrent.futures import ThreadPoolExecutor
 
 from flowlab import contract, ipfix as x, scenarios as sc
-from flowlab.checks import SECTIONS, Lab, addresses
+from flowlab.checks import SECTIONS, Lab, Sock, addresses
 from flowlab.targets import ProcessTarget
 from stub import collector
 
@@ -152,9 +152,10 @@ class BindSafety(unittest.TestCase):
         target = Mock(kind="process")
         target.logs.return_value = (b"", b"")
         for address, expected in (("0100007F", "PASS"), ("00000000", "FAIL"), ("0" * 32, "FAIL")):
+            found = Sock("udp", 4 if len(address) == 8 else 6, address, 2055, "0", "1", 1)
             with self.subTest(address=address):
                 lab = Lab(target, 2, say=lambda _: None)
-                with patch.object(lab, "target_sockets", return_value=({(address, 2055)}, set())), \
+                with patch.object(lab, "target_sockets", return_value=([found], [], None)), \
                         patch.object(lab, "exchange"):
                     lab.runtime()
                 self.assertEqual([r["status"] for r in lab.results
