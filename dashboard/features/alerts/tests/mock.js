@@ -10,6 +10,7 @@ const AlertMock = (() => {
     const no = kind => ({ ok: false, kind, retryAfter: null });
     const ok = () => ({ ok: true, data: {} });
     const log = (action, result, reason, target = '') => audit.push({ at_utc: iso(now), actor: actor(), action, result, reason, target });
+    const halted = () => data.evaluation.state !== 'running' && !['state_unwritable', 'history_unavailable'].includes(data.evaluation.reason);
     const admin = () => state.role === 'admin';
 
     // Permission first, before the body is looked at. A denial never says whether the target exists.
@@ -29,7 +30,7 @@ const AlertMock = (() => {
     return {
       audit, state, data,
       at: () => now, set: t => { now = t; },
-      alerts: signal => gate('alerts', signal, () => ({ ok: true, data: { now_utc: iso(now), evaluated_through_utc: data.evaluated_through_utc, can: { triage: admin(), rules: admin() }, rules: data.rules, incidents: data.incidents } })),
+      alerts: signal => gate('alerts', signal, () => ({ ok: true, data: { now_utc: iso(now), evaluated_through_utc: data.evaluated_through_utc, evaluation: data.evaluation, can: { triage: admin() && !halted(), rules: admin() && !halted() }, rules: data.rules, incidents: data.incidents } })),
       act: (body, signal) => gate('act', signal, () => {
         // Input never reaches the audit log, so an unknown action gets a fixed name.
         const name = ['acknowledge', 'snooze', 'unsnooze'].includes(body.action) ? body.action : 'act';

@@ -149,7 +149,14 @@ jobs:
       matrix:
         include:
           - module: api
-            required: TestIdleExpiry TestRevocation TestSignOutRace TestRoles TestRun
+            required: >-
+              TestIdleExpiry TestRevocation TestSignOutRace TestRoles TestRun
+              TestFromWindowToAudit TestRolesAndOrigin TestSessionEndsDuringAPreview
+              TestSessionOrAccountsLostDuringAList TestPreviewReadsNothingAfterASlowBody
+              TestRoleAndSessionLostDuringAnAction TestTwoAdministratorsAtOnce
+              TestLivePage TestPreviewFromSummaryHistory
+              TestFeedAcrossRestarts TestStateFile TestUnusableStateSuspends
+              TestAlertRoutes TestAlertsAndOverviewDoNotBlockEachOther
           - module: contracts/api
             required: TestExamples TestResponsesRejected TestRequests
           - module: mocks/api
@@ -211,6 +218,17 @@ jobs:
       - name: Vet
         working-directory: ${{ matrix.module }}
         run: go vet ./...
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: matrix.module == 'api'
+        with:
+          node-version: 24.24.0
+      - name: Install Chromium for the alert session test
+        if: matrix.module == 'api'
+        env:
+          PLAYWRIGHT_VERSION: 1.63.0
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --no-audit --no-fund "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
       - name: Verify ClickHouse storage module and require pinned Docker image
         if: matrix.module == 'services/writer'
         working-directory: storage/clickhouse
@@ -230,6 +248,9 @@ jobs:
           REQUIRED: ${{ matrix.required }}
         run: |
           flags=()
+          if [[ "${{ matrix.module }}" == api ]]; then
+            export NODE_PATH="$RUNNER_TEMP/pw/node_modules" ALERTS_BROWSER=1
+          fi
           if [[ "${{ matrix.module }}" == services/writer ]]; then
             export FLOWWATCH_INTEGRATION=1
             flags=(-parallel=2 -skip '^TestMeasure$')

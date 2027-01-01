@@ -82,12 +82,19 @@ type can struct {
 	Rules  bool `json:"rules"`
 }
 
+type evaluation struct {
+	State  string  `json:"state"` // running or suspended
+	Reason *string `json:"reason"`
+}
+
 type listBody struct {
-	Now       *string        `json:"now_utc"`
-	Through   *string        `json:"evaluated_through_utc"`
-	Can       can            `json:"can"`
-	Rules     []ruleBody     `json:"rules"`
-	Incidents []incidentBody `json:"incidents"`
+	Now     *string `json:"now_utc"`
+	Through *string `json:"evaluated_through_utc"`
+	// Evaluation says whether the rules are being judged at all.
+	Evaluation evaluation     `json:"evaluation"`
+	Can        can            `json:"can"`
+	Rules      []ruleBody     `json:"rules"`
+	Incidents  []incidentBody `json:"incidents"`
 }
 
 func stamp(t time.Time) *string {
@@ -120,9 +127,22 @@ func evidence(x step) *evidenceBody {
 
 // list must be called with the lock held.
 func (s *Service) list(now time.Time, admin bool) listBody {
-	out := listBody{Now: stamp(now), Through: stamp(s.through), Can: can{admin, admin}, Rules: []ruleBody{}, Incidents: []incidentBody{}}
+	halted := s.cfg.Suspended + s.halted // never both
+	may := admin && halted == ""         // nothing can be changed without a state
+	out := listBody{Now: stamp(now), Through: stamp(s.through), Evaluation: evaluation{State: "running"}, Can: can{may, may}, Rules: []ruleBody{}, Incidents: []incidentBody{}}
+	why := halted
+	if why == "" {
+		why = s.trouble
+	}
+	if why != "" {
+		out.Evaluation = evaluation{"suspended", &why}
+	}
 	for _, r := range s.rules {
-		out.Rules = append(out.Rules, ruleBody{r.ID, r.Source, r.Kind, r.Severity, r.eval.Phase, r.eval.Reason, r.revision, stamp(r.lastInput), stamp(r.quiet), r.quietRev, limits(r.eval.Policy)})
+		reason, p := r.eval.Reason, r.eval.Policy
+		if r.confirm {
+			reason, p = "limits need confirmation", policy(r.Kind, r.Threshold, r.Hold)
+		}
+		out.Rules = append(out.Rules, ruleBody{r.ID, r.Source, r.Kind, r.Severity, r.eval.Phase, reason, r.revision, stamp(r.lastInput), stamp(r.quiet), r.quietRev, limits(p)})
 		for _, i := range r.incidents {
 			b := incidentBody{i.id, r.ID, r.Source, r.Kind, r.Severity, i.phase, i.revision, stamp(i.started), stamp(i.opened), stamp(i.ended), stamp(i.snoozed), limits(i.policy), []stepBody{}}
 			for _, x := range i.steps {
@@ -241,13 +261,21 @@ func (s *Service) write(w http.ResponseWriter, r *http.Request, action, target s
 	s.mu.Lock()
 	actor, denied := s.cfg.Access.Manage(r.Context())
 	err := bad
+	if denied == nil && err == nil && s.cfg.Suspended+s.halted != "" {
+		err = errSuspended
+	}
 	if denied == nil && err == nil {
 		now := s.cfg.Now()
 		for _, x := range s.rules {
 			x.wake(now)
 		}
 		s.expire(now)
-		err = apply(now)
+		var back []byte
+		if back, err = s.before(); err != nil {
+			err = errUnsaved
+		} else if err = apply(now); err == nil {
+			err = s.commit(back, now)
+		}
 	}
 	s.mu.Unlock()
 	if denied != nil {
@@ -264,6 +292,10 @@ func (s *Service) write(w http.ResponseWriter, r *http.Request, action, target s
 			target = "" // the ID may have matched nothing
 		}
 		s.audit(actor, action, "refused", string(no), target)
+		if no == errUnsaved || no == errSuspended || no == errUnconfirmed {
+			fail(w, http.StatusServiceUnavailable, "unavailable")
+			return
+		}
 		fail(w, code, string(no))
 		return
 	}
@@ -396,6 +428,9 @@ func (s *Service) servePreview(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		fail(w, http.StatusGatewayTimeout, "timeout")
+	case errors.Is(err, ErrBusy):
+		w.Header().Set("Retry-After", "1")
+		fail(w, http.StatusTooManyRequests, "too_many_requests")
 	case err != nil:
 		fail(w, http.StatusServiceUnavailable, "unavailable")
 	default:

@@ -30,6 +30,8 @@ type Config struct {
 	SummaryRetention time.Duration
 	Detail           *ClickHouse // nil keeps detail switched off
 	Timeout          time.Duration
+	// Routes adds private routes behind the same sign-in. Each handler checks its own permission.
+	Routes []func(*http.ServeMux)
 }
 
 type service struct {
@@ -96,6 +98,9 @@ func New(cfg Config) (http.Handler, error) {
 			return nil, errors.New("unexpected permission")
 		}
 		mux.HandleFunc(op.Method+" "+op.Path, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, op, perm) })
+	}
+	for _, add := range cfg.Routes {
+		add(mux)
 	}
 	return cfg.Auth.Protect(mux), nil
 }
