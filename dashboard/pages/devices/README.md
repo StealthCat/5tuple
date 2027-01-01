@@ -40,6 +40,8 @@ Addresses are never joined, even if they share a name. That includes the IPv4 an
 
 ## Use it in a shell
 
+**Devices** in the [live shell](../../shell/README.md#live-page) uses this page ([desktop](screenshots/shell-desktop.png), [phone](screenshots/shell-phone.png)). `shell/live.js` connects it to the shared clock, selection, session and time range.
+
 `FlowDevices.create(host, { api, session: { status, now }, handoff, investigate, links })` returns `draw(view)` and `leave()`. `handoff` is the shell's [FlowHandoff](../../read-api/handoff.js). Its `device` is the open address. `investigate` opens the flow explorer, like `FlowLive.investigate`. Addresses, names and filters stay in memory. They never reach the URL, the title, browser storage or the console.
 
 ## Checks
@@ -51,4 +53,4 @@ node --test pages/devices/tests/model.test.js
 node --require ./tests/offline.js pages/devices/tests/browser.js
 ```
 
-Add `--update` to the second command to write the screenshots. All data is synthetic. [preview.html](preview.html) stands in for the shell.
+Add `--update` to the second command to write the screenshots. All data is synthetic. [preview.html](preview.html) stands in for the shell. `tests/shell.js` is part of the same run and opens the real live shell with a made-up service: navigation, exact ranges, the keyboard, disabled and unavailable names, and sign-out.

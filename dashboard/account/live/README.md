@@ -24,7 +24,7 @@ Serve `dashboard/` and `/api/` from one HTTPS origin. Pass `Origin` and `Sec-Fet
 
 ## In the live shell
 
-`shell/live.js` connects this page to the overview, the investigation, the alerts and the collector page.
+`shell/live.js` connects this page to the overview, the investigation, the devices, the alerts and the collector page.
 
 - **Links:** "Account" in the header, and "Sign in" wherever a page reports an ended session. The offline demo has neither.
 - **Another tab signs in or out:** the shell at once hides its pages, closes dialogs, forgets the private selection, stops its requests and then reloads. Late answers and Back bring nothing back.
