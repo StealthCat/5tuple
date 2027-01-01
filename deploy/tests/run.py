@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -86,6 +87,7 @@ class Checks:
 class Stack:
     def __init__(self, number, detail, checks):
         self.project, self.detail, self.checks, self.sent = f"fwtest{number}", detail, checks, 0
+        self.made = detail  # scenarios change detail for a while, but teardown needs every file that made something
         self.bind, self.port = f"127.0.{number}.1", 18440 + number
         self.origin = f"https://127.0.0.1:{self.port}"
         self.dir = tempfile.mkdtemp(prefix="fwtest-")
@@ -130,6 +132,9 @@ class Stack:
 
     def volumes(self):
         return set(sh("docker", "volume", "ls", "-q", "--filter", f"label=com.docker.compose.project={self.project}").stdout.split())
+
+    def networks(self):
+        return set(sh("docker", "network", "ls", "--filter", f"label=com.docker.compose.project={self.project}", "--format", "{{.Name}}").stdout.split())
 
     def logs(self, *services):
         r = self.dc("logs", "--no-color", "--no-log-prefix", *services)
@@ -259,10 +264,25 @@ class Stack:
         self.dc("up", "-d", "--wait", *args)
 
     def close(self):
-        self.dc("--profile", "tools", "down", "-v", "--remove-orphans", "-t", "3", ok=False)
-        left = self.services() | self.volumes()
-        self.checks.same("teardown leaves no container or volume", left, set())
-        shutil.rmtree(self.dir)
+        """One verdict and no exception, which would hide what stopped the scenario. What cannot be listed does not count as gone."""
+        wrong = []
+
+        def attempt(what, work):
+            try:
+                return work()
+            except Exception as e:
+                wrong.append(f"{what} unverified: {type(e).__name__}: {str(e).partition(chr(10))[0]}")
+
+        down = ("--profile", "tools", "down", "-v", "--remove-orphans", "-t", "3")
+        code = attempt("down", lambda: self.dc(*down, detail=self.made, ok=False, phase="teardown").returncode)
+        if code:
+            wrong.append(f"down: exit {code}")
+        for what, work in (("containers", self.services), ("volumes", self.volumes), ("networks", self.networks)):
+            left = attempt(what, work)
+            if left:
+                wrong.append(f"{what} left: {' '.join(sorted(left))}")
+        attempt("temporary directory", lambda: shutil.rmtree(self.dir))
+        self.checks.same("teardown leaves no container, volume or network", wrong, [])
 
 
 def span(rows):
@@ -274,27 +294,40 @@ def merged(stack, detail):
     return json.loads(stack.dc("--profile", "tools", "config", "--format", "json", detail=detail).stdout)
 
 
+def helpers():
+    """cat and sleep for the stand-in below, which has no path to look them up. Quoted for the shell."""
+    if os.pathsep in tempfile.gettempdir():
+        raise RuntimeError(f"the temporary directory has a {os.pathsep} in its name, which would split the stand-in's PATH")
+    found = [shutil.which(x) for x in ("cat", "sleep")]
+    if not all(x and os.path.isabs(x) for x in found):
+        raise RuntimeError("cat and sleep must be in absolute directories of PATH")
+    return [shlex.quote(x) for x in found]
+
+
 def intercepted(c):
-    """Stack.sql itself, with a made-up password and a stand-in for docker that repeats its input and then fails."""
-    for end, want in (("exit 3", "database query: exit 3"), ("exec sleep 9", "database query: not done after 1 s")):
+    """Stack.sql itself, with a made-up password and a stand-in for docker that repeats its input and then fails.
+
+    Runs before other scenarios start processes, which could hold the new script open for a moment. Linux then refuses to run it.
+    The path holds nothing else, so that no real docker can take its place."""
+    cat, sleep = helpers()
+    for end, want in (("exit 3", "database query: exit 3"), (f"exec {sleep} 9", "database query: not done after 1 s")):
         with tempfile.TemporaryDirectory(prefix="fwtest-") as d:
             marker, out, s = os.urandom(16).hex(), io.StringIO(), Stack.__new__(Stack)
             os.mkdir(d + "/secrets")
             with open(d + "/secrets/probe", "w") as f:
                 f.write(marker + "\n")
             with open(d + "/docker", "w") as f:
-                f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > {d}/args\ncat > {d}/input\ncat {d}/input\ncat {d}/input >&2\n{end}\n')
+                f.write(f'#!/bin/sh\ncd {shlex.quote(d)} || exit\nprintf "%s\\n" "$@" > args\n{cat} > input\n{cat} input\n{cat} input >&2\n{end}\n')
             os.chmod(d + "/docker", 0o700)
-            s.dir, s.project, s.detail, s.env = d, "fwtest0", True, {"PATH": d + ":" + os.environ["PATH"]}
+            s.dir, s.project, s.detail, s.env = d, "fwtest0", True, {"PATH": d}
             Checks("x", out).guard(lambda: s.sql("probe", "probe", "SELECT 1", timeout=1))
-            text, (args, given) = out.getvalue(), [open(f"{d}/{x}").read() for x in ("args", "input")]
+            text, (args, given) = out.getvalue(), [open(f"{d}/{x}").read() if os.path.exists(f"{d}/{x}") else "" for x in ("args", "input")]
             c.same(f"a database password goes to standard input only, and a failure says just '{want}'",
                    (marker in given, "SELECT 1" in args, marker in args, marker in text, text.strip().endswith("stopped by RuntimeError: " + want)), (True, True, False, False, True))
 
 
 def settings(c, _):
     """The files themselves, and settings that must stop everything before it starts."""
-    intercepted(c)
     s = Stack(5, True, c)
     try:
         for detail in (False, True):
@@ -375,6 +408,8 @@ def settings(c, _):
             c.true("with UDP 2055 in use, up --wait fails", s.dc("up", "-d", "--wait", ok=False).returncode != 0)
             time.sleep(2)
             c.same("and the collector is not healthy", s.inspect("collector")["State"]["Health"]["Status"] == "healthy", False)
+        # Docker waits longer and longer before it starts the collector again. Until then it counts as unhealthy, and --wait gives up at once.
+        s.dc("stop", "collector")
         s.up()
         c.same("with the port free it works", s.inspect("collector")["State"]["Health"]["Status"], "healthy")
         before = s.running()
@@ -487,6 +522,13 @@ def browser(c, s):
     if not BROWSER:
         c.skip("browser journey, needs --browser")
         return
+    # A Docker network that comes or goes makes Chromium drop its requests (net::ERR_NETWORK_CHANGED). So the two journeys come last, one after
+    # the other: summary when detail has come this far and the rest has ended, detail when summary has ended too.
+    if s.detail:
+        QUIET[c.name].set()
+    for name, quiet in QUIET.items():
+        if name != c.name:
+            quiet.wait()
     time.sleep(61 - time.time() % 60)  # the page shows whole minutes that are over
     r = sh("node", HERE + "/browser.js", s.origin, "detail" if s.detail else "summary", str(s.sent), s.name("api"), ok=False)
     print(r.stdout + r.stderr, end="")
@@ -836,7 +878,7 @@ SCENARIOS = {"settings": (settings, 0), "summary": (summary, 1), "detail": (deta
 
 
 def main():
-    global TAG, BROWSER
+    global TAG, BROWSER, QUIET
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("scenario", nargs="*", help="default: all, side by side")
     p.add_argument("--build", action="store_true", help="build the images first")
@@ -847,29 +889,41 @@ def main():
     chosen = a.scenario or list(SCENARIOS)
     if set(chosen) - set(SCENARIOS):
         p.error("unknown scenario")
+    if len(set(chosen)) < len(chosen):
+        p.error("a scenario is named twice")  # both would use the same project
+    if "settings" in chosen:
+        try:
+            helpers()
+        except RuntimeError as e:
+            p.error(str(e))
     TAG, BROWSER = os.environ.get("FLOWWATCH_TAG", "local"), a.browser
     if a.build:
         s = Stack(9, True, Checks("build"))
         proxy = [f"--build-arg=GOPROXY={os.environ['GOPROXY']}"] if os.environ.get("GOPROXY") else []
         s.dc("--profile", "tools", "build", *proxy)
         shutil.rmtree(s.dir)
-    results = []
+    QUIET = {name: threading.Event() for name in chosen}  # set once a scenario leaves Docker alone
+    results = {name: Checks(name) for name in chosen}
+    if "settings" in chosen:
+        results["settings"].guard(lambda: intercepted(results["settings"]))
 
     def one(name):
-        c = Checks(name)
-        results.append(c)
-        c.guard(lambda: SCENARIOS[name][0](c, SCENARIOS[name][1]))
+        c = results[name]
+        try:
+            c.guard(lambda: SCENARIOS[name][0](c, SCENARIOS[name][1]))
+        finally:
+            QUIET[name].set()
     threads = [threading.Thread(target=one, args=(x,)) for x in chosen]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    for c in results:
+    for c in results.values():
         print(f"{c.name}: {c.count - c.failed} of {c.count} checks passed" + "".join(f"; NOT RUN: {x}" for x in c.skipped))
     for name in SCENARIOS:
         if name not in chosen:
             print(f"{name}: NOT RUN")
-    sys.exit(any(c.failed for c in results))
+    sys.exit(any(c.failed for c in results.values()))
 
 
 if __name__ == "__main__":
