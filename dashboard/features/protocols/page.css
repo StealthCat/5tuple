@@ -1,0 +1,17 @@
+/* Protocols page. Colors come only from ui/tokens.css. */
+.pp-columns, .pp-ends { display: grid; gap: var(--fw-gap); grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); align-items: start; }
+.pp-measure { max-width: 220px; }
+.pp-list { margin: 8px 0; padding: 0; list-style: none; }
+.pp-line, .pp-rest { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; width: 100%; min-height: var(--fw-target); padding: 7px 6px; border: 0; border-top: 1px solid var(--fw-rule); color: inherit; background: none; font: inherit; font-size: var(--fw-size-body); text-align: left; box-sizing: border-box; }
+.pp-line { cursor: pointer; }
+.pp-line:hover, .pp-line[aria-pressed="true"] { background: var(--fw-soft); }
+.pp-line[aria-pressed="true"] .pp-name { text-decoration: underline; text-underline-offset: 4px; }
+.pp-name { display: flex; flex-wrap: wrap; gap: 0 8px; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.pp-name .fw-muted { font-weight: 400; }
+.pp-value { display: flex; gap: 10px; font-variant-numeric: tabular-nums; }
+.pp-bar { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: linear-gradient(var(--fw-observed), var(--fw-observed)) 0 / max(2px, var(--pp-share)) 100% no-repeat, var(--fw-soft); }
+.pp-proof { margin: 0 0 16px; padding: 0; list-style: none; display: grid; gap: 8px; }
+.pp-proof li { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; align-items: baseline; }
+.pp-proof .fw-badge { justify-self: start; }
+.pp-open { margin-top: 12px; }
+@media (forced-colors: active) { .pp-bar { forced-color-adjust: none; } }
