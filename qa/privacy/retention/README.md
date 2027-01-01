@@ -15,25 +15,27 @@ It needs the same programs as [`deploy/tests/run.py`](../../../deploy/tests/run.
 | `second` | One summary window in the second it expires, while cleanup is stopped |
 | `detail` | A shorter and then longer retention of flow records, also after a database restart, while cleanup is stopped. With `--hour` also the end of an hour, when records really expire |
 
-Exit code 1 means that a check failed. 2 means that only known gaps were seen, and 0 neither.
+**Exit code 1** means that a check failed. **2** means that no check failed, but unsafe results with a ticket are still there. 0 means neither. Code 2 is not a pass.
 
-## Known gaps
+## Unsafe results that are still open
 
-The checks print `GAP` for these and never count them as passed. If one is closed, its check fails until someone turns it into a normal one.
+These are confirmed and block a release. The checks print `DEFECT` for the product and `UNMET` for the recovery procedure, which does not exist yet, each with what was observed and what is required. They are never counted as passed.
 
-| What happens | What an operator can do until then |
-|---|---|
-| `disable` fails while the database is away. It says so, but details are readable again when the database returns | Run `disable` again once the database is back, and check that it works. Keep the API stopped until then |
-| If an older accounts file is put back while the API runs, a deleted admin's old session works again | Stop the API first. Never back up this file |
-| The older file also lets that admin sign in with the old password | Check the list of accounts before others may connect |
-| A restored summary history shows windows past the configured retention if the API starts without the history service | Start the restored stack as documented, with plain `up` |
-| A backup from before a shorter retention brings back what was deleted since, if it is restored with a longer one | Restore with the shortest retention used since the backup, or delete older backups when you shorten it |
-| After `enable` with another `FLOWWATCH_RAW_HOURS`, the status still reports the old value | Recreate the API as well: `docker compose up -d` |
+Only exactly the observed result counts as the known one. An error, a timeout or any other answer is a failure. The required result also fails, with a message to make it a normal check, so the change that fixes a ticket must do that here.
+
+| Ticket | Observed | Required | What an operator can do until then |
+|---|---|---|---|
+| [#171](https://github.com/StealthCat/5tuple/issues/171) | `disable` fails while the database is away, and says so. Details are readable when it returns | No details | Stop the API. Run `disable` again once the database is back, and check that it works |
+| [#172](https://github.com/StealthCat/5tuple/issues/172) | An older accounts file is put back while the API runs. A deleted admin's session works again | 401 | Never put an older accounts file back |
+| [#173](https://github.com/StealthCat/5tuple/issues/173) | The API starts on a restored history without the history service. Windows past the configured retention are readable | Only windows within it, or a refusal | Start the stack as documented, with plain `up` |
+| [#173](https://github.com/StealthCat/5tuple/issues/173) | After `enable` with a shorter `FLOWWATCH_RAW_HOURS`, the status reports the old value | The value in force | Recreate the API as well: `docker compose up -d` |
+| [#45](https://github.com/StealthCat/5tuple/issues/45) | A backup from before a shorter retention is restored with a longer one. Windows deleted since are readable | Only the others | Do not open a restored stack |
+| [#45](https://github.com/StealthCat/5tuple/issues/45) | A deleted admin can sign in with an older accounts file | 401 | Never restore accounts. Start with a new first account |
 
 ## Not covered
 
 - The general role matrix, browsers, and alerts. Others in #44 check those.
-- Backup, restore and migration of the database, and encrypted backups: #45.
+- Backup, restore and migration of the database, encrypted backups, and replaying withdrawals after a restore: #45.
 - Expiry of hourly and daily totals, sessions that end by time, a wrong clock, a full disk, and a host restart.
 - Deletion from disk blocks or snapshots. The checks read files, not the disk below them.
-- Age of logs. The stack limits them by size only, while the [privacy rules](../../../docs/architecture/privacy.md) allow 7 days. Nothing here or in the stack deletes them by age.
+- Age of logs: [#174](https://github.com/StealthCat/5tuple/issues/174). The configuration limits them by size only, while the [privacy rules](../../../docs/architecture/privacy.md) allow 7 days. This was read, not tested.

@@ -4,7 +4,7 @@
 sudo python3 qa/privacy/retention/run.py [--build] [--hour] [access-summary access-detail summary second detail]
 
 Uses the stack helper of deploy/tests/run.py. Every scenario has its own project, volumes, accounts and secrets, and removes them.
-Exit code: 1 if a check failed, 2 if only known gaps were seen, 0 if neither.
+Exit code: 1 if a check failed, 2 if the only trouble is unsafe results that have tickets, 0 if neither.
 """
 import argparse
 import base64
@@ -26,19 +26,28 @@ from run import sh, until  # noqa: E402
 UTC = timezone.utc
 OLD, KEPT, EDGE = 7000000000000001, 90000000000000007, 300000000000000003  # record counts that are easy to recognize
 CHANGED = "synthetic-changed-0001"
+RECOVERY = 45  # the ticket of the recovery procedure, which does not exist yet
 
 
 class Checks(base.Checks):
     def __init__(self, name):
         super().__init__(name)
-        self.gaps = []
+        self.open = []
 
-    def gap(self, what, got, safe):
-        """A known gap. It never counts as passed, and says so when it has been closed."""
-        if got == safe:
-            return self.true(f"{what}: closed, so turn this into a normal check", False, got)
-        self.gaps.append(what)
-        print(f"GAP  {self.name} {time.monotonic() - self.start:5.1f}s {what}: {got}, safe would be {safe}", flush=True)
+    def unsafe(self, ticket, what, got, seen, *required):
+        """A confirmed unsafe result that has a ticket. Never counted as passed.
+
+        Only exactly the outcome that was seen before is accepted as the known one. Anything else fails: an error, a timeout,
+        and also the required result, so that the fix turns this into a normal check.
+        """
+        if got == seen:
+            kind = "UNMET " if ticket == RECOVERY else "DEFECT"
+            self.open.append((kind, ticket))
+            print(f"{kind} #{ticket} {self.name} {time.monotonic() - self.start:5.1f}s {what}: observed {got!r}, required {' or '.join(map(repr, required))}", flush=True)
+        elif got in required:
+            self.true(f"#{ticket} {what}: has the required result now, so make this a normal check", False, got)
+        else:
+            self.true(f"#{ticket} {what}", False, got, f"neither the known result {seen!r} nor the required {' or '.join(map(repr, required))}")
 
 
 class Stack(base.Stack):
@@ -87,21 +96,30 @@ class Stack(base.Stack):
         return {"range": span} | extra[op] | more
 
     def read(self, cookie, op, body=None):
-        """Status, and whether the answer holds data."""
+        """The status, and apart from it what the answer holds: data, empty, refused or unreadable."""
         status, data = self.ask(cookie, "POST", f"/api/v1/{op}/query", body or self.body(op))
-        return status, self.reveals(data)
-
-    def reveals(self, data):
         if any(x.encode() in (data or b"") for x in base.PRIVATE[:2]):
-            return True
+            return status, "data"
+        if status != 200:
+            return status, "refused"
         try:
-            return int(json.loads(data)["totals"]["counts"]["records"]) > 0
+            answer = json.loads(data)
+            found = int(answer["totals"]["counts"]["records"]) if op == "windows" else len(answer["flows"])
         except (TypeError, ValueError, KeyError):
-            return False
+            return status, "unreadable"
+        return status, "data" if found else "empty"
 
     def total(self, cookie, back):
         status, data = self.ask(cookie, "POST", "/api/v1/windows/query", self.body("windows", back))
         return int(json.loads(data)["totals"]["counts"]["records"]) if status == 200 else status
+
+    def withdrawn(self, cookie):
+        """Which of the two seeded windows the summaries hold."""
+        status, data = self.ask(cookie, "POST", "/api/v1/windows/query", self.body("windows", 400))
+        if status != 200:
+            return status, "refused"
+        n = int(json.loads(data)["totals"]["counts"]["records"])
+        return status, {0: "neither", KEPT: "kept", OLD: "withdrawn", OLD + KEPT: "kept and withdrawn"}.get(n, "something else")
 
     def protocols(self, cookie):
         status, data = self.ask(cookie, "POST", "/api/v1/rankings/query", self.body("rankings", 420))
@@ -187,7 +205,7 @@ def access(c, number, detail):
         change = lambda name, **body: s.ask(admin, "PATCH", "/api/accounts/" + people[name][0], body)[0] == 200
         delete = lambda name: s.ask(admin, "DELETE", "/api/accounts/" + people[name][0])[0] == 204
         if detail:
-            until(lambda: s.read(admin, "flows")[1], 40, .5)
+            until(lambda: s.read(admin, "flows")[1] == "data", 40, .5)
         sent = {k: f"zq{k}{os.urandom(5).hex()}" for k in ("label", "field", "name")} | {"address": "198.51.100.177"}
 
         def waiting(cookie, op, hold, free, act):
@@ -216,12 +234,12 @@ def access(c, number, detail):
         else:
             stall = "windows", lock, unlock
         what = "database stalled" if detail else "history locked"
-        c.same(f"{what}, control: the late answer has data", waiting(admin, *stall, lambda: True), (True, 200, True))
+        c.same(f"{what}, control: the late answer has data", waiting(admin, *stall, lambda: True), (True, 200, "data"))
         for name, act in (("out", lambda: s.ask(people["out"][1], "DELETE", "/api/session")[0] == 204), ("disabled", lambda: change("disabled", disabled=True)),
                           ("demoted", lambda: change("demoted", role="viewer")), ("reset", lambda: change("reset", password=CHANGED)), ("deleted", lambda: delete("deleted"))):
-            c.same(f"{what}, {name} meanwhile: the late answer", waiting(people[name][1], *stall, act), (True, 401, False))
+            c.same(f"{what}, {name} meanwhile: the late answer", waiting(people[name][1], *stall, act), (True, 401, "refused"))
         if detail:
-            c.same("history locked, viewer deleted meanwhile: the late answer", waiting(people["gone"][1], "windows", lock, unlock, lambda: delete("gone")), (True, 401, False))
+            c.same("history locked, viewer deleted meanwhile: the late answer", waiting(people["gone"][1], "windows", lock, unlock, lambda: delete("gone")), (True, 401, "refused"))
         ended, viewer, late = people["deleted"][1], people["viewer"][1], people["late"][1]
 
         if detail:
@@ -252,17 +270,17 @@ def access(c, number, detail):
                 stop.set()
                 t.join()
             kinds = lambda name, since=0: {x[1:] for x in seen[name] if x[0] > since}
-            c.same("database coming back: nobody, ended, viewer", [kinds(x) for x in ("nobody", "ended", "viewer")], [{(401, False)}, {(401, False)}, {(403, False)}])
-            c.same("database coming back: an admin has data, and none once disabled", (done, (200, True) in kinds("late"), kinds("late", cut)), (True, True, {(401, False)}))
-            c.gap("disable while the database is away is lost: details are readable when it returns", s.read(admin, "flows"), (200, False))
+            c.same("database coming back: nobody, ended, viewer", [kinds(x) for x in ("nobody", "ended", "viewer")], [{(401, "refused")}, {(401, "refused")}, {(403, "refused")}])
+            c.same("database coming back: an admin has data, and none once disabled", (done, (200, "data") in kinds("late"), kinds("late", cut)), (True, True, {(401, "refused")}))
+            c.unsafe(171, "details after the database returns, when disable failed while it was away", s.read(admin, "flows"), (200, "data"), (200, "empty"), (503, "refused"))
             page = s.body("flows")
             link = json.loads(s.ask(admin, "POST", "/api/v1/flows/query", page)[1])["next_cursor"]
-            c.same("control: the next page", s.read(admin, "flows", page | {"cursor": link}), (200, True))
+            c.same("control: the next page", s.read(admin, "flows", page | {"cursor": link}), (200, "data"))
             c.same("disable again works", s.disable().returncode, 0)
-            c.same("then the next page, and a new query", (s.read(admin, "flows", page | {"cursor": link}), s.read(admin, "flows")), ((410, False), (200, False)))
+            c.same("then the next page, and a new query", (s.read(admin, "flows", page | {"cursor": link}), s.read(admin, "flows")), ((410, "refused"), (200, "empty")))
             s.enable()
             s.send(50)
-            until(lambda: s.read(admin, "flows")[1], 40, .5)
+            until(lambda: s.read(admin, "flows")[1] == "data", 40, .5)
         else:
             c.same("another admin is disabled", change("late", disabled=True), True)
 
@@ -278,25 +296,25 @@ def access(c, number, detail):
             os.chown(file + ".new", owner.st_uid, owner.st_gid)
             os.chmod(file + ".new", mode)
             os.rename(file + ".new", file)
-        look = lambda: {s.read(admin, op), s.read(viewer, "windows"), (s.ask(admin, "GET", "/api/accounts")[0], False)}
+        look = lambda: {s.read(admin, op), s.read(viewer, "windows"), (s.ask(admin, "GET", "/api/accounts")[0], "refused")}
         for how, data, mode, want in (("cut off", good[:len(good) // 2], 0o600, 503), ("empty", b"", 0o600, 503), ("readable by others", good, 0o644, 503), ("without accounts", b'{"version":1,"accounts":[]}', 0o600, 401)):
             put(data, mode)
-            c.same(f"accounts file {how}", look(), {(want, False)})
+            c.same(f"accounts file {how}", look(), {(want, "refused")})
         os.unlink(file)
-        c.same("accounts file missing", look(), {(401, False)})
+        c.same("accounts file missing", look(), {(401, "refused")})
         put(good)
-        c.same("accounts file back", s.read(admin, op), (200, True))
+        c.same("accounts file back", s.read(admin, op), (200, "data"))
         last = s.account(admin, "last", "admin")
         with open(file, "rb") as f:
             older = f.read()
-        c.same("one more admin is deleted", (s.ask(admin, "DELETE", "/api/accounts/" + last[0])[0], s.read(last[1], op)), (204, (401, False)))
+        c.same("one more admin is deleted", (s.ask(admin, "DELETE", "/api/accounts/" + last[0])[0], s.read(last[1], op)), (204, (401, "refused")))
         put(older)
-        c.gap("an older accounts file under a running API gives a deleted admin's session back", s.read(last[1], op), (401, False))
+        c.unsafe(172, "a deleted admin's session, after an older accounts file is put back under a running API", s.read(last[1], op), (200, "data"), (401, "refused"))
         s.dc("restart", "-t", "5", "api")
         until(lambda: s.read(None, op)[0] == 401)
-        c.same("an API restart ends it, and every other session", {s.read(x, op) for x in (last[1], admin, viewer)}, {(401, False)})
+        c.same("an API restart ends it, and every other session", {s.read(x, op) for x in (last[1], admin, viewer)}, {(401, "refused")})
         back = s.sign("last")
-        c.gap("the older file also lets that admin sign in again", back if isinstance(back, int) else 200, 401)
+        c.unsafe(RECOVERY, "sign-in of a deleted admin with an older accounts file", back if isinstance(back, int) else "signed in", "signed in", 401)
 
         # The API dies
         admin, seen, stop = s.sign("admin"), [], threading.Event()
@@ -318,7 +336,7 @@ def access(c, number, detail):
             stop.set()
             t.join()
         first = next(i for i, x in enumerate(seen) if x[0] != 200)
-        c.same("API killed: data before, none after, and it ends signed out", (any(x[1] for x in seen[:first]), any(x[1] or x[0] == 200 for x in seen[first:]), seen[-1][0]), (True, False, 401))
+        c.same("API killed: data before, none after, and it ends signed out", (any(x[1] == "data" for x in seen[:first]), any(x[1] == "data" or x[0] == 200 for x in seen[first:]), seen[-1][0]), (True, False, 401))
 
         s.ask(None, "POST", "/api/session", {"name": sent["name"], "password": sent["label"]})
         s.ask(None, "POST", "/api/session", {"name": sent["name"], "password": sent["label"], sent["field"]: 1})
@@ -358,14 +376,14 @@ def summary(c, number):
         k.dc("up", "-d", "--no-deps", "api", "proxy")
         k.bootstrap()
         until(lambda: k.read(None, "windows")[0] == 401)
-        c.gap("restored with 1 h, API started without the history service: older windows are readable", k.total(k.sign("admin"), 400), KEPT)
-        c.same("the original's session on the restored stack", k.read(admin, "windows"), (401, False))
+        c.unsafe(173, "restored with 1 h, and the API started without the history service: readable windows", k.withdrawn(k.sign("admin")), (200, "kept and withdrawn"), (200, "kept"), (503, "refused"))
+        c.same("the original's session on the restored stack", k.read(admin, "windows"), (401, "refused"))
         k.up()
         c.same("restored with 1 h and started as documented", (k.total(k.sign("admin"), 400), k.rows()), (KEPT, {KEPT}))
         k = copy(2, "24h")
         k.up()
         k.bootstrap()
-        c.gap("an older backup brings back what a shorter retention had deleted since", k.total(k.sign("admin"), 400), KEPT)
+        c.unsafe(RECOVERY, "a backup from before a shorter retention, restored with a longer one: readable windows", k.withdrawn(k.sign("admin")), (200, "kept and withdrawn"), (200, "kept"))
     finally:
         for k in copies:
             k.close()
@@ -413,7 +431,7 @@ def detail(c, number):
     try:
         admin = s.begin()
         s.send(20)
-        until(lambda: s.read(admin, "flows")[1], 40, .5)
+        until(lambda: s.read(admin, "flows")[1] == "data", 40, .5)
         s.dc("stop", "-t", "5", "maintain")
         s.admin_sql("INSERT INTO flowwatch.policy SELECT revision + 1, enabled, now64(3, 'UTC') - INTERVAL 23 HOUR, now64(3, 'UTC') - INTERVAL 1 SECOND, 24, hourly_days, daily_days FROM flowwatch.policy ORDER BY revision DESC LIMIT 1")
         for h in (1, 3, 5):  # the protocol number tells the age
@@ -424,7 +442,8 @@ def detail(c, number):
         hours(2)
         c.same("2 h: hidden at once from the API and its database account, although still stored",
                (s.protocols(admin), s.sql("fw_read_flows", "store_read_flows", "SELECT arraySort(groupUniqArray(protocol)) FROM flowwatch.live_flows").stdout.strip(), stored()), ([1, 6], "[1,6]", "[1,3,5,6]"))
-        c.gap("the status still reports the old detail retention until the API is recreated", json.loads(s.ask(admin, "GET", "/api/v1/status")[1])["retention"]["detail_seconds"], 7200)
+        status, data = s.ask(admin, "GET", "/api/v1/status")
+        c.unsafe(173, "detail retention that the status reports, in seconds", (status, json.loads(data)["retention"]["detail_seconds"] if status == 200 else None), (200, 86400), (200, 7200))
         s.dc("stop", "-t", "10", "clickhouse")
         s.dc("up", "-d", "--wait", "--no-deps", "clickhouse")
         until(lambda: isinstance(s.protocols(admin), list), 40)
@@ -486,11 +505,11 @@ def main():
     for t in threads:
         t.join()
     for c in results:
-        print(f"{c.name}: {c.count - c.failed} of {c.count} checks passed, {len(c.gaps)} known gaps" + "".join(f"; NOT RUN: {x}" for x in c.skipped))
+        print(f"{c.name}: {c.count - c.failed} of {c.count} checks passed" + "".join(f"; {kind.strip()} #{ticket}" for kind, ticket in c.open) + "".join(f"; NOT RUN: {x}" for x in c.skipped))
     for name in SCENARIOS:
         if name not in chosen:
             print(f"{name}: NOT RUN")
-    sys.exit(1 if any(c.failed for c in results) else 2 if any(c.gaps for c in results) else 0)
+    sys.exit(1 if any(c.failed for c in results) else 2 if any(c.open for c in results) else 0)
 
 
 if __name__ == "__main__":
