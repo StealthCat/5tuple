@@ -14,10 +14,31 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// openSocket changes the umask of the whole process for a moment. The program does that
+// once, but of two tests at a time, one could keep the other's 0117. Every later build in
+// a test would then fail for an ordinary user.
+var oneOpens sync.Mutex
+
+// TestMain fails if the tests leave another umask behind.
+func TestMain(m *testing.M) {
+	umask := func() int {
+		mask := syscall.Umask(0o077)
+		syscall.Umask(mask)
+		return mask
+	}
+	before, code := umask(), m.Run()
+	if umask() != before {
+		fmt.Println("FAIL: the tests changed the umask")
+		code = 1
+	}
+	os.Exit(code)
+}
 
 // socketDir returns a directory that passes the checks, and a path in it.
 func socketDir(t *testing.T) string {
@@ -48,7 +69,10 @@ func listen(t *testing.T, w *writer) *listening {
 	t.Helper()
 	l := &listening{T: t, w: w, path: socketDir(t), done: make(chan error, 1)}
 	var err error
-	if l.sock, err = openSocket(l.path); err != nil {
+	oneOpens.Lock()
+	l.sock, err = openSocket(l.path)
+	oneOpens.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return l
@@ -647,7 +671,6 @@ func TestSocketUsers(t *testing.T) {
 		fmt.Printf("dial:%v remove:%v\n", err == nil, os.Remove(path) == nil)
 		return
 	}
-	t.Parallel()
 	if os.Getenv("FLOWWATCH_INTEGRATION") != "1" {
 		t.Skip("set FLOWWATCH_INTEGRATION=1 to act as other users in containers")
 	}
@@ -669,6 +692,7 @@ func TestSocketUsers(t *testing.T) {
 	if err != nil || info.Mode().Perm() != 0o660 || int(info.Sys().(*syscall.Stat_t).Gid) != group {
 		t.Fatalf("%v, %v", info, err)
 	}
+	t.Parallel() // only now, so that the socket was opened while no other test ran
 	build := exec.Command("go", "test", "-c", "-o", filepath.Join(filepath.Dir(dir), "helper"), ".")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
