@@ -25,7 +25,7 @@ In that schema a client has no switch port, SSID, VLAN or network. The hardware 
 | --- | --- | --- |
 | Name | `reported` by the controller | Valid only from the first to the last sighting. The schema does not say whether it is a hostname or a nickname, so its kind is `unclear`. |
 | Uplink device | `reported` | A hint, because an unmanaged switch may sit between. A client that roamed has several, and the time between them stays open. The device has the name it had at each look. |
-| Network | `inferred` from the address range | Counts from the moment the configuration was completely read until the next read, for less than 10 minutes, and never for an earlier time. If the next read fails, newer times have no label. The longest matching range wins. |
+| Network | `inferred` from the address range | Counts from the moment the configuration was completely read until the next read, for less than 10 minutes, and never for an earlier time. If the next read fails, newer times have no label. The longest matching range wins. If a network or a range may be missing, no network is named, because the missing one could fit better. That includes every IPv6 address if a network has a delegated prefix, whose range is not given. A network that says it has no range at all, such as one that another router serves, does not count as missing. |
 | Switch port | None | Always `unknown`, even if a port field appears |
 
 | State | Meaning |
@@ -38,7 +38,9 @@ In that schema a client has no switch port, SSID, VLAN or network. The hardware 
 
 **Several pages prove no absence.** If one client leaves and another joins between two pages, the total stays the same and one connected client is never seen. So with more than 25 clients, a missing address is `unavailable`, never `none`, and a missing client keeps its earlier sightings for their normal time.
 
-A list counts from the moment its last page arrived, not from the start of the refresh.
+The same holds for networks: with more than one page, usually 25, there is no network label. The names of clients do not depend on it.
+
+A list counts from the moment its last page arrived, not from the start of the refresh. So a client or network from an earlier page may have changed shortly before that moment, at most the 10 seconds that a refresh may last. It still counts as seen then.
 
 When an address moves to another client, the earlier holder is forgotten, and the new one is never shown for the earlier time.
 
@@ -98,11 +100,13 @@ These are this package's own bounds, not Ubiquiti's.
 
 | What | Limit |
 | --- | --- |
-| Clients | Read at most once a minute, only when someone asks |
-| Networks and devices | Read at most every 10 minutes |
+| Clients | Only when someone asks. 1 minute after a successful read, or after one that the caller left. Sooner after a failed one, see above. |
+| Networks and devices | 10 minutes after a successful read, together with the clients |
 | One whole refresh | 90 requests, 10 seconds, 4 MB for each answer |
 | Entries | 2,250 clients, 50 networks, 1,000 devices |
 | Evidence, also of missing clients | 14 minutes, in memory only |
+
+**The 90 requests are for one refresh, not for one minute.** If every refresh fails, they can start after 0, 10, 30 and 70 seconds, then ever more slowly, up to 10 minutes apart. So a controller that fails late in each read can get up to 270 requests in one minute.
 
 Clients, networks and devices share the 90 requests, and each network needs one more for its details. So about 2,000 clients is an estimate, not a promise: many networks or smaller pages lower it. If the requests run out, the whole read is refused, and nothing is concluded from the part that was read.
 

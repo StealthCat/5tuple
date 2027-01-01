@@ -303,8 +303,9 @@ func parseNetwork(raw json.RawMessage) (network, string, bool) {
 }
 
 // subnets reads the address ranges of one network. A network may have none, such as one that
-// another router serves. whole is false if a range was given in an unexpected form.
-func (c *controller) subnets(ctx context.Context, budget *int, clock func() time.Time, id string) (out []netip.Prefix, whole bool, err error) {
+// another router serves. whole is false if a range was given in an unexpected form, and
+// hidden is true if the network has IPv6 without saying which range, such as a delegated prefix.
+func (c *controller) subnets(ctx context.Context, budget *int, clock func() time.Time, id string) (out []netip.Prefix, whole, hidden bool, err error) {
 	type family struct {
 		HostIPAddress           *string
 		PrefixLength            *int
@@ -313,10 +314,10 @@ func (c *controller) subnets(ctx context.Context, budget *int, clock func() time
 	var got *string
 	var v4, v6 *json.RawMessage
 	if err := c.get(ctx, budget, clock, "/networks/"+id, map[string]any{"id": &got, "ipv4Configuration": &v4, "ipv6Configuration": &v6}); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	if got == nil || *got != id {
-		return nil, false, &failure{reason: Schema}
+		return nil, false, false, &failure{reason: Schema}
 	}
 	whole = true
 	add := func(p netip.Prefix, err error) {
@@ -343,13 +344,15 @@ func (c *controller) subnets(ctx context.Context, budget *int, clock func() time
 				whole = false
 			}
 		} else if raw == v4 {
-			whole = false // both are required for IPv4; a delegated IPv6 prefix is not given
+			whole = false // both are required for IPv4
+		} else {
+			hidden = true
 		}
 		for _, s := range f.AdditionalHostIPSubnets {
 			add(netip.ParsePrefix(s))
 		}
 	}
-	return out, whole, nil
+	return out, whole, hidden, nil
 }
 
 func parseDevice(raw json.RawMessage) ([2]string, string, bool) {

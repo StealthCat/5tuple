@@ -681,6 +681,11 @@ func TestNetworkLabels(t *testing.T) {
 		"range unreadable":    {func(k *mock) { k.detail[id(802)]["ipv4Configuration"] = m{"cidr": "x"} }, "192.0.2.200", 0, Unavailable, ""},
 		"range not an object": {func(k *mock) { k.detail[id(802)]["ipv6Configuration"] = "2001:db8:1::/64" }, "2001:db8:1::5", 0, Unavailable, ""},
 		"delegated prefix":    {func(k *mock) { k.detail[id(802)]["ipv6Configuration"] = m{"interfaceType": "PREFIX_DELEGATION"} }, "192.0.2.200", 0, Resolved, "Cameras"},
+		"delegated, and a larger range fits": {func(k *mock) {
+			k.network(803, 40, "Six", "2001:db8::/48")
+			k.detail[id(802)]["ipv6Configuration"] = m{"interfaceType": "PREFIX_DELEGATION"}
+		}, "2001:db8::5", 0, Unavailable, ""},
+		"delegated, and nothing fits": {func(k *mock) { k.detail[id(802)]["ipv6Configuration"] = m{"interfaceType": "PREFIX_DELEGATION"} }, "2001:db8::5", 30, Unavailable, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			k := start36(t)

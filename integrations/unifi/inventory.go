@@ -130,7 +130,8 @@ type snapshot struct {
 type config struct {
 	networks []network
 	devices  map[string]string
-	whole    bool
+	whole    bool // no network or address range is missing
+	hidden   bool // the IPv6 range of a network is not given
 	at       time.Time
 }
 
@@ -369,8 +370,10 @@ func (v *Inventory) label(a netip.Addr, vlan int, from, to time.Time) Label {
 			c = x
 		}
 	}
-	if c.at.IsZero() {
-		return Label{State: Unavailable, Basis: Inferred}
+	// If a network or range may be missing, it could fit better than any other. So none is named,
+	// also if nothing was read for that time.
+	if !c.whole || c.hidden && a.Is6() {
+		return Label{State: Unavailable, Basis: Inferred, AsOf: c.at}
 	}
 	l := Label{State: None, Basis: Inferred, AsOf: c.at}
 	var fit, numbered []network
@@ -407,8 +410,6 @@ func (v *Inventory) label(a netip.Addr, vlan int, from, to time.Time) Label {
 		l.State = Conflict
 	case len(all) == 1:
 		l.State = Resolved
-	case !c.whole:
-		l.State = Unavailable
 	}
 	return l
 }
@@ -554,6 +555,7 @@ func (v *Inventory) merge(found []client, whole bool, now time.Time) {
 
 func (v *Inventory) slowPart(ctx context.Context, budget *int) error {
 	clock := v.o.now
+	hidden := false
 	nets, whole, err := list(ctx, v.c, budget, clock, "/networks", maxNetworks, parseNetwork)
 	if err != nil {
 		return err
@@ -562,11 +564,12 @@ func (v *Inventory) slowPart(ctx context.Context, budget *int) error {
 		if nets[i].vlan == 0 {
 			continue
 		}
-		p, ok, err := v.c.subnets(ctx, budget, clock, nets[i].id)
+		p, ok, hides, err := v.c.subnets(ctx, budget, clock, nets[i].id)
 		if err != nil {
 			return err
 		}
 		nets[i].prefixes, whole = p, whole && ok
+		hidden = hidden || hides
 	}
 	devs, _, err := list(ctx, v.c, budget, clock, "/devices", maxDevices, parseDevice)
 	if err != nil {
@@ -581,7 +584,7 @@ func (v *Inventory) slowPart(ctx context.Context, budget *int) error {
 	if !v.closed {
 		now := clock() // everything was read by now
 		v.expire(now)
-		v.configs = append(v.configs, config{nets, m, whole, now})
+		v.configs = append(v.configs, config{nets, m, whole, hidden, now})
 	}
 	return nil
 }
