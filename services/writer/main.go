@@ -111,14 +111,13 @@ func run(ctx context.Context, args []string) error {
 	case "enable":
 		return d.enable(ctx, clientFromEnv, p, time.Now())
 	case "disable":
-		now := time.Now()
 		if asked.IsZero() {
-			asked = now
+			asked = time.Now()
 		}
-		if asked.After(now) {
+		if asked.After(time.Now()) {
 			return errors.New("-requested-at is in the future")
 		}
-		out, err := d.disable(ctx, clientFromEnv, asked, now)
+		out, err := d.disable(ctx, clientFromEnv, asked, time.Now)
 		report("withdrawal", out)
 		return err
 	case "write":

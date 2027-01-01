@@ -101,6 +101,14 @@ func (r record) line() []byte {
 	return append(b, '\n')
 }
 
+// lock keeps other commands out until the returned function is called.
+func (d records) lock() (func(), error) {
+	if err := d.check(); err != nil { // or the lock would appear in the current directory
+		return nil, err
+	}
+	return lockRecord(filepath.Join(string(d), recordName+".lock"))
+}
+
 // A marker is a file that only its name describes: a withdrawal, and when it was asked for.
 var markerName = regexp.MustCompile(`^withdrawn-([1-9][0-9]{12})$`)
 
@@ -168,7 +176,7 @@ func (d records) change(decide func(old record) (record, error)) (record, error)
 	if err := d.check(); err != nil {
 		return record{}, err
 	}
-	unlock, err := lockRecord(filepath.Join(string(d), recordName+".lock"))
+	unlock, err := d.lock()
 	if err != nil {
 		return record{}, err
 	}
@@ -193,12 +201,17 @@ func (d records) change(decide func(old record) (record, error)) (record, error)
 	if err := d.replace(r.line()); err != nil {
 		return record{}, err
 	}
-	// The record holds the earliest time now. Until every marker is gone, they count.
+	// A marker may have come while this was under way: whoever made it could not get the
+	// lock. So one is removed only if this record says the same or more. Any other stays,
+	// and counts more than this record.
 	marked, err := d.markers()
 	if err != nil {
 		return record{}, err
 	}
 	for _, m := range marked {
+		if r.State != stateWithdrawn || m.WithdrawnAt < r.WithdrawnAt {
+			return record{}, errChangedMeanwhile
+		}
 		if err := os.Remove(filepath.Join(string(d), m.Token)); err != nil {
 			return record{}, err
 		}
@@ -293,7 +306,7 @@ type withdrawal struct {
 	// while the database is away, "database" only as long as this database stays.
 	BlockedBy string `json:"blocked_by"`
 	Deleted   bool   `json:"deletion_confirmed"`
-	Deadline  string `json:"deadline"` // open, met, missed or unproven
+	Deadline  string `json:"deadline"` // DeleteBy is open, met, missed or unproven
 }
 
 const blockedByNothing = "NOTHING"
@@ -305,7 +318,8 @@ const blockedByNothing = "NOTHING"
 // If the record cannot be written, it becomes a marker, or else it is removed. All of
 // that blocks. If nothing works and the database is away, nothing blocks, and the
 // report and the error say so.
-func (d records) disable(ctx context.Context, connect connector, asked, now time.Time) (withdrawal, error) {
+func (d records) disable(ctx context.Context, connect connector, asked time.Time, clock func() time.Time) (withdrawal, error) {
+	now := clock()
 	at, unproven := min(asked.UnixMilli(), now.UnixMilli()), false
 	before, unreadable := d.read()
 	if unreadable == nil && before.State == stateWithdrawn {
@@ -320,7 +334,12 @@ func (d records) disable(ctx context.Context, connect connector, asked, now time
 	})
 	if blocked != nil {
 		blocked = fmt.Errorf("the withdrawal could not be written to the detail record: %w", blocked)
-		// Look at what is there, not at what was there.
+		// Look at what is there, not at what was there, and let nobody change it meanwhile.
+		// If the lock is what fails, nobody else can get it either.
+		unlock, err := d.lock()
+		if err != nil {
+			unlock = func() {}
+		}
 		if now, err := d.read(); err != nil || now.State != stateWithdrawn || now.WithdrawnAt > at {
 			if err := d.mark(at); err != nil {
 				blocked = errors.Join(blocked, err)
@@ -329,6 +348,7 @@ func (d records) disable(ctx context.Context, connect connector, asked, now time
 				}
 			}
 		}
+		unlock()
 	}
 	out.RequestedAt = time.UnixMilli(at).UTC().Format(time.RFC3339Nano)
 	due := time.UnixMilli(at).Add(withdrawalLimit)
@@ -336,6 +356,7 @@ func (d records) disable(ctx context.Context, connect connector, asked, now time
 
 	db, err := connect()
 	var found uint64
+	counting := clock()
 	if err == nil {
 		// Without a valid record, an earlier withdrawal may have been lost.
 		var p policy
@@ -345,8 +366,10 @@ func (d records) disable(ctx context.Context, connect connector, asked, now time
 		}
 		err = errors.Join(err, withdraw(ctx, db, now)) // whatever could be learned
 	}
+	// From here on, only the time after the deletion counts. It may have taken long.
+	late := clock().After(due)
 	if err != nil {
-		if now.After(due) {
+		if late {
 			out.Deadline = "missed"
 		}
 		err = fmt.Errorf("deletion is not confirmed, so run disable again: %w", err)
@@ -356,10 +379,10 @@ func (d records) disable(ctx context.Context, connect connector, asked, now time
 		return out, errors.Join(err, blocked)
 	}
 	out.Deleted = true
-	switch late := now.After(due); {
-	case late && found > 0:
+	switch {
+	case counting.After(due) && found > 0: // it was still there when it was too late
 		out.Deadline = "missed"
-	case late || unproven: // maintenance may have deleted it in time, or not
+	case late || unproven: // it may have been deleted in time, here or by maintenance, or not
 		out.Deadline = "unproven"
 	default:
 		out.Deadline = "met"

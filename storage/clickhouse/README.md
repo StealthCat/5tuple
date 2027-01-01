@@ -40,15 +40,16 @@ It is the file `detail.json` in the directory `FLOWWATCH_DETAIL_RECORD`:
 **For every reader**, such as the API:
 
 1. Read the file again for each use, also just before sending an answer. Never keep an earlier result.
-2. Continue only with a whole, valid record of version 1 in the state `enabled`. Anything else means no, without contacting the database: no file, no access to it, more than 1024 bytes, not a regular file, a missing, unknown or repeated field, an empty `token`, text after it, or values that do not fit the table.
+2. Look at the names in the directory. If any matches `^withdrawn-([1-9][0-9]{12})$`, refuse, even if `detail.json` permits: a marker always counts more. Its type and contents do not matter. Refuse too if the names cannot be listed.
+3. Continue only with a whole, valid record of version 1 in the state `enabled`. Anything else means no, without contacting the database: no file, no access to it, more than 1024 bytes, not a regular file, a missing, unknown or repeated field, an empty `token`, text after it, or values that do not fit the table.
    A negative number is never valid. [`detail-record-cases.json`](detail-record-cases.json) has 32 files and whether each permits. Every reader should pass them.
-3. Compare `revision` with the one from `read_policy`. If they differ, refuse.
+4. Compare `revision` with the one from `read_policy`. If they differ, refuse.
 
 `token` is new with every change. Only `enable` and `disable` use it, to notice that another command came in between, so that an older command cannot undo a withdrawal. Readers need not compare it.
 
 Every change of the limits gets a new revision, so an older record never permits a newer policy.
 
-Only `disable` writes `off`, after the database has answered. `maintain` never changes the file. If the file cannot be written, `disable` renames it to `withdrawn-` and the time in milliseconds. The writer and `maintain` understand that as `withdrawn`. Other readers need only see that `detail.json` is missing.
+Only `disable` writes `off`, after the database has answered. `maintain` never changes the file. If the file cannot be written, `disable` renames it to `withdrawn-` and the time in milliseconds. That is a marker, and means `withdrawn`.
 
 `maintain` deletes on its own while the state is `withdrawn` or `off`, and checks on every run that no rows are left. Repeating `disable` keeps `withdrawn_at_ms` until `off`.
 

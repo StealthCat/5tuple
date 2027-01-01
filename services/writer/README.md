@@ -39,17 +39,19 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 `disable` first records the withdrawal outside the database. If it then fails, detail is already blocked and stays blocked, through any restart of the database and the programs:
 
 1. The writer drops what it holds and exits within a few seconds.
-2. Once the database is back, `maintain` deletes everything, without waiting for anyone. Until then it prints an error on every run. It reports `"detail_record":"withdrawn"`, and `"withdrawal_overdue":true` if anything was still stored 24 hours after the withdrawal.
+2. Once the database is back, `maintain` deletes everything, without waiting for anyone. Until then it prints an error on every run. It reports `"detail_record":"withdrawn"`, and `"withdrawal_overdue":true` if anything was still stored 24 hours after the withdrawal, also if this run deleted it.
 3. Run `disable` again until it exits with 0. That turns the policy in the database off too, and ends the withdrawal.
 
 **`disable` prints a report**, also when it fails:
 
 | Field | Meaning |
 |---|---|
-| `requested_at`, `delete_by` | When the withdrawal was first asked for, and 24 hours later. An event whose own limit ends earlier expires earlier |
+| `requested_at`, `delete_by` | When the withdrawal was first asked for, and 24 hours later. Trying again changes neither |
 | `blocked_by` | `detail record`: holds through outages and restarts. `database`: only this database blocks, so an old copy of it would not. `NOTHING`: detail can be used |
 | `deletion_confirmed` | Every table is empty and the policy is off |
-| `deadline` | `open`, `met` or `missed`. `unproven`: nothing was left, but it is too late to know since when, or the record of an earlier withdrawal may be lost |
+| `deadline` | What became of `delete_by`, judged after the deletion: `open`, `met`, or `missed` if data was still there later. `unproven` if it was too late to tell when the data went, or if the record of an earlier withdrawal may be lost |
+
+`deadline` is only about those 24 hours. Every event and total also has its own earlier or later limit, which `maintain` enforces. The report says nothing about that one: if `maintain` was stopped as well, data may have stayed beyond its own limit although `deadline` is `met`.
 
 **If the record cannot be written**, for example on a full disk, `disable` renames it to `withdrawn-` and the time. That blocks in the same way and keeps the time, so `maintain` still deletes. If renaming fails too, it removes the record. That blocks, but loses the time.
 

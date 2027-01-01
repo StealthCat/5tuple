@@ -63,8 +63,11 @@ func (s *server) as(role string) connector {
 	return func() (*client, error) { return newClient(s.url, "test_"+role, "TEST-ONLY") }
 }
 
+// at is a clock that stands still.
+func at(t time.Time) func() time.Time { return func() time.Time { return t } }
+
 func disableAt(d records, connect connector, now time.Time) error {
-	_, err := d.disable(context.Background(), connect, now, now)
+	_, err := d.disable(context.Background(), connect, now, at(now))
 	return err
 }
 
@@ -271,7 +274,7 @@ func TestWithdrawalNotWritten(t *testing.T) {
 	} {
 		prepare()
 		locked(true)
-		out, err := d.disable(ctx, away, began, began.Add(time.Minute))
+		out, err := d.disable(ctx, away, began, at(began.Add(time.Minute)))
 		if err == nil || out.BlockedBy != "detail record" || out.Deleted || out.Deadline != "open" ||
 			out.RequestedAt != began.UTC().Format(time.RFC3339Nano) || out.DeleteBy != began.Add(withdrawalLimit).UTC().Format(time.RFC3339Nano) {
 			t.Errorf("%s: %+v, %v", name, out, err)
@@ -284,7 +287,7 @@ func TestWithdrawalNotWritten(t *testing.T) {
 			t.Errorf("%s: withdrawn at %d", name, r.WithdrawnAt)
 		}
 		// Later tries fail as well, and change nothing about the time.
-		if out, _ := d.disable(ctx, away, began.Add(time.Hour), began.Add(25*time.Hour)); out.Deadline != "missed" || d.state(t, stateWithdrawn).WithdrawnAt != began.UnixMilli() {
+		if out, _ := d.disable(ctx, away, began.Add(time.Hour), at(began.Add(25*time.Hour))); out.Deadline != "missed" || d.state(t, stateWithdrawn).WithdrawnAt != began.UnixMilli() {
 			t.Errorf("%s: %+v", name, out)
 		}
 		locked(false)
@@ -309,7 +312,7 @@ func TestWithdrawalNotWritten(t *testing.T) {
 	}
 
 	// An earlier time that only the operator knows, and one that is known already.
-	if out, _ := d.disable(ctx, away, began.Add(-time.Hour), began); d.state(t, stateWithdrawn).WithdrawnAt != began.Add(-time.Hour).UnixMilli() || out.Deadline != "open" {
+	if out, _ := d.disable(ctx, away, began.Add(-time.Hour), at(began)); d.state(t, stateWithdrawn).WithdrawnAt != began.Add(-time.Hour).UnixMilli() || out.Deadline != "open" {
 		t.Errorf("%+v", out)
 	}
 	_ = disableAt(d, away, began)
@@ -319,16 +322,19 @@ func TestWithdrawalNotWritten(t *testing.T) {
 
 	// Nothing works: no directory, and a read-only one with a grant.
 	for _, d := range []records{"/does/not/exist", "", "relative"} {
-		if out, err := d.disable(ctx, away, began, began); err == nil || !strings.Contains(err.Error(), "DETAIL IS NOT BLOCKED") || out.BlockedBy != blockedByNothing || out.RequestedAt == "" {
+		if out, err := d.disable(ctx, away, began, at(began)); err == nil || !strings.Contains(err.Error(), "DETAIL IS NOT BLOCKED") || out.BlockedBy != blockedByNothing || out.RequestedAt == "" {
 			t.Errorf("%q: %+v, %v", d, out, err)
 		}
+	}
+	if _, err := os.Lstat(recordName + ".lock"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a file appeared in the current directory: %v", err)
 	}
 	if os.Geteuid() != 0 { // no mode stops root
 		d.put(t, enabled)
 		if err := os.Chmod(string(d), 0o555); err != nil {
 			t.Fatal(err)
 		}
-		out, err := d.disable(ctx, away, began, began)
+		out, err := d.disable(ctx, away, began, at(began))
 		if err == nil || !strings.Contains(err.Error(), "DETAIL IS NOT BLOCKED") || out.BlockedBy != blockedByNothing {
 			t.Errorf("read-only: %+v, %v", out, err)
 		}
@@ -337,6 +343,47 @@ func TestWithdrawalNotWritten(t *testing.T) {
 		}
 		if err := os.Chmod(string(d), 0o755); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// Another command could not get the lock and leaves a marker while this one is under way.
+func TestMarkerArrivesDuringChange(t *testing.T) {
+	for _, state := range []string{stateEnabled, stateChanging, stateOff, stateWithdrawn} {
+		d := recordDir(t)
+		d.put(t, record{State: stateChanging})
+		const early, late = 1798735490000, 1798735499999
+		next := record{State: state, Revision: 1, SinceMilli: 1}
+		if state == stateOff || state == stateWithdrawn {
+			next = record{State: state, WithdrawnAt: late}
+		}
+		_, err := d.change(func(record) (record, error) { return next, d.mark(early) })
+		if !errors.Is(err, errChangedMeanwhile) {
+			t.Errorf("%s: %v", state, err)
+		}
+		if r := d.state(t, stateWithdrawn); r.WithdrawnAt != early {
+			t.Errorf("%s: withdrawn at %d", state, r.WithdrawnAt)
+		}
+		// The file may say anything. The marker counts, and after a restart too.
+		if _, err := d.permits(); !errors.Is(err, errDisabled) {
+			t.Errorf("%s: %v", state, err)
+		}
+		// Only a withdrawal that keeps the time removes it.
+		_ = disableAt(d, away, time.UnixMilli(late))
+		if marked, err := d.markers(); err != nil || len(marked) > 0 || d.state(t, stateWithdrawn).WithdrawnAt != early {
+			t.Errorf("%s: %v, %v", state, marked, err)
+		}
+	}
+	// What is a marker, and what is not.
+	for name, want := range map[string]bool{"withdrawn-1798735490000": true, "withdrawn-0798735490000": false, "withdrawn-179873549000": false,
+		"withdrawn-17987354900001": false, "withdrawn-1798735490000.tmp": false, "xwithdrawn-1798735490000": false, "withdrawn--798735490000": false} {
+		d := recordDir(t)
+		d.put(t, record{State: stateEnabled, Revision: 1, SinceMilli: 1})
+		if err := os.Mkdir(filepath.Join(string(d), name), 0o755); err != nil { // the type does not matter
+			t.Fatal(err)
+		}
+		if _, err := d.permits(); (err != nil) != want {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
@@ -750,7 +797,7 @@ func TestRecordAndDatabase(t *testing.T) {
 	// disable decides to delete, and reports whether that was in time.
 	deadline := func(name string, asked time.Time, want string) {
 		t.Helper()
-		out, err := d.disable(ctx, s.as("policy"), asked, now)
+		out, err := d.disable(ctx, s.as("policy"), asked, at(now))
 		if err != nil || !out.Deleted || out.Deadline != want || out.BlockedBy != "detail record" {
 			t.Errorf("%s: %+v, %v, want %s", name, out, err, want)
 		}
@@ -774,6 +821,37 @@ func TestRecordAndDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline("no record of an earlier withdrawal", now, "unproven")
+
+	// The deadline passes while disable is under way. The clock is asked first at the start,
+	// then before counting, and last after the deletion.
+	for _, c := range []struct {
+		name   string
+		passes int // the first look at the clock that is too late
+		data   bool
+		want   string
+	}{
+		{"while waiting for the database", 2, true, "missed"},
+		{"during the deletion", 3, true, "unproven"},
+		{"while waiting, with nothing left", 2, false, "unproven"},
+		{"not at all", 4, true, "met"},
+	} {
+		on(keep, now.Add(-time.Hour))
+		if c.data {
+			store()
+		}
+		asked := now.Add(time.Second - withdrawalLimit)
+		looks := 0
+		out, err := d.disable(ctx, s.as("policy"), asked, func() time.Time {
+			if looks++; looks >= c.passes {
+				return now.Add(2 * time.Second)
+			}
+			return now
+		})
+		if err != nil || !out.Deleted || out.Deadline != c.want || looks != 3 {
+			t.Errorf("%s: %+v, %v, %d looks, want %s", c.name, out, err, looks, c.want)
+		}
+		s.expect("test_admin", storedCount, "0")
+	}
 
 	// A marker is enough for maintenance: it deletes, and says if that was late.
 	on(keep, now.Add(-time.Hour))
@@ -900,6 +978,26 @@ func TestReadPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	got("0", "0")
+
+	// To confirm a deletion, the policy role counts rows. It learns nothing else.
+	s.exec("CREATE DATABASE test_other")
+	s.exec("CREATE TABLE test_other.events ENGINE = MergeTree ORDER BY x AS SELECT 1 AS x")
+	s.exec("CREATE TABLE flowwatch.test_other ENGINE = MergeTree ORDER BY x AS SELECT 1 AS x")
+	s.exec("INSERT INTO flowwatch.maintenance SELECT now()")
+	s.exec("INSERT INTO flowwatch.hours SELECT now(), now()")
+	const visible = "SELECT groupUniqArray(database || '.' || table) FROM system.parts WHERE active AND rows > 0 AND "
+	const others = "(database = 'test_other' OR table IN ('test_other', 'maintenance'))"
+	s.expect("test_admin", "SELECT uniqExact(database, table) FROM system.parts WHERE active AND "+others, "3")
+	s.expect("test_policy", visible+others, "[]")
+	s.expect("test_policy", visible+"table = 'hours'", "['flowwatch.hours']")
+	for _, column := range []string{"*", "partition", "partition_id", "min_time", "path", "bytes_on_disk"} {
+		if db.exec(ctx, "SELECT "+column+" FROM system.parts", nil) == nil {
+			t.Errorf("the policy role can read %s", column)
+		}
+	}
+	if db.exec(ctx, "SELECT * FROM flowwatch.hours", nil) == nil {
+		t.Error("the policy role can read activity")
+	}
 
 	for role, allowed := range map[string]bool{"read_flows": true, "read_totals": false, "writer": false, "maintenance": false, "policy": false} {
 		if err := s.client("test_"+role).exec(ctx, readPolicy, nil); (err == nil) != allowed {
