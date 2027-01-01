@@ -127,6 +127,40 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
       assert.ok(await page.isHidden('#dialog'));
       assert.equal(await active(page), 'open-dialog', close + ' returns focus');
     }
+    // Opened again before the page hears that it closed: the next close still returns focus, once.
+    const settle = () => page.evaluate(() => new Promise(done => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(done)))));
+    await page.evaluate(() => {
+      const dialog = document.getElementById('dialog'), opener = document.getElementById('open-dialog');
+      FlowUI.openDialog(dialog, opener); dialog.close();
+      document.getElementById('theme').focus(); FlowUI.openDialog(dialog, opener);
+    });
+    await settle();
+    assert.ok(await page.evaluate(() => document.getElementById('dialog').contains(document.activeElement)), 'focus stays in the open dialog');
+    await page.evaluate(() => document.getElementById('dialog').close());
+    await settle();
+    assert.equal(await active(page), 'open-dialog', 'the opener, not where the browser left focus');
+    // What happens between the close and its event: focus that moved on stays, and nothing else gets in the way of the opener.
+    const between = (act, opener = 'open-dialog') => page.evaluate(([act, id]) => {
+      const dialog = document.getElementById('dialog'), opener = document.getElementById(id);
+      opener.focus(); FlowUI.openDialog(dialog, opener); dialog.close(); new Function('opener', act)(opener);
+    }, [act, opener]).then(settle).then(() => active(page));
+    assert.equal(await between(''), 'open-dialog');
+    assert.equal(await between("document.getElementById('theme').focus()"), 'theme', 'a control that took the focus keeps it');
+    assert.equal(await between("document.activeElement.blur()"), 'open-dialog', 'focus on nothing goes to the opener');
+    assert.equal(await between("const t = document.getElementById('theme'); t.focus(); t.style.visibility = 'hidden'"), 'open-dialog', 'a hidden control does not keep it');
+    await page.evaluate(() => { document.getElementById('theme').style.visibility = ''; });
+    assert.equal(await between("FlowUI.openDialog(document.getElementById('remove-dialog'), document.getElementById('open-remove'))").then(() => page.evaluate(() => document.getElementById('remove-dialog').contains(document.activeElement))), true, 'a dialog opened since keeps it');
+    await page.keyboard.press('Escape');
+    await settle();
+    assert.equal(await active(page), 'open-remove');
+    // An opener that cannot take focus: what the page names, else the main part.
+    for (const act of ["opener.disabled = true", "opener.style.display = 'none'"]) {
+      await page.evaluate(() => FlowUI.setFallback(document.getElementById('dialog'), () => document.getElementById('theme')));
+      assert.equal(await between(act), 'theme', act);
+      await page.evaluate(() => { const o = document.getElementById('open-dialog'); o.disabled = false; o.style.display = ''; FlowUI.setFallback(document.getElementById('dialog'), () => null); });
+      assert.equal(await between(act), 'main', act);
+      await page.evaluate(() => { const o = document.getElementById('open-dialog'); o.disabled = false; o.style.display = ''; });
+    }
     await page.click('#open-remove');
     await page.click('#confirm-remove');
     // The browser fires close asynchronously, so wait for the fallback instead of reading at once.

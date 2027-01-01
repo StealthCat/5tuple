@@ -102,12 +102,11 @@ const startShell = () => {
     drawer.close();
   }
   // In a wide window the button that opened the menu is hidden. Focus then goes to the same link in the header, or to this page's.
-  // The dialog's own handler runs after this, so the button wins while it is visible, and a page that someone chose still gets the focus.
   let chosen;
   drawer.addEventListener('focusin', e => { chosen = e.target.dataset.page; });
-  drawer.addEventListener('close', () => (nav.querySelector(`[data-page="${chosen}"]`) ?? nav.querySelector('[aria-current]'))?.focus());
+  FlowUI.setFallback(drawer, () => nav.querySelector(`[data-page="${chosen}"]`) ?? nav.querySelector('[aria-current]'));
   // The settings open from the menu or from the header, and the window can lose either button meanwhile.
-  $('preferences').addEventListener('close', () => $($('menu').checkVisibility() ? 'menu' : 'settings').focus());
+  FlowUI.setFallback($('preferences'), () => $($('menu').checkVisibility() ? 'menu' : 'settings'));
   $('mobile-settings').onclick = () => closeDrawer(() => FlowUI.openDialog($('preferences'), $('menu')));
   document.addEventListener('click', e => {
     const a = e.target.closest('a[data-page], #drill');

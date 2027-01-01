@@ -172,6 +172,52 @@ module.exports = async ({ browser, only, shots }) => {
         await menu(); await link('collector'); await p.setViewportSize({ width: 961, height: 800 }); await p.keyboard.press('Enter'); await until(async () => /page=collector/.test(p.url()) && await p.evaluate(() => document.activeElement.id) === 'title', 'title');
       }
     },
+    'Tab right after Escape stays where it goes, and Back and an ended session still decide for themselves': async open => {
+      const MENU = 'Open navigation', SETTINGS = 'Appearance and keyboard shortcuts';
+      for (const colors of [{}, { forcedColors: 'active', reducedMotion: 'reduce' }]) {
+        const t = await open({ hash: FIXED, viewport: { width: 1280, height: 800 }, ...colors }), p = t.p; await t.says(/27 records/);
+        const keys = await t.context.newCDPSession(p), RANGE = await p.innerText('#range');
+        // All keys at once, so that Tab comes before the page hears of the close.
+        const press = list => Promise.all(list.flatMap(([key, code, modifiers = 0]) => ['rawKeyDown', 'keyUp'].map(type => keys.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers }))));
+        const show = async (id, opener, from, to) => {
+          await p.setViewportSize({ width: from, height: 800 }); await p.focus('#' + opener); await p.keyboard.press('Enter');
+          if (id === 'preferences' && opener === 'menu') { await p.waitForSelector('#drawer[open]'); await p.focus('#mobile-settings'); await p.keyboard.press('Enter'); }
+          await p.waitForSelector('#' + id + '[open]'); await p.setViewportSize({ width: to, height: 800 });
+        };
+        // The width when it opens and when it closes, and where focus goes with Escape alone, with Tab and with Shift+Tab.
+        for (const [id, opener, from, to, back, next, previous] of [
+          ['drawer', 'menu', 390, 390, MENU, '5Tuple', 'Skip to content'], ['drawer', 'menu', 960, 961, 'Protocols'],
+          ['preferences', 'menu', 390, 390, MENU, '5Tuple', 'Skip to content'], ['preferences', 'settings', 800, 800, SETTINGS, 'Resume', 'Data source'],
+          ['preferences', 'settings', 1280, 1280, SETTINGS, 'Overview', 'Data source'], ['preferences', 'settings', 1280, 390, MENU],
+          ['picker', 'range', 390, 390, RANGE, 'Reset', 'Resume'], ['picker', 'range', 1280, 1280, RANGE, 'Reset', 'Resume']
+        ]) for (const [key, want] of [[null, back], [['Tab', 9], next], [['Tab', 9, 8], previous]]) {
+          const step = [id, from, to, key ? (key[2] ? 'Shift+Tab' : 'Tab') : 'Escape only'].join(' ');
+          await show(id, opener, from, to);
+          await p.evaluate(id => {
+            window.moves = []; const stop = new AbortController(), name = e => e.ariaLabel || e.textContent.trim();
+            document.addEventListener('focusin', e => window.moves.push(name(e.target)), { signal: stop.signal });
+            document.addEventListener('keydown', e => { if (e.key === 'Tab') window.moves.length = 0; }, { signal: stop.signal, capture: true });
+            window.ended = new Promise((done, no) => {
+              document.getElementById(id).addEventListener('close', () => requestAnimationFrame(() => requestAnimationFrame(() => {
+                const e = document.activeElement; stop.abort(); done({ at: name(e), shown: e.checkVisibility() && getComputedStyle(e).outlineStyle !== 'none', moves: window.moves });
+              })), { once: true });
+              setTimeout(() => no(new Error('never closed')), 5000);
+            });
+            window.ended.catch(() => {});
+          }, id);
+          await press([['Escape', 27], ...(key ? [key] : [])]);
+          const end = await p.evaluate(() => window.ended);
+          assert.ok(end.shown, step + ' ends on ' + end.at); assert.deepEqual(end.moves, [end.at], step + ' moves focus once'); if (want) assert.equal(end.at, want, step);
+        }
+        // Back closes the dialog and goes to the title.
+        await p.setViewportSize({ width: 1280, height: 800 }); await t.go('collector'); await p.waitForSelector('#health:not([hidden])'); await show('preferences', 'settings', 1280, 1280);
+        await p.goBack(); await t.says(/27 records/); await p.waitForSelector('#preferences:not([open])', { state: 'attached' }); await pause(100); assert.equal(await p.evaluate(() => document.activeElement.id), 'title');
+        // The session ends with the settings open: nothing private comes back, and focus is not in the closed dialog.
+        if (colors.forcedColors) continue; // once is enough, it takes half an hour of the page's clock
+        await show('preferences', 'settings', 1280, 1280); t.s.edit = at => at.startsWith('/api/') ? REFUSED : undefined; await t.pass(1900);
+        await until(async () => /This page was cleared/.test(await p.innerText('main')), 'cleared'); assert.doesNotMatch(await p.content(), PRIVATE); assert.equal(await p.evaluate(() => document.activeElement.id), 'settings');
+      }
+    },
     'phones: the link is in the menu, and nothing overflows from 320 px': async open => {
       for (const width of [390, 320]) { const t = await open({ page: 'collector', viewport: { width, height: 844 } }), p = t.p; await p.waitForSelector('#health:not([hidden])'); await p.click('#menu'); await p.click('#drawer [data-page=protocols]'); await t.says(/27 records/); await t.pick([6, 443]); assert.ok(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' overflows'); }
       for (const width of [768, 960, 961, 1024, 1280, 1440]) { const t = await open({ viewport: { width, height: 900 } }); await t.says(/27 records/); assert.ok(await t.p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' overflows');
