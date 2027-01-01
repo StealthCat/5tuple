@@ -100,16 +100,36 @@ var FlowUI = (function () {
   }
 
   // --- Dialogs. The browser traps focus and handles Escape; we guarantee where focus goes after. ---
+  var fallbacks = new WeakMap(), closing = new WeakMap();
+  // Names a function that finds where focus goes when the opener cannot take it.
+  function setFallback(dialog, find) { fallbacks.set(dialog, find); }
+  function holdsFocus(target) {
+    return !!target && target !== document.body && target === document.activeElement &&
+      !target.matches(':disabled') && target.checkVisibility({ checkVisibilityCSS: true });
+  }
+  function takesFocus(target) {
+    if (target) target.focus();
+    return holdsFocus(target);
+  }
   function openDialog(dialog, opener) {
     if (dialog.open) return;
-    opener = opener || document.activeElement;
-    dialog.addEventListener('close', function () {
-      // The opener may be gone if the dialog's action removed it.
-      var target = opener && opener.isConnected && opener !== document.body ? opener : document.querySelector('main');
-      if (!target) return;
-      if (target.tagName === 'MAIN') target.tabIndex = -1;
-      target.focus();
-    }, { once: true });
+    var before = document.activeElement;
+    opener = opener || before;
+    // One decision for each close, also if the dialog opened again before the browser reported the last close.
+    dialog.removeEventListener('close', closing.get(dialog));
+    function decide() {
+      if (dialog.open) return;
+      dialog.removeEventListener('close', decide);
+      // The browser has already put focus back where it was before the dialog. A key pressed since then may have moved it on.
+      var now = document.activeElement;
+      if (now !== before && holdsFocus(now)) return;
+      var find = fallbacks.get(dialog);
+      if (takesFocus(opener) || (find && takesFocus(find()))) return;
+      var main = document.querySelector('main');
+      if (main) { main.tabIndex = -1; main.focus(); }
+    }
+    closing.set(dialog, decide);
+    dialog.addEventListener('close', decide);
     dialog.showModal();
   }
 
@@ -154,6 +174,6 @@ var FlowUI = (function () {
     document.querySelectorAll('[data-fw-icon]').forEach(function (n) { n.replaceWith(icon(n.dataset.fwIcon)); });
   });
 
-  return { format: format, setTheme: setTheme, icon: icon, openDialog: openDialog, setBusy: setBusy, setError: setError };
+  return { format: format, setTheme: setTheme, icon: icon, openDialog: openDialog, setFallback: setFallback, setBusy: setBusy, setError: setError };
 })();
 if (typeof module !== 'undefined') module.exports = FlowUI;

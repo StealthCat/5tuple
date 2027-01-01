@@ -179,6 +179,63 @@ const hash = '#page=overview&minutes=60&zone=UTC';
       await page.keyboard.press('Tab');
       assert.ok(await page.evaluate(() => document.activeElement.matches('.fw-brand, #toggle') && document.activeElement.checkVisibility()), step + ': next after ' + name);
     }
+    // Tab right after Escape, before the page hears of the close. Where that key goes, focus stays.
+    const keys = await context.newCDPSession(page);
+    const press = (...list) => Promise.all(list.flatMap(([key, code, modifiers = 0]) => ['rawKeyDown', 'keyUp'].map(type =>
+      keys.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers }))));
+    const ESCAPE = ['Escape', 27], TAB = ['Tab', 9], BACK_TAB = ['Tab', 9, 8];
+    const closing = id => page.evaluate(id => {
+      window.moves = [];
+      window.noteMove = e => {
+        if (e.type === 'focusin') window.moves.push(e.target.ariaLabel || e.target.textContent.trim());
+        else if (e.key === 'Tab') window.moves.length = 0; // only what follows the key counts
+      };
+      for (const type of ['focusin', 'keydown']) document.addEventListener(type, window.noteMove, true);
+      window.dialogClosed = new Promise((done, fail) => {
+        document.getElementById(id).addEventListener('close', () => requestAnimationFrame(() => requestAnimationFrame(done)), { once: true });
+        setTimeout(() => fail(new Error(id + ' never closed')), 3000);
+      });
+      window.dialogClosed.catch(() => {});
+    }, id);
+    const settled = () => page.evaluate(async () => {
+      await window.dialogClosed;
+      for (const type of ['focusin', 'keydown']) document.removeEventListener(type, window.noteMove, true);
+      const e = document.activeElement;
+      return { at: e.ariaLabel || e.textContent.trim(), shown: e.checkVisibility() && getComputedStyle(e).outlineStyle !== 'none', moves: window.moves };
+    });
+    const MENU = 'Open navigation', SETTINGS = 'Appearance and keyboard shortcuts', RANGE = (await text('range')).trim();
+    for (const forcedColors of ['none', 'active']) {
+      await page.emulateMedia({ forcedColors, reducedMotion: 'reduce' });
+      // Width when it opens and when it closes, the dialog, what opens it, where focus returns, the next control and the one before.
+      // Without an opener to start from, the browser picks the next control. Then it only has to stay there.
+      for (const [from, to, id, opener, back, next, previous] of [
+        [390, 390, 'drawer', 'menu', MENU, '5Tuple', 'Skip to content'],
+        [960, 961, 'drawer', 'menu', 'Collector'],
+        [390, 390, 'preferences', 'menu', MENU, '5Tuple', 'Skip to content'],
+        [800, 800, 'preferences', 'settings', SETTINGS, 'Pause', 'Synthetic demo'],
+        [1280, 1280, 'preferences', 'settings', SETTINGS, 'Pause', 'Synthetic demo'],
+        [1280, 390, 'preferences', 'settings', MENU],
+        [390, 390, 'picker', 'range', RANGE, 'Reset', 'Pause'],
+        [1280, 1280, 'picker', 'range', RANGE, 'Reset', 'Pause']
+      ]) for (const [key, want] of [[null, back], [TAB, next], [BACK_TAB, previous]]) {
+        const step = [id, from, to, forcedColors, key ? (key === TAB ? 'Tab' : 'Shift+Tab') : 'Escape only'].join(' ');
+        await page.setViewportSize({ width: from, height: 844 });
+        await page.focus('#' + opener);
+        await page.keyboard.press('Enter');
+        if (id === 'preferences' && opener === 'menu') {
+          await page.focus('#mobile-settings');
+          await page.keyboard.press('Enter');
+        }
+        await page.waitForSelector('#' + id + '[open]');
+        await page.setViewportSize({ width: to, height: 844 });
+        await closing(id);
+        await press(ESCAPE, ...(key ? [key] : []));
+        const end = await settled();
+        assert.ok(end.shown, step + ' ends on ' + end.at);
+        assert.deepEqual(end.moves, [end.at], step + ' moves focus once');
+        if (want) assert.equal(end.at, want, step);
+      }
+    }
     await page.emulateMedia({ forcedColors: 'none' });
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
     await page.setViewportSize({ width: 768, height: 900 });
