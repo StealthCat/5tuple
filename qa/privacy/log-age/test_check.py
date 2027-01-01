@@ -30,7 +30,7 @@ def one(age, service="api", project="flowwatch-private", image="flowwatch-privat
 
 class Check(unittest.TestCase):
     def run_check(self, *found, args=(), clock=NOW, engine=None, inspect=None):
-        ids = [f"{i:064x}" for i in range(len(found))]
+        ids = [c["Id"] for c in found]
         answers = {"info": json.dumps((engine or clock).isoformat()), "ps": "\n".join(ids), "inspect": inspect or json.dumps(found)}
         real = check.check
         with mock.patch.object(check, "docker", lambda op, *_: answers[op]), \
@@ -44,8 +44,8 @@ class Check(unittest.TestCase):
         self.assertEqual((got, text in out), (code, True), out)
 
     def test_ages(self):
-        self.expect(0, "Docker's logs: VERIFIED", one(1), one(119.9, "proxy"))
-        self.expect(1, "due in 48.0 h", one(120))
+        self.expect(0, "Docker's logs: VERIFIED", one(1), one(95.9, "proxy"))
+        self.expect(1, "due in 72.0 h", one(96))
         self.expect(1, "due in 0.1 h", one(167.9))
         self.expect(1, "OVERDUE", one(168))
         self.expect(1, "OVERDUE", one(1), one(5000, "proxy"))
@@ -53,7 +53,7 @@ class Check(unittest.TestCase):
     def test_time_passes(self):
         """The same quiet container: fine at first, a warning in time, then overdue. A replacement is fine again."""
         quiet = one(0)
-        for days, code in ((0, 0), (4.9, 0), (5.1, 1), (6.9, 1), (7, 1), (30, 1)):
+        for days, code in ((0, 0), (3.9, 0), (4.1, 1), (6.9, 1), (7, 1), (30, 1)):
             self.assertEqual(self.run_check(quiet, clock=NOW + timedelta(days=days))[0], code, days)
 
     def test_a_restart_proves_nothing(self):
@@ -75,6 +75,21 @@ class Check(unittest.TestCase):
             self.expect(2, "goes to another place", one(1, driver=driver))
         self.expect(0, "keeps no log", one(500, driver="none"))
 
+    def test_outside_text_is_never_printed(self):
+        for found in (one(1, MARKER), one(200, MARKER, oneoff=True), one(1, MARKER, project=MARKER), one(1, image="flowwatch/" + MARKER, project="x"),
+                      one(1, status=MARKER), one(1, driver=MARKER), one(200, MARKER, status="dead")):
+            self.run_check(found)  # looks for the marker in every output
+        self.expect(1, "other service: 200.0 h old", one(200, MARKER))
+        self.expect(2, "its state is not known", one(1, status=MARKER))
+        self.expect(2, "project 1 of those named", one(1), args=["--project", MARKER])
+
+    def test_the_answer_must_match_the_list(self):
+        young, old = one(1), one(200)
+        for wrong in ([young, young], [young], [young, old, old], [young, one(1)], [young, old | {"Id": old["Id"][:12]}]):
+            self.expect(2, "other containers than it listed", young, old, inspect=json.dumps(wrong))
+        self.expect(1, "OVERDUE", young, old, inspect=json.dumps([old, young]))
+        self.expect(2, "other containers than it listed", young, young)
+
     def test_clock(self):
         self.expect(2, "contradict", one(-2))
         self.expect(2, "contradict", one(-2, status="created", started=ZERO))
@@ -86,7 +101,7 @@ class Check(unittest.TestCase):
 
     def test_nothing_is_overlooked(self):
         self.expect(2, "no containers")
-        self.expect(2, "project typo", one(1), args=["--project", "flowwatch-private", "--project", "typo"])
+        self.expect(2, "project 2 of those named", one(1), args=["--project", "flowwatch-private", "--project", "typo"])
         self.expect(2, "another project", one(1), one(1, project="restored"))
         self.expect(2, "another project", one(1), one(1, project=None))
         self.expect(0, "0 other containers", one(1), one(1, project="restored"), args=["--project", "flowwatch-private", "--project", "restored"])
@@ -100,10 +115,22 @@ class Check(unittest.TestCase):
             self.assertIn("stays blocked until a person", self.run_check(*found)[1])
 
     def test_a_missed_replacement(self):
-        """Replaced on Monday, missed on Thursday. The daily check warns on Saturday, two days before the limit."""
+        """Replaced on Monday, then never again. The daily check warns on Friday, three days before the limit."""
         monday = one(0)
         codes = [self.run_check(monday, clock=NOW + timedelta(days=d))[0] for d in range(8)]
-        self.assertEqual(codes, [0, 0, 0, 0, 0, 1, 1, 1])
+        self.assertEqual(codes, [0, 0, 0, 0, 1, 1, 1, 1])
+
+    def test_there_is_time_to_act(self):
+        """Whatever the hour of the daily check, its first warning leaves a day to act and a day to spare. If one check is missed, the day to spare is left."""
+        box = one(0)
+        for first in range(0, 240):  # tenths of an hour after the replacement
+            ages = [first / 10 + 24 * n for n in range(9)]
+            warned = [a for a in ages if self.run_check(box, clock=NOW + timedelta(hours=a))[0] == 1]
+            self.assertGreaterEqual(check.MAX - warned[0], check.ACT + check.MARGIN)
+            self.assertGreaterEqual(check.MAX - warned[1], check.MARGIN)
+        self.expect(1, "check again by 2027-01-21 12:00 UTC", one(120), one(1))
+        self.expect(1, "check again now", one(144))
+        self.expect(0, "check again by 2027-01-26 11:00 UTC", one(1), one(900, driver="none"))
 
     def test_previous_containers(self):
         """A young replacement does not account for the container it replaced."""
@@ -156,13 +183,15 @@ class Check(unittest.TestCase):
     def test_a_container_that_vanishes(self):
         calls = []
 
-        def docker(op, *ids):
+        left = one(1)
+
+        def docker(op, *args):
             calls.append(op)
             if op == "ps":
-                return "a b" if calls.count("ps") == 1 else "a"
-            if len(ids) > 3:
+                return left["Id"] + (" " + "b" * 64 if calls.count("ps") == 1 else "")
+            if "b" * 64 in args:
                 raise check.Unverified("docker inspect failed")
-            return json.dumps([one(1)])
+            return json.dumps([left])
         with mock.patch.object(check, "docker", docker):
             self.assertEqual(len(check.containers()), 1)
 

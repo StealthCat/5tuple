@@ -155,12 +155,12 @@ def fixtures(c, image):
             c.same("the volume kept its data", sh("docker", "exec", f"{project}-quiet-1", "cat", "/kept/file").stdout, "synthetic\n")
 
             one = sh("docker", "compose", "-p", project, "-f", d + "/both.yaml", "run", "--detach", "quiet", "true").stdout.strip()
-            c.true("a stopped one-off container is listed", until(lambda: "quiet (one-off)" in check(project)[1] and "exited" in check(project)[1], 5))
+            c.true("a stopped one-off container is listed", until(lambda: "other service (one-off)" in check(project)[1] and "exited" in check(project)[1], 5))
             sh("docker", "rm", one)
             sh("docker", "create", "--label", "com.docker.compose.project=" + project, "--label", "com.docker.compose.service=forwarding",
                "--log-driver", "syslog", "--log-opt", "syslog-address=udp://127.0.0.1:9", image)
             code, text = check(project)
-            c.true("another log driver: not verified", code == 2 and "forwarding: its log goes to another place" in text)
+            c.true("another log driver: not verified", code == 2 and "its log goes to another place" in text)
             code, text = check(project, DOCKER_HOST="unix://" + d + "/nothing")
             c.true("engine away: not verified", code == 2 and "NOT VERIFIED" in text)
         finally:

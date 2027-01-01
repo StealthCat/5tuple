@@ -19,10 +19,15 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 MAX = 168  # hours, docs/architecture/privacy.md
+DAILY, ACT, MARGIN = 24, 24, 24  # hours: until the next daily check, to act on it, and to verify or try again
 SKEW = timedelta(minutes=1)
 IMAGES = ("flowwatch", "5tuple")  # how images of this project begin, whatever started them
 KEPT_HERE = ("json-file", "local")  # drivers whose files go with the container
 OK, DUE, UNVERIFIED = range(3)
+# Labels and states come from outside, so only these words are ever printed.
+SERVICES = {"preflight", "history", "collector", "api", "proxy", "accounts", "clickhouse", "migrate", "provision", "maintain", "writer",
+            "enable", "disable", "verify-gateway", "unverify-gateway"}
+STATES = {"created", "running", "paused", "restarting", "exited", "removing", "dead"}
 BLOCKED = "The pilot stays blocked until a person has also confirmed the copies that Docker does not know: forwarded logs, the host's journal, snapshots or backups of Docker's data, and output saved by hand."
 
 
@@ -56,8 +61,8 @@ def containers():
             return []
         try:
             found = json.loads(docker("inspect", "--type", "container", *ids))
-            if len(found) != len(ids):
-                raise Unverified("Docker left out a container")
+            if len(set(ids)) != len(ids) or sorted(c["Id"] for c in found) != sorted(ids):
+                raise Unverified("Docker described other containers than it listed")
             return found
         except Unverified:
             if last:
@@ -67,7 +72,9 @@ def containers():
 def judge(c, projects, now, limit, within):
     """What is wrong with one container, as (code, text), or None if it is not one of ours."""
     labels = c["Config"]["Labels"] or {}
-    project, service = labels.get("com.docker.compose.project"), labels.get("com.docker.compose.service", "unnamed")
+    project, service = labels.get("com.docker.compose.project"), labels.get("com.docker.compose.service")
+    if service not in SERVICES:
+        service = "other service"
     if project not in projects:
         if not c["Config"]["Image"].startswith(IMAGES):
             return None
@@ -75,6 +82,8 @@ def judge(c, projects, now, limit, within):
     if labels.get("com.docker.compose.oneoff") == "True":
         service += " (one-off)"
     created, state = moment(c["Created"]), c["State"]
+    if state["Status"] not in STATES:
+        return service, UNVERIFIED, "its state is not known to this check"
     times = [t for t in (moment(state["StartedAt"]), moment(state["FinishedAt"])) if t]
     if created is None or created > now + SKEW or any(t < created - SKEW or t > now + SKEW for t in times):
         return service, UNVERIFIED, "its dates contradict the clock"
@@ -104,9 +113,11 @@ def check(projects, limit, within, before=(), clock=lambda: datetime.now(timezon
     others = len(found) - len(rows)
     rows += [("previous container", DUE, "still there, with its log") for c in found if c["Id"] in before]
     seen = {(c["Config"]["Labels"] or {}).get("com.docker.compose.project") for c in found}
-    missing = [p for p in projects if p not in seen]
+    missing = [n for n, p in enumerate(projects, 1) if p not in seen]
     codes = {r[1] for r in rows} | ({UNVERIFIED} if missing else set())
-    return sorted(rows), others, missing, DUE if DUE in codes else UNVERIFIED if UNVERIFIED in codes else OK
+    dates = [moment(c["Created"]) for c in found if (c["Config"]["Labels"] or {}).get("com.docker.compose.project") in projects and c["HostConfig"]["LogConfig"]["Type"] != "none"]
+    last = min((d for d in dates if d), default=now) + limit - timedelta(hours=MARGIN)
+    return sorted(rows), others, missing, "now" if last <= now else f"by {last:%Y-%m-%d %H:%M} UTC", DUE if DUE in codes else UNVERIFIED if UNVERIFIED in codes else OK
 
 
 def hours(text):
@@ -132,7 +143,7 @@ def main(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--project", action="append", help="Compose project, can be repeated (flowwatch-private)")
     p.add_argument("--limit", type=hours, default=hours(MAX), help=f"longest age in hours, at most {MAX}")
-    p.add_argument("--within", type=hours, default=hours(48), help="fail this many hours before the limit (48)")
+    p.add_argument("--within", type=hours, default=hours(DAILY + ACT + MARGIN), help="fail this many hours before the limit (72)")
     both = p.add_mutually_exclusive_group()
     both.add_argument("--list", action="store_true", help="only print the IDs of the containers, for --gone")
     both.add_argument("--gone", metavar="FILE", help="also check that none of the containers in this list is left")
@@ -144,7 +155,7 @@ def main(argv):
             print("\n".join(ids))
             return OK if ids else UNVERIFIED
         before = previous(a.gone) if a.gone else ()
-        rows, others, missing, code = check(projects, a.limit, a.within, before)
+        rows, others, missing, last, code = check(projects, a.limit, a.within, before)
     except Unverified as e:
         print(f"NOT VERIFIED: {e}.")
         return UNVERIFIED
@@ -153,12 +164,13 @@ def main(argv):
         return UNVERIFIED
     for service, c, text in rows:
         print(f"{('ok', 'DUE', 'NOT VERIFIED')[c]:12} {service}: {text}")
-    for name in missing:
-        print(f"{'NOT VERIFIED':12} project {name}: no containers. Is the name right?")
+    for n in missing:
+        print(f"{'NOT VERIFIED':12} project {n} of those named: no containers. Is the name right?")
     if before:
         print(f"{len(before)} previous containers were looked for.")
     print(f"{others} other containers on this Docker engine were not checked.")
-    print("Docker's logs: " + ("VERIFIED", "DUE. Replace the containers in time, or stop them", "NOT VERIFIED")[code] + ".")
+    print("Docker's logs: " + ("VERIFIED", "DUE", "NOT VERIFIED")[code] + ".")
+    print(f"Replace the containers and check again {last}. Stopping them does not delete their logs.")
     print(BLOCKED)
     return code
 

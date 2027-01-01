@@ -8,7 +8,7 @@ For [#174](https://github.com/StealthCat/5tuple/issues/174). `check.py` is the r
 python3 -m unittest discover qa/privacy/log-age
 ```
 
-They need Python 3.11, and use made-up answers and a controlled clock: a quiet service over 30 days, a missed maintenance window, a restart, rotation, stopped, one-off and left-over containers, a removal that Docker could not finish, other log drivers, contradicting clocks, an engine that fails or is silent, and private text that must not be printed.
+They need Python 3.11, and use made-up answers and a controlled clock: a quiet service over 30 days, a missed maintenance window, every hour of a daily check, answers of Docker that do not match its list, a restart, rotation, stopped, one-off and left-over containers, a removal that Docker could not finish, other log drivers, contradicting clocks, an engine that fails or is silent, and private text in labels, states and errors that must not be printed.
 
 ## Lab
 
