@@ -44,7 +44,7 @@ Addresses are never joined, even if they share a name. That includes the IPv4 an
 The page reads the status before every request for records. The shell also calls `revalidate()` with its look at the session, every 30 seconds and on return to the tab, for live and paused ranges. That reads only the status, one check at a time, and never extends the session.
 
 - **Access confirmed:** nothing changes.
-- **Access gone, or the status can't be read,** also because of an outage: addresses, names, selection and pending answers are cleared. The time range stays. Nothing is asked for again, not even when access is back or a live minute passes, until a person presses **Try again**, goes Back or Forward, changes the view or opens the page anew. The status is read first then too. After a lost session the page offers **Sign in** instead.
+- **Access gone, or the status can't be read,** also because of an outage: addresses, names, selection and pending answers are cleared. The time range stays. Nothing is asked for again, not even when access is back or a live minute passes, until a person presses **Try again**, goes Back or Forward, changes the view or opens the page anew. The status is read first then too. After a lost session the page offers **Sign in** instead. **Try again** keeps the keyboard focus while minutes pass and after another refusal. Once it works, the focus moves to the heading of what appeared.
 
 A stored policy that withdraws detail is noticed only once the service reports it in the status (#173).
 

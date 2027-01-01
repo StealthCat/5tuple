@@ -82,6 +82,26 @@ const CASES = {
     refuse(false); await stays();
     from = t.calls.length; await again.click(); await t.p.locator('.dv-name').first().waitFor(); const asked = t.calls.slice(from).filter(c => c === 'status' || /query$/.test(c)); assert.equal(asked[0], 'status', 'access comes first'); assert.doesNotMatch(t.p.url(), /end=/);
   }])),
+  ...Object.fromEntries([['disabled', true], ['503', true], ['disabled', false], ['503', false]].map(([name, on]) => [(on ? 'live, ' : 'paused, ') + name + ': the keyboard stays on Try again while minutes pass, and Enter asks once', async t => {
+    const [edit, answer, says] = REFUSALS[name], refuse = x => { t.edit = x ? edit : null; t.answer = x && answer ? { status: answer } : {}; }, focus = () => t.p.evaluate(() => { const e = document.activeElement; return [e.textContent.trim().slice(0, 20), e === window.kept, e.matches(':focus-visible'), getComputedStyle(e).outlineStyle !== 'none']; });
+    const kept = ['Try again', true, true, true], tab = async () => { await t.p.locator('.dv-lead').focus(); await t.p.keyboard.press('Tab'); await t.p.evaluate(() => { window.kept = document.activeElement; }); assert.deepEqual(await focus(), kept); };
+    const step = async ms => { t.now += ms; await t.p.clock.runFor(ms); await pause(30); };
+    if (on) await live(t); await step((118 - Math.floor(X.NOW / 1000) % 60) % 60 * 1000); await t.ready(); await t.open(); refuse(true); await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: says }).waitFor(); await tab(); refuse(false);
+    const d = t.details(), activity = t.count('session/activity'), still = async () => { assert.equal(t.details(), d, 'no detail request by itself'); await t.clean(); };
+    assert.equal(new Date(t.now).getUTCSeconds(), 58); await step(3000); assert.deepEqual(await focus(), kept, 'the next minute'); await still(); await minutes(t); await t.returns(); await pause(100); assert.deepEqual(await focus(), kept, 'more minutes'); await still(); assert.equal(t.count('session/activity'), activity, 'passing time does not extend the session');
+    // Refused again. The button keeps the focus, also while the answer is on its way.
+    refuse(true); t.held = []; t.hold = op => op === 'status'; await t.p.keyboard.press('Enter'); await until(() => t.held.length, 'a held status'); assert.deepEqual(await focus(), kept, 'waiting'); await still(); t.hold = () => false; t.held.forEach(go => go()); await pause(150); assert.deepEqual(await focus(), kept, 'refused again'); await still();
+    // Another control keeps the focus too.
+    await t.p.focus('#toggle'); await minutes(t); assert.equal(await t.p.evaluate(() => document.activeElement.id), 'toggle'); await still(); await tab();
+    refuse(false); t.held = []; t.hold = op => op === 'status'; const from = t.calls.length, body = []; t.edit = (op, x, asked) => { if (op === 'rankings/query') body.push(asked.range); }; await t.p.keyboard.press('Enter'); await until(() => t.held.length, 'a held status'); await still(); t.hold = () => false; t.held.forEach(go => go()); await t.p.locator('.dv-name').first().waitFor();
+    assert.deepEqual(t.calls.slice(from).filter(c => c === 'status' || /query$/.test(c)), ['status', 'rankings/query'], 'one try, access first'); const end = Math.floor((on ? t.now : X.NOW) / MIN) * MIN; assert.deepEqual(body.map(r => [Date.parse(r.from_utc), Date.parse(r.to_utc)]), [[end - 60 * MIN, end]], 'the range shown now');
+    assert.equal(JSON.parse(await t.picked()).device ?? null, null); assert.equal(await t.p.evaluate(() => document.activeElement.textContent), 'Addresses', 'the focus moves to what appeared');
+    if (on) { await t.p.focus('#toggle'); const n = t.details(); await minutes(t); await until(() => t.details() > n, 'new data'); await t.ready(); assert.equal(await t.p.evaluate(() => document.activeElement.id), 'toggle', 'new data takes no focus'); }
+  }])),
+  'live, switched off: a session that ends while Try again has the focus leads to signing in': async t => {
+    await live(t); t.edit = capability('disabled'); await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: 'switched off' }).waitFor(); await t.p.locator('.dv-lead').focus(); await t.p.keyboard.press('Tab'); const d = t.details();
+    t.edit = null; t.answer = { status: 401, session: 401 }; await t.p.keyboard.press('Enter'); await t.p.locator('#main a', { hasText: 'Sign in' }).filter({ visible: true }).first().waitFor(); await t.clean(); assert.equal(t.details(), d);
+  },
   'live, switched off: another range asks for access first, then shows addresses': async t => {
     await live(t); t.edit = capability('disabled'); await t.returns(); await t.p.locator('.dv-lead').filter({ hasText: 'switched off' }).waitFor(); t.edit = null; const from = t.calls.length;
     await t.p.click('#toggle'); await t.p.locator('.dv-name').first().waitFor(); assert.equal(t.calls.slice(from).filter(c => c === 'status' || /query$/.test(c))[0], 'status');
