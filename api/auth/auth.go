@@ -50,8 +50,8 @@ var (
 )
 
 type Config struct {
-	// RevokePrivate removes private data after a committed role change, disable
-	// or deletion. It runs outside the accounts file lock.
+	// RevokePrivate runs outside the file lock after a committed role change,
+	// disable, deletion or password reset by a different administrator.
 	RevokePrivate func(id string)
 	// Accounts is required. With no accounts in it, nobody can sign in.
 	Accounts *Accounts

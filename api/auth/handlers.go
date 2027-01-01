@@ -300,7 +300,8 @@ func (s *Service) changeAccount(w http.ResponseWriter, r *http.Request) {
 			if in.Password != nil {
 				x.Verifier = verifier
 			}
-			revoke = x.Role != list[i].Role || x.Disabled && !list[i].Disabled
+			resetByOther := in.Password != nil && x.ID != s.actor(r)
+			revoke = resetByOther || x.Role != list[i].Role || x.Disabled && !list[i].Disabled
 			if x != list[i] {
 				x.Stamp = rand.Text()
 			}

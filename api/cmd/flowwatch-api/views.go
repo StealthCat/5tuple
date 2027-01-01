@@ -21,8 +21,18 @@ func registerViews(cfg *read.Config, local *auth.Config, retention time.Duration
 	}
 	views := savedviews.New(func(r *http.Request) savedviews.Grant {
 		id, _, err := cfg.Auth.Principal(r.Context())
-		if err != nil || cfg.Auth.Allowed(r.Context(), auth.ReadDetail) != nil {
-			return savedviews.Grant{}
+		if err == nil {
+			err = cfg.Auth.Allowed(r.Context(), auth.ReadDetail)
+		}
+		if err != nil {
+			switch {
+			case errors.Is(err, auth.ErrSignedOut):
+				return savedviews.Grant{Denied: http.StatusUnauthorized}
+			case errors.Is(err, auth.ErrForbidden):
+				return savedviews.Grant{Denied: http.StatusForbidden}
+			default:
+				return savedviews.Grant{Denied: http.StatusServiceUnavailable}
+			}
 		}
 		return savedviews.Grant{Owner: id, ReadDetail: true, Retention: retention, Until: time.Now().Add(retention)}
 	}, op.CheckRequest, nil)

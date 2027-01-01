@@ -22,6 +22,9 @@ const version = 1
 // Grant is populated from the current authenticated session and source policy.
 // Owner must be a stable account ID scoped to the site, never a display name.
 type Grant struct {
+	// Denied is zero on success. Only session loss and service failure
+	// need a distinct status. Other denials return a generic 403.
+	Denied     int
 	Owner      string
 	ReadDetail bool
 	Retention  time.Duration
@@ -104,8 +107,14 @@ func validName(name string) bool {
 		strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
-func allowed(g Grant, now time.Time) bool {
-	return g.ReadDetail && g.Owner != "" && g.Retention > 0 && g.Retention <= 24*time.Hour && now.Before(g.Until)
+func (g Grant) denial(now time.Time) int {
+	if g.Denied == http.StatusUnauthorized || g.Denied == http.StatusServiceUnavailable {
+		return g.Denied
+	}
+	if g.Denied != 0 || !g.ReadDetail || g.Owner == "" || g.Retention <= 0 || g.Retention > 24*time.Hour || !now.Before(g.Until) {
+		return http.StatusForbidden
+	}
+	return 0
 }
 
 func earlier(a, b time.Time) time.Time {
@@ -157,8 +166,8 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g := s.authorize(r)
-	if !allowed(g, s.now()) {
-		w.WriteHeader(http.StatusForbidden)
+	if status := g.denial(s.now()); status != 0 {
+		w.WriteHeader(status)
 		return
 	}
 	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -183,7 +192,10 @@ func (s *Store) apply(r *http.Request, owner string, c command) (int, any) {
 	// reenter this store. No client-supplied account identifiers are used.
 	g := s.authorize(r)
 	now := s.now().UTC()
-	if r.Context().Err() != nil || owner != g.Owner || !allowed(g, now) {
+	if status := g.denial(now); status != 0 {
+		return status, nil
+	}
+	if r.Context().Err() != nil || owner != g.Owner {
 		return 403, nil
 	}
 	s.purge(now)

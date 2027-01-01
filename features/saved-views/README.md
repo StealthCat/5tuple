@@ -8,7 +8,7 @@ Add `-saved-views` to a detail-enabled `flowwatch-api` trial. Without the flag, 
 
 Create one Store per site using New. Pass a fast, non-reentrant authorization function that obtains the stable site-scoped account ID and current read_detail decision from the protected session. Supply the shortest applicable source retention and absolute UTC expiry in Grant. Pass the [v1 queryFlows operation](../../contracts/api/README.md)'s CheckRequest method as the query validator. Pass nil for the ordinary system clock or a controlled clock for tests.
 
-Send same-origin JSON commands to `POST /api/saved-views` with the signed-in session. Put the opaque id and filters only in the body. The protected mux applies origin checks and the route requires `read_detail`. Keep request bodies out of logs and disable shared caching. The handler checks before decoding and again after waiting for the body and store lock. An opaque 128-bit key does not confer access. Unknown, deleted, expired and other-owner keys all return an empty 404. A missing session returns 401. Missing permission returns 403. Responses carry Cache-Control no-store.
+Send same-origin JSON commands to `POST /api/saved-views` with the signed-in session. Put the opaque id and filters only in the body. The protected mux applies origin checks and the route requires `read_detail`. Keep request bodies out of logs and disable shared caching. The handler checks before decoding and again after waiting for the body and store lock. An opaque 128-bit key does not confer access. Unknown, deleted, expired and other-owner keys all return an empty 404. At entry and after waiting, a lost session returns 401, unavailable account state returns 503 and a valid session without permission returns 403. Denials contain no view data. Responses carry Cache-Control no-store.
 
 | Action | Body fields besides action | Result |
 | --- | --- | --- |
@@ -24,7 +24,11 @@ A version 1 definition includes a name, 1–1440 minutes, end_utc (null for roll
 
 The bounded store holds up to 50 views per owner and 1000 per process in memory. Links survive a page reload in the same authorized scope. Restarting the service loses them. No disk persistence is proposed. Rolling definitions expire within one source retention period of creation. Fixed definitions expire when the oldest minute leaves retention. An earlier source deadline wins. A shorter policy can reduce the deadline and rename cannot extend it.
 
-The API checks the live account on each action. Successful role changes, disabling an account and deleting it synchronously remove its views after the account update commits. Restoring permissions cannot restore those views. Sign-out invalidates the session but leaves definitions available to the same owner on the next sign-in. The server checks expiry on access and sweeps idle entries every minute. Browser cancellation and local state cleanup await shell integration. Follow the [privacy policy](../../docs/architecture/privacy.md).
+The API checks the live account on each action. A committed role change, disable, deletion or password reset by another administrator synchronously removes only the affected account’s views. Restoring permissions or signing in with the new credential cannot recover them. A failed reset or a self-service password change verified with the current password preserves the views. Sign-out invalidates the session but leaves definitions available to the same owner on the next sign-in. The server checks expiry on access and sweeps idle entries every minute. Browser cancellation and local state cleanup await shell integration. Follow the [privacy policy](../../docs/architecture/privacy.md).
+
+### Trusted host recovery
+
+The [account recovery command](../../api/auth/README.md) is a trusted host operation. It runs outside the API process and cannot invoke the in-memory revocation callback. Recovering an existing account while the API runs can leave that account’s saved views available to the new credential. Stop the API before host recovery and start it again before granting access. Restart clears **all** in-memory views for every owner.
 
 ## Synthetic checks
 

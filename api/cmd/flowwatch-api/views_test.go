@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -134,24 +135,61 @@ func TestSavedViewRoutes(t *testing.T) {
 		change(`{"role":"admin","disabled":false}`)
 		send(admin, browser, "PATCH", "/api/accounts/"+peer.ID, strings.NewReader(`{"role":"invalid"}`), 400)
 		call(other, own, 200)
-		payload, err := json.Marshal(own)
-		check(t, err)
-		body := &delayedBody{bytes.NewReader(payload), func() { change(`{"role":"viewer"}`) }}
-		if send(other, browser, "POST", path, body, 403) != "" || body.before != nil {
-			t.Fatal("delayed read")
+		delayed := func(command fields, status int, during func()) {
+			t.Helper()
+			payload, err := json.Marshal(command)
+			check(t, err)
+			body := &delayedBody{bytes.NewReader(payload), during}
+			if send(other, browser, "POST", path, body, status) != "" || body.before != nil {
+				t.Fatal("expected empty denial after reading body")
+			}
 		}
+		// Keep the account's definitions when the owner verifies the old password.
+		next := rand.Text()
+		changed := request(t, h, client, "/api/session/password", fields{"current": pass, "new": next}, other, 200)
+		other = changed.Result().Cookies()[0]
+		call(other, own, 200)
+		send(admin, browser, "PATCH", "/api/accounts/"+peer.ID, strings.NewReader(`{"password":"short"}`), 400)
+		call(other, own, 200)
+
+		// A failed account read and a lost session must both deny without mutation.
+		accounts := args[slices.Index(args, "-accounts")+1]
+		original, err := os.ReadFile(accounts)
+		check(t, err)
+		before := call(other, list, 200)
+		for _, command := range []fields{own, save} {
+			delayed(command, 503, func() { check(t, os.WriteFile(accounts, []byte("{"), 0600)) })
+			check(t, os.WriteFile(accounts, original, 0600))
+			delayed(command, 401, func() { send(other, browser, "DELETE", "/api/session", nil, 204) })
+			other = request(t, h, "10.9.0.9", "/api/session", fields{"name": "second", "password": next}, nil, 200).Result().Cookies()[0]
+			if call(other, list, 200) != before {
+				t.Fatal("denied request changed saved views")
+			}
+		}
+
+		// Another administrator resets this credential during a save.
+		pass = rand.Text()
+		reset, err := json.Marshal(fields{"password": pass})
+		check(t, err)
+		delayed(save, 401, func() { change(string(reset)) })
+		call(other, list, 401)
+		other = login("second", pass)
+		if call(other, list, 200) != "[]\n" {
+			t.Fatal("new credential inherited private views")
+		}
+		call(other, own, 404)
+		call(admin, get, 200)
+
+		check(t, json.Unmarshal([]byte(call(other, save, 201)), &rolling))
+		own["id"] = rolling.ID
+		delayed(own, 401, func() { change(`{"role":"viewer"}`) })
 		call(other, list, 401)
 		call(login("second", pass), own, 403)
 		change(`{"role":"admin"}`)
 		other = login("second", pass)
 		call(other, own, 404)
 		call(other, save, 201)
-		payload, err = json.Marshal(save)
-		check(t, err)
-		body = &delayedBody{bytes.NewReader(payload), func() { change(`{"disabled":true}`) }}
-		if send(other, browser, "POST", path, body, 403) != "" || body.before != nil {
-			t.Fatal("delayed save")
-		}
+		delayed(save, 401, func() { change(`{"disabled":true}`) })
 		call(other, list, 401)
 		change(`{"disabled":false}`)
 		other = login("second", pass)

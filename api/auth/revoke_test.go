@@ -35,8 +35,16 @@ func TestPrivateRevocation(t *testing.T) {
 			t.Fatalf("got %d callbacks, want %d", calls, step.want)
 		}
 	}
-	admin.want(204, "DELETE", path, "")
+	admin.want(400, "PATCH", path, `{"password":"short"}`)
+	if calls != 3 {
+		t.Fatal("failed reset revoked data")
+	}
+	admin.want(200, "PATCH", path, `{"password":"TEST-ONLY-replacement-password"}`)
 	if calls != 4 {
+		t.Fatal("missing reset callback")
+	}
+	admin.want(204, "DELETE", path, "")
+	if calls != 5 {
 		t.Fatal("missing deletion callback")
 	}
 }
