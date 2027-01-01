@@ -8,9 +8,14 @@ const AlertInbox = (() => {
   const FAIL = {
     signed_out: 'You are signed out. Sign in to see alerts.', denied: 'This account cannot do that.', changed: 'This alert changed before your action arrived, so nothing was applied. Check it again below.',
     maintenance: 'This source is in maintenance. Alerts cannot be acknowledged until it ends.', invalid: 'The service refused these settings. Nothing was changed.',
-    throttled: 'Too many requests. Wait a moment, then try again.'
+    throttled: 'Too many requests. Wait a moment, then try again.', off: 'Alerts are off in the service now. Nothing was changed.'
   };
   const fail = kind => FAIL[kind] ?? 'The alert service did not answer. Nothing is known to have changed.';
+  const NONE = {
+    signed_out: ['Signed out', FAIL.signed_out], denied: ['No access', 'This account cannot see alerts.'],
+    off: ['Alerts are off', 'The service does not check any alert rules, so this is not a sign of health. Whoever runs the service can turn alerts on.'],
+    failed: ['Cannot load alerts', 'Alerts are unavailable. This says nothing about your network.']
+  };
   const STEP = { pending: 'Limit reached', active: 'Alert opened', acknowledged: 'Acknowledged', resolved: 'Recovered' };
   const CLOSED = { 'limits changed': 'Closed because the limits changed, not because it recovered', 'rule turned off': 'Closed because the rule was turned off, not because it recovered' };
   const step = t => CLOSED[t.reason] ?? STEP[t.to];
@@ -32,9 +37,11 @@ const AlertInbox = (() => {
   const iso = t => new Date(t).toISOString();
 
   /* api: alerts, act, maintain, preview, change. Each resolves to {ok, data} or {ok: false, kind}.
-     clock: server time in ms. pivot(view, context) opens another page and may read context.source_id from memory. */
-  function create(root, { api, clock, pivot }) {
-    let data = null, error = null, view = null, end = 0, selected = null, filters = { ...M.defaults }, turn = 0, job = null, drawn = '';
+     clock: server time in ms. pivot(view, context) opens another page and may read context.source_id from memory.
+     handoff: the shell's shared private state. Losing access here clears it, and clearing it empties this page. links: {signin} */
+  function create(root, { api, clock, pivot, handoff, links = {} }) {
+    let data = null, error = null, view = null, end = 0, selected = null, filters = { ...M.defaults }, turn = 0, job = null, drawn = '', face = '', checking = Promise.resolve();
+    let here = false, visit = 0, access = new AbortController(); // a visit ends when the page is left, access when the session does
     const say = el('div', { className: 'fw-sr', role: 'status' });
     const notice = el('div'), body = el('div', { className: 'fw-stack' }), modal = el('dialog', { className: 'fw-dialog', id: 'al-dialog', 'aria-labelledby': 'al-dialog-title' });
     root.replaceChildren(say, notice, body, modal);
@@ -48,20 +55,43 @@ const AlertInbox = (() => {
       notice.replaceChildren(text ? el('div', { className: 'fw-notice fw-' + tone }, FlowUI.icon(tone === 'bad' ? 'error' : 'check'), el('div', { className: 'fw-notice__body' }, text)) : '');
       say.textContent = text;
     }
-    function forget() { data = null; selected = null; filters = { ...M.defaults }; if (modal.open) modal.close(); modal.replaceChildren(); }
+    function empty() { visit++; turn++; job?.abort(); data = null; error = null; face = ''; tell(''); if (modal.open) modal.close(); modal.replaceChildren(); body.replaceChildren(); }
+    function forget(kind) { access.abort(); access = new AbortController(); empty(); selected = null; filters = { ...M.defaults }; error = here ? kind : null; draw(); }
+    handoff?.onClear(() => forget('signed_out'));
+    function lose(kind) { handoff?.clear(); forget(kind); }
+
+    // For everything but the list. Null when the answer no longer counts: the page was left, or access ended first. A sign-out counts until then, whoever notices it.
+    async function ask(call) {
+      const asked = visit, mine = access, r = await call(mine.signal);
+      if (mine !== access) return null;
+      if (r.kind === 'signed_out') { lose(r.kind); return null; }
+      return asked === visit ? r : null;
+    }
+    // Shows the newest state first, then what became of the action.
+    async function report(text, tone) {
+      const asked = visit;
+      await load();
+      if (asked !== visit) return false;
+      tell(text, tone); return true;
+    }
 
     async function load() {
       const mine = ++turn;
       job?.abort(); job = new AbortController();
       const r = await api.alerts(job.signal);
       if (mine !== turn) return;
-      if (r.ok) { data = { ...r.data, incidents: M.dedupe(r.data.incidents) }; error = null; } else { error = r.kind; if (CLEAR.includes(r.kind)) forget(); }
+      if (CLEAR.includes(r.kind)) return lose(r.kind);
+      if (r.kind === 'off') return data ? forget(r.kind) : (error = r.kind, draw());
+      if (r.ok) { data = { ...r.data, incidents: M.dedupe(r.data.incidents) }; error = null; } else error = r.kind;
       draw();
     }
 
     function focusKey() { const a = document.activeElement; return root.contains(a) && !modal.contains(a) ? a.dataset.key : null; }
     function draw() {
-      if (!view) return;
+      if (!here) return;
+      const now = data ? '' : 'no data, ' + error;
+      if (now && now === face) return; // the same words again would only interrupt a screen reader
+      face = now;
       const key = focusKey();
       body.replaceChildren(...page());
       if (key) {
@@ -74,9 +104,10 @@ const AlertInbox = (() => {
     function page() {
       if (!data) {
         if (!error) return [el('div', { className: 'fw-card fw-loading', role: 'status' }, 'Loading alerts')];
-        const text = error === 'denied' ? 'This account cannot see alerts.' : error === 'signed_out' ? FAIL.signed_out : 'Alerts are unavailable. This says nothing about your network.';
-        return [el('div', { className: 'fw-card fw-empty', role: 'alert' }, el('h2', {}, error === 'signed_out' ? 'Signed out' : error === 'denied' ? 'No access' : 'Cannot load alerts'), el('p', {}, text),
-          CLEAR.includes(error) ? null : button('Try again', 'fw-button--primary', () => load(), { 'data-key': 'retry' }))];
+        const [title, text] = NONE[error] ?? NONE.failed;
+        return [el('div', { className: 'fw-card fw-empty', role: 'alert' }, el('h2', {}, title), el('p', {}, text),
+          error === 'signed_out' ? links.signin && el('a', { className: 'fw-button fw-button--primary', href: links.signin }, 'Sign in')
+            : error === 'denied' ? null : button('Try again', 'fw-button--primary', e => { FlowUI.setBusy(e.currentTarget, true); face = ''; load(); }, { 'data-key': 'retry' }))];
       }
       const now = clock(), { rows, outside } = M.select(data.incidents, filters, range(), now), x = data.incidents.find(i => i.id === selected);
       const out = [];
@@ -88,7 +119,7 @@ const AlertInbox = (() => {
       const left = el('div', { className: 'fw-stack al-left' }, el('section', { className: 'fw-card', 'aria-labelledby': 'al-title' },
         el('div', { className: 'fw-row fw-row--between' }, el('h2', { id: 'al-title', tabIndex: -1, 'data-key': 'list' }, rows.length === 1 ? '1 alert' : rows.length + ' alerts'),
           button('Refresh', 'fw-button--quiet', () => load(), { 'data-key': 'refresh' })), filterBar(), outside ? el('p', { className: 'fw-muted' }, outside + (outside === 1 ? ' open alert is' : ' open alerts are') + ' outside this time range.') : null,
-        rows.length ? list(rows, now) : empty(now)), rules(now));
+        rows.length ? list(rows, now) : none(now)), rules(now));
       const cols = el('div', { className: 'al-cols' }, left);
       if (x) { cols.dataset.open = ''; cols.append(detail(x, now)); }
       out.push(cols);
@@ -116,7 +147,7 @@ const AlertInbox = (() => {
     }
 
     // No alerts is only good news when something was able to look.
-    function empty(now) {
+    function none(now) {
       const states = data.rules.map(r => judge(r, now).state), watching = states.filter(s => s === 'watching' || s === 'open').length;
       const filtered = data.incidents.length && (filters.show !== 'open' || filters.severity !== 'all' || filters.source !== 'all');
       const [title, text] = filtered ? ['No alerts match', 'Change the filters or the time range.']
@@ -171,11 +202,10 @@ const AlertInbox = (() => {
       FlowUI.setBusy(b, true);
       const request = { id: x.id, revision: x.revision, action };
       if (action === 'snooze') request.until_utc = iso(clock() + body.querySelector('#al-snooze').value * M.MINUTE);
-      const r = await api.act(request);
-      if (!r.ok && CLEAR.includes(r.kind)) { error = r.kind; if (r.kind === 'signed_out') { forget(); turn++; draw(); return; } }
-      await load();
-      tell(r.ok ? { acknowledge: 'Acknowledged. The alert stays open until it recovers.', snooze: 'Snoozed.', unsnooze: 'Snooze ended.' }[action] : fail(r.kind), r.ok ? 'good' : 'bad');
-      if (r.ok && data) body.querySelector('[data-key=heading]')?.focus();
+      const r = await ask(signal => api.act(request, signal));
+      if (!r) return;
+      const told = await report(r.ok ? { acknowledge: 'Acknowledged. The alert stays open until it recovers.', snooze: 'Snoozed.', unsnooze: 'Snooze ended.' }[action] : fail(r.kind), r.ok ? 'good' : 'bad');
+      if (told && r.ok && data) body.querySelector('[data-key=heading]')?.focus();
     }
 
     function dialog(title, opener, ...kids) {
@@ -186,6 +216,7 @@ const AlertInbox = (() => {
       // A refresh replaces the opener while the dialog is open.
       modal.addEventListener('close', () => { if (!opener.isConnected) [...body.querySelectorAll('[data-key]')].find(n => n.dataset.key === key)?.focus(); }, { once: true });
     }
+    const up = control => modal.open && control.isConnected; // the dialog that asked is still the one on screen
     const field = (label, control) => el('div', { className: 'fw-field' }, el('label', { htmlFor: control.id }, label), control);
 
     function maintenance(opener) {
@@ -200,10 +231,13 @@ const AlertInbox = (() => {
       which.onchange = fill; fill();
       const go = button('Apply', 'fw-button--primary', async () => {
         FlowUI.setBusy(go, true);
-        const r = await api.maintain({ source_id: which.value, revision: seen, until_utc: +long.value ? iso(clock() + long.value * M.MINUTE) : null });
+        const request = { source_id: which.value, revision: seen, until_utc: +long.value ? iso(clock() + long.value * M.MINUTE) : null };
+        const r = await ask(signal => api.maintain(request, signal));
+        if (!r) return;
         FlowUI.setBusy(go, false);
-        if (!r.ok && !CLEAR.includes(r.kind) && r.kind !== 'changed') { message.textContent = fail(r.kind); return; }
-        modal.close(); await load(); tell(r.ok ? 'Maintenance updated.' : r.kind === 'changed' ? 'Maintenance changed before your action arrived, so nothing was applied.' : fail(r.kind), r.ok ? 'good' : 'bad');
+        if (!r.ok && !CLEAR.includes(r.kind) && r.kind !== 'changed' && up(go)) { message.textContent = fail(r.kind); return; }
+        if (up(go)) modal.close();
+        await report(r.ok ? 'Maintenance updated.' : r.kind === 'changed' ? 'Maintenance changed before your action arrived, so nothing was applied.' : fail(r.kind), r.ok ? 'good' : 'bad');
       });
       dialog('Maintenance', opener, field('Source', which), field('For', long), el('p', { className: 'fw-muted' }, 'Rules for this source pause and volume history restarts. Alerts that are already open stay open and cannot be acknowledged until maintenance ends.'), message, el('div', { className: 'fw-dialog__actions' }, go));
     }
@@ -219,19 +253,23 @@ const AlertInbox = (() => {
       const apply = button('Use these limits', 'fw-button--primary', async () => {
         if (!ready) return;
         FlowUI.setBusy(apply, true);
-        const a = await api.change({ ...body_(), revision: r.revision });
+        const request = { ...body_(), revision: r.revision }, a = await ask(signal => api.change(request, signal));
+        if (!a) return;
         FlowUI.setBusy(apply, false);
-        modal.close(); await load(); tell(a.ok ? 'Limits changed. The rule starts again with no history.' : a.kind === 'changed' ? 'This rule changed before your action arrived, so nothing was applied.' : fail(a.kind), a.ok ? 'good' : 'bad');
+        if (up(apply)) modal.close();
+        await report(a.ok ? 'Limits changed. The rule starts again with no history.' : a.kind === 'changed' ? 'This rule changed before your action arrived, so nothing was applied.' : fail(a.kind), a.ok ? 'good' : 'bad');
       });
       async function run() {
         const mine = ++asked;
         ready = null; apply.disabled = true;
         result.replaceChildren(el('p', { className: 'fw-loading' }, 'Checking past data'));
-        const a = await api.preview(body_());
-        if (mine !== asked || !modal.open) return;
+        const request = body_();
+        // The service checks one preview at a time and refuses a second. The newest choice waits for its turn, the ones between are skipped.
+        const a = await (checking = checking.then(() => mine === asked && up(apply) ? ask(signal => api.preview(request, signal)) : null));
+        if (!a || mine !== asked || !up(apply)) return;
         if (!a.ok) {
           result.replaceChildren(el('p', {}, 'Preview failed. ' + fail(a.kind)));
-          if (CLEAR.includes(a.kind)) { modal.close(); await load(); tell(fail(a.kind)); }
+          if (CLEAR.includes(a.kind)) { modal.close(); await report(fail(a.kind)); }
           return;
         }
         const p = a.data, n = p.opened;
@@ -250,9 +288,10 @@ const AlertInbox = (() => {
     const phases = () => data ? data.evaluation.reason + data.incidents.map(x => M.status(x, clock())).join() + M.stale(data, clock()) + data.rules.map(r => judge(r, clock()).state).join() : '';
     return {
       refresh: load,
-      draw(next, shownEnd) { view = next; end = shownEnd; draw(); },
+      draw(next, shownEnd) { here = true; view = next; end = shownEnd; draw(); },
       tick() { if (data && phases() !== drawn) { draw(); say.textContent = 'Alerts updated.'; } }, // an expired snooze returns by itself
-      leave() { job?.abort(); turn++; if (modal.open) modal.close(); }
+      // Filters and the selected alert stay for Back. What the service said does not: coming back asks again.
+      leave() { if (here) { here = false; empty(); } }
     };
   }
   return { create };

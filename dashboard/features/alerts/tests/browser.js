@@ -307,6 +307,7 @@ test('a configured limit outside the usual choices is offered', async p => {
       try { await t.run(page); assert.deepEqual(errors, []); console.log('ok - ' + t.name); } catch (e) { failed++; console.log('not ok - ' + t.name + '\n' + e.message.split('\n').slice(0, 14).join('\n')); }
       await context.close();
     }
+    const inShell = await require('./shell.js')({ browser, contrast, only, update, shots }); ran += inShell.ran; failed += inShell.failed;
     if (update) {
       fs.mkdirSync(shots, { recursive: true });
       const shoot = async (name, width, { theme: look = 'light', ...context }, act) => { const s = await open({ context: { deviceScaleFactor: 2, ...context } }, { width, height: 900 }); await theme(s.page, look); await act?.(s.page); await s.page.mouse.move(1, 1); await s.page.screenshot({ path: path.join(shots, name + '.png'), fullPage: !name.startsWith('preview') }); await s.context.close(); };

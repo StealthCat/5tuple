@@ -70,15 +70,16 @@ const stop = () => new Promise(done => { if (!api || api.exitCode !== null || ap
   step('the demo signs in to nothing');
 
   const a = await profile(), admin = await a.open(SHELL);
-  for (const view of ['overview', 'investigate', 'collector']) { // every link that offers to sign in leads to the live page
+  for (const view of ['overview', 'investigate', 'collector', 'alerts']) { // every link that offers to sign in leads to the live page
     await admin.goto('about:blank'); await admin.goto(SHELL + '#page=' + view); await admin.locator('.fw-header').getByRole('link', { name: 'Account' }).waitFor();
-    if (view === 'overview' || view === 'collector' && await admin.locator('#health').count()) await admin.locator('main').getByRole('link', { name: 'Sign in' }).waitFor(); else await admin.waitForTimeout(700);
+    if (view === 'overview' || view === 'alerts' || view === 'collector' && await admin.locator('#health').count()) await admin.locator('main').getByRole('link', { name: 'Sign in' }).waitFor(); else await admin.waitForTimeout(700);
     for (const link of await admin.getByRole('link', { name: /Sign in|Account/, includeHidden: true }).all()) assert.equal(await link.evaluate(n => n.href), LIVE, view);
   }
   await admin.goto('about:blank'); await admin.goto(SHELL);
   await says(admin, /Sign in/); assert.doesNotMatch(await admin.innerText('#overview'), /\d[\d,]{3,}/); assert.equal(await ask(admin, '/api/v1/status'), 401);
   await admin.locator('#overview').getByRole('link', { name: 'Sign in' }).click(); await admin.waitForURL(LIVE);
   await signIn(admin, [ADMIN[0], 'not the password at all']); await says(admin, /not right/); await signIn(admin, ADMIN); await admin.waitForURL(SHELL + '**'); await loaded(admin);
+  await admin.click('.fw-nav [data-page=alerts]'); await admin.locator('#alerts').getByText('Alerts are off').waitFor(); await admin.click('.fw-nav [data-page=overview]'); await loaded(admin); // this service runs without them
   const cookie = (await a.context.cookies())[0]; assert.deepEqual([cookie.name, cookie.secure, cookie.httpOnly, cookie.sameSite, cookie.path], ['__Host-flowwatch', true, true, 'Strict', '/']);
   step('signed-out overview, sign-in link, wrong password, sign-in, overview with data');
   assert.equal(await ask(admin, '/api/accounts', 'POST', { name: VIEWER[0], password: VIEWER[1], role: 'viewer' }), 201); assert.equal(await ask(admin, '/api/v1/rankings/query', 'POST', ranking), 503); // permitted, but no flow store here

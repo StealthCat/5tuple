@@ -1,8 +1,8 @@
-// Preview harness. Stands in for the shell until the shared routing change is agreed.
+// Preview harness. Stands in for the live shell, without a service.
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
-  FlowView.pages.alerts = 'Alerts'; // the one line view.js would need
+  FlowView.pages.alerts = 'Alerts'; // as shell/live.js does
   const mock = AlertMock.create(ALERT_FIXTURES, { role: new URLSearchParams(location.search).get('role') === 'viewer' ? 'viewer' : 'admin' });
   let handoff = null;
   const inbox = AlertInbox.create($('inbox'), { api: mock, clock: mock.at, pivot: (view, context) => { handoff = context; history.pushState(null, '', FlowView.link(view)); route(); $('title').focus(); } });

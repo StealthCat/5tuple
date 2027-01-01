@@ -9,28 +9,48 @@ const FlowLive = (() => {
   // Whether the service last answered this page as signed in. A 401 makes every page here drop its open requests.
   let signedIn = false, told = -Infinity, telling = null, looking = null, limit = null, confirmed = 0, timers = [], over = false;
   function drop() { signedIn = false; telling?.abort(); looking?.abort(); looking = null; timers.forEach(clearTimeout); limit = null; confirmed = 0; }
-  const api = Object.fromEntries(Object.entries(FlowApi.create()).map(([op, ask]) => [op, async (...args) => {
+  const watched = calls => Object.fromEntries(Object.entries(calls).map(([op, ask]) => [op, async (...args) => {
     const r = await ask(...args);
-    if (op === 'status' && r.ok) clock.set(r.data.now_utc);
+    if ((op === 'status' || op === 'alerts') && r.ok) clock.set(r.data.now_utc);
     if (r.kind === 'signed_out') drop();
     else if (r.ok && !signedIn && !over) { signedIn = true; until(IDLE); look(); }
     return r;
   }]));
+  const api = watched(FlowApi.create()), alerts = watched(AlertClient.create());
   const overview = FlowOverview.create(get('overview'), {
     api, handoff, links: { signin: ACCOUNT, setup: '../onboarding/index.html' }
   });
   const status = signal => overview.readStatus(signal, true);
   const flows = FlowExplorer.create(get('flows'), { api: { ...api, status }, handoff, pause: () => get('toggle').click() });
   const health = FlowHealth.create(get('health'), { api: { ...api, status }, now: overview.now, handoff, links: { signin: ACCOUNT } });
+
+  // Alerts. The page exists only here, so the offline demo never shows its title. Without alerts the service has no such route
+  // and says so to anyone, so the status decides whether somebody is signed in.
+  FlowView.pages.alerts = 'Alerts';
+  async function readAlerts(signal) {
+    const r = await alerts.alerts(signal);
+    if (r.kind !== 'off') return r;
+    const s = await api.status(signal);
+    return s.ok ? r : s;
+  }
+  const inbox = AlertInbox.create(get('alerts'), { api: { ...alerts, alerts: readAlerts }, clock: () => clock.now() ?? 0, handoff, links: { signin: ACCOUNT }, pivot });
+  let due = false; // a hidden tab asks for nothing until it comes back
+  function refresh() { due = document.hidden; if (!due) inbox.refresh(); }
+  document.addEventListener('visibilitychange', () => { if (due && !over && !get('alerts').hidden) refresh(); });
+  setInterval(() => { if (!over) inbox.tick(); }, 1000); // from memory only
+
   function draw(view, end) {
     if (over) return;
+    const entered = view.page === 'alerts' && get('alerts').hidden;
     handoff.restore();
     get('overview').hidden = view.page !== 'overview';
     get('flows').hidden = view.page !== 'investigate';
     get('health').hidden = view.page !== 'collector';
+    get('alerts').hidden = view.page !== 'alerts';
     if (view.page === 'overview') overview.draw(view); else overview.leave();
     if (view.page === 'investigate') flows.draw(view, end); else flows.leave();
     if (view.page === 'collector') health.draw(view); else health.leave();
+    if (view.page === 'alerts') { inbox.draw(view, end); if (entered || view.end === null) refresh(); } else inbox.leave();
   }
 
   // Use the shell's own navigation path for focus, time controls and Back.
@@ -40,16 +60,23 @@ const FlowLive = (() => {
     const end = Date.parse(range?.to_utc) / FlowView.minute;
     if (!FlowView.validRange(start, end) || end > overview.now() || end - start > 1440) return false;
     const next = { ...FlowView.parse(location.hash), page: 'investigate', minutes: end - start, end };
-    handoff.set({ filter, source, reason });
-    history.replaceState(history.state, '', FlowView.link(next));
-    window.dispatchEvent(new PopStateEvent('popstate'));
+    open(next, { filter, source, reason });
     return true;
+  }
+  function open(view, selection) {
+    handoff.set(selection);
+    history.replaceState(history.state, '', FlowView.link(view));
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }
+  // From an alert to the charts of its period. The source goes along in memory, and a filter that was set stays.
+  function pivot(view, { source_id: source }) {
+    if (!over) open({ ...view, end: Math.min(view.end, overview.now()) }, { filter: handoff.get().filter, source });
   }
 
   // Everything private goes now, and nothing that is still on its way can bring it back.
   function wipe() {
     over = true; drop();
-    for (const id of ['overview', 'flows', 'health']) get(id).hidden = true;
+    for (const id of ['overview', 'flows', 'health', 'alerts']) get(id).hidden = true;
     for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
     handoff.clear(); // each page empties itself and stops its requests
   }

@@ -1,7 +1,8 @@
 // Client for the alert routes. Same results as FlowApi: {ok: true, data} or {ok: false, kind, retryAfter}. It never rejects.
+// 'off': the service runs without alerts, so it has no such routes.
 const AlertClient = (() => {
   'use strict';
-  const KINDS = { 400: 'invalid', 401: 'signed_out', 403: 'denied', 429: 'throttled', 503: 'unavailable', 504: 'timeout' };
+  const KINDS = { 400: 'invalid', 401: 'signed_out', 403: 'denied', 404: 'off', 429: 'throttled', 503: 'unavailable', 504: 'timeout' };
   function create({ fetch = (...a) => globalThis.fetch(...a), timeout = 15000 } = {}) {
     async function call(path, body, signal) {
       const late = AbortSignal.timeout(timeout), fail = (kind, retryAfter = null) => ({ ok: false, kind, retryAfter });

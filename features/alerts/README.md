@@ -2,7 +2,7 @@
 
 Go package behind the [alert inbox](../../dashboard/features/alerts/README.md). It runs the [#39 rules](../../services/alerts/README.md), keeps their incidents, and lets administrators acknowledge, snooze, pause and change limits. It sends nothing and starts nothing by itself.
 
-The read API registers it when an operator turns it on. See [alerts in the API](../../api/alerts/README.md). The dashboard shell does not link to the page yet.
+The read API registers it when an operator turns it on. See [alerts in the API](../../api/alerts/README.md).
 
 ## Connect it
 
