@@ -319,7 +319,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       }
     },
     'live shell: addresses on the page or on their way are gone when the session ends': async open => {
-      for (const reading of [false, true]) {
+      for (const mode of ['paused', 'cancelled', 'delivered']) {
         const t = await open({ live: true, manualClock: true, url: SHELL + '#page=devices', signedIn: true }), p = t.page;
         const toggle = () => p.evaluate(() => document.getElementById('toggle').click());
         const finished = path => p.waitForEvent('requestfinished', q => q.url() === ORIGIN + path);
@@ -343,24 +343,56 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         await t.shown(p, /192\.0\.2/);
 
         const held = [];
-        if (reading) {
+        if (mode !== 'paused') {
           t.service.edit = (m, path) => path.startsWith('/api/session') ? 'down' : undefined;
           await p.route(ORIGIN + '/api/v1/rankings/query', route => { held.push(route); }, { times: 1 });
+          // Only this control delivers the held ranking despite cancellation. Observe
+          // the page's own JSON read, not a second read by the test or route.fulfill.
+          if (mode === 'delivered') await p.evaluate(() => {
+            const fetch = window.fetch;
+            window.lateRanking = { parsed: 0, frame: false };
+            window.fetch = async (url, options) => {
+              if (url !== '/api/v1/rankings/query') return fetch(url, options);
+              window.fetch = fetch;
+              const response = await fetch(url, { ...options, signal: undefined });
+              const read = response.json.bind(response);
+              response.json = async () => {
+                const data = await read();
+                window.lateRanking.parsed++;
+                requestAnimationFrame(() => { window.lateRanking.frame = true; });
+                return data;
+              };
+              return response;
+            };
+          });
           await toggle();
           await until(() => held.length, 'read on its way');
         }
         t.service.edit = () => 'down';
         for (let elapsed = 0; elapsed < 25; elapsed += 5) await advance(5);
         assert.equal(await p.evaluate(() => Date.now()), t.service.idle + 10000);
-        await closed(t);
+        const cleared = async () => {
+          await closed(t);
+          assert.ok(await p.evaluate(() => document.getElementById('devices').hidden));
+        };
+        await cleared();
         for (const route of held) {
+          if (mode === 'cancelled') await until(() => route.request().failure(), 'held ranking cancelled');
           const json = reads('/api/v1/rankings/query', route.request().postDataJSON(), t.service.now);
           await route.fulfill({ json });
+          if (mode === 'delivered') {
+            await until(async () => {
+              await advance(0.016);
+              return p.evaluate(() => window.lateRanking.frame);
+            }, 'held ranking decoded and rendered');
+            assert.equal(await p.evaluate(() => window.lateRanking.parsed), 1);
+          }
         }
-        await closed(t);
+        await advance(0.016);
+        await cleared();
         await p.evaluate(() => dispatchEvent(new PopStateEvent('popstate')));
-        await closed(t);
-        assert.ok(await p.evaluate(() => document.getElementById('devices').hidden));
+        await advance(0.016);
+        await cleared();
         assert.equal(t.acts(), 0);
       }
     },
