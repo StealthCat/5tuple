@@ -15,7 +15,7 @@ The host passes in `Authorize`, which must read the current session each time. I
 
 ## Requests
 
-Either an address with up to one hour, or an address with one flow. For a flow, the window runs from 15 minutes before its start to 2 seconds after, which allows for clock differences. Nothing older than 24 hours is accepted. Without a start time reported by the exporter, nothing is read.
+Either an address with up to one hour, or an address with one flow. For a flow, the window runs from 15 minutes before its start to 2 seconds after, which allows for clock differences. The whole window must lie within the last 24 hours. So a flow that started more than 23 hours 45 minutes ago, or less than 2 seconds ago, is refused without reading anything. Without a start time reported by the exporter, nothing is read.
 
 | State | Meaning |
 |---|---|

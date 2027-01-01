@@ -68,13 +68,13 @@ const FlowDNS = (() => {
       const field = (label, control) => { const f = el('label', 'fw-field'); control.classList.add('fw-input'); f.append(el('span', '', label), control); bar.append(f); return control; };
       const choose = (label, options) => { const s = el('select'); for (const [v, text] of [['', 'All'], ...options]) { const o = el('option', '', text); o.value = v; s.append(o); } return field(label, s); };
       const name = el('input'); name.type = 'search'; name.autocomplete = 'off'; name.spellcheck = false; name.maxLength = 253; field('Name contains', name);
-      const decision = choose('Decision', Object.entries(DECISION)), type = choose('Type', [...new Set(events.map(e => e.type))].sort().map(x => [x, x || 'Not reported']));
+      const decision = choose('Decision', Object.entries(DECISION)), type = choose('Type', [...new Set(events.map(e => e.type))].sort().map(x => ['=' + x, x || 'Not reported']));
       const caption = el('caption', 'fw-sr', 'DNS lookups, oldest first'), head = el('tr'), zone = 'Time (UTC)';
       for (const h of [zone, 'Name', 'Type', 'Policy decision', 'Answer', 'DNS server']) { const th = el('th', '', h); th.scope = 'col'; th.setAttribute('role', 'columnheader'); head.append(th); }
       const thead = el('thead'); thead.append(head); t.append(caption, thead, body); t.setAttribute('role', 'table'); head.setAttribute('role', 'row'); for (const g of [thead, body]) g.setAttribute('role', 'rowgroup'); // kept when a phone shows rows as blocks
       wrap.append(t);
       function draw() {
-        const shown = events.filter(e => e.name.includes(name.value.trim().toLowerCase()) && (!decision.value || e.decision === decision.value) && (!type.value || e.type === type.value));
+        const shown = events.filter(e => e.name.includes(name.value.trim().toLowerCase()) && (!decision.value || e.decision === decision.value) && (!type.value || '=' + e.type === type.value));
         body.replaceChildren(...shown.map(e => {
           const row = el('tr'), th = el('th', 'dns-name', e.name || 'Not reported'); th.scope = 'row'; row.setAttribute('role', 'row'); th.setAttribute('role', 'rowheader');
           const cell = (label, text) => { const c = el('td', '', text); c.dataset.label = label; c.setAttribute('role', 'cell'); return c; };

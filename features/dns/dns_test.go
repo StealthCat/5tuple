@@ -190,6 +190,37 @@ func TestRequests(t *testing.T) {
 	}
 }
 
+// The window read for a flow obeys the same limits as one that was asked for.
+func TestFlowWindow(t *testing.T) {
+	now := start.Add(time.Hour)
+	for _, c := range []struct {
+		name string
+		ago  time.Duration
+		ok   bool
+	}{
+		{"inside", time.Hour, true},
+		{"oldest edge", Oldest - Lookback, true},
+		{"looks back too far", Oldest - Lookback + 1, false},
+		{"reads 24h10m back", Oldest - 5*time.Minute, false},
+		{"newest edge", Skew, true},
+		{"looks ahead of the clock", Skew - 1, false},
+		{"starts now", 0, false},
+	} {
+		s, src := service(blockinator.Page{})
+		held, clocks := 0, 0
+		s.Holder = func(context.Context, netip.Addr, time.Time, time.Time) Holder { held++; return OneDevice }
+		s.Now = func() time.Time { clocks++; return now }
+		at := now.Add(-c.ago)
+		_, err := s.Timeline(context.Background(), Request{Client: laptop, Flow: &Flow{web, at}})
+		if c.ok && (err != nil || len(src.asks) != 1 || held != 1 || src.asks[0].From != at.Add(-Lookback) || src.asks[0].To != at.Add(Skew)) || !c.ok && (err != ErrInvalid || len(src.asks) != 0 || held != 0) {
+			t.Errorf("%s: %v, %d reads, %d holders", c.name, err, len(src.asks), held)
+		}
+		if clocks != 1 {
+			t.Errorf("%s: read the clock %d times", c.name, clocks)
+		}
+	}
+}
+
 // The rows that Blockinator itself would store never give a name, whatever the
 // flow and however well the client is known.
 func TestBlockinatorNeverNames(t *testing.T) {

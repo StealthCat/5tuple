@@ -129,19 +129,19 @@ func (s *Service) Timeline(ctx context.Context, r Request) (Result, error) {
 	if !on {
 		return Result{State: Disabled, Events: []Event{}}, nil
 	}
-	if !check(r, s.Now()) {
+	if r.Flow != nil && !r.Flow.Start.IsZero() {
+		r.From, r.To = r.Flow.Start.Add(-Lookback), r.Flow.Start.Add(Skew)
+	}
+	if !check(r, s.Now()) { // the window itself, also when a flow sets it
 		return Result{}, ErrInvalid
 	}
 	if s.Source == nil {
 		return Result{State: NoSource, Events: []Event{}}, nil
 	}
 	out := Result{State: Ready, Events: []Event{}}
-	if r.Flow != nil {
-		if r.Flow.Start.IsZero() {
-			out.Link = TimeUnknown // never replaced by export or arrival time
-			return out, nil
-		}
-		r.From, r.To = r.Flow.Start.Add(-Lookback), r.Flow.Start.Add(Skew)
+	if r.Flow != nil && r.Flow.Start.IsZero() {
+		out.Link = TimeUnknown // never replaced by export or arrival time
+		return out, nil
 	}
 	from, to := r.From.UTC(), r.To.UTC()
 	out.From, out.To = &from, &to
@@ -195,11 +195,11 @@ func check(r Request, now time.Time) bool {
 	ok := func(a netip.Addr) bool {
 		return a.IsValid() && !a.Is4In6() && a.Zone() == "" && !a.IsUnspecified() && !a.IsMulticast()
 	}
-	if !ok(r.Client) {
+	if !ok(r.Client) || r.Flow != nil && !ok(r.Flow.Remote) {
 		return false
 	}
-	if r.Flow != nil {
-		return ok(r.Flow.Remote) && (r.Flow.Start.IsZero() || recent(r.Flow.Start))
+	if r.Flow != nil && r.Flow.Start.IsZero() {
+		return true // nothing will be read
 	}
 	return recent(r.From) && recent(r.To) && r.From.Before(r.To) && r.To.Sub(r.From) <= blockinator.MaxWindow
 }

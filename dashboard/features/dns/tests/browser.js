@@ -29,6 +29,16 @@ check('the timeline says when, filters by keyboard and never names a flow', asyn
   await p.keyboard.press('Tab'); await p.keyboard.type('Blocked'); assert.equal(await rows(p), 1); assert.match(await p.innerText('#dns tbody'), /Blocked · On a block list/);
   await p.getByLabel('Type').selectOption('A'); assert.match(await text(p), /1 of 3/);
 });
+check('a type that was not reported is its own choice, by keyboard', async p => {
+  const row = (name, type) => ({ time_utc: '2026-07-01T12:00:00Z', name, type, decision: 'allowed', reason: 'not_listed', answer: 'not_recorded' }), names = () => p.locator('#dns tbody th').allInnerTexts();
+  await show(p, { data: { state: 'ready', events: [row('none.test', ''), row('four.test', 'A'), row('six.test', 'AAAA')] } });
+  for (const [key, want] of [['Not', ['none.test']], ['All', ['none.test', 'four.test', 'six.test']], ['A', ['four.test']]]) {
+    const pick = p.getByLabel('Type'); await pick.focus();
+    await p.keyboard.press('Home'); for (let i = 0; i < 4 && !(await pick.evaluate(s => s.selectedOptions[0].textContent)).split(' ').includes(key); i++) await p.keyboard.press('ArrowDown');
+    assert.deepEqual(await names(), want, key);
+  }
+  await p.keyboard.press('Home'); assert.equal((await names()).length, 3);
+});
 check('a filter cannot make a result look certain', async p => {
   await show(p, 'ambiguous'); await p.getByLabel('Name contains').fill('www'); assert.equal(await rows(p), 1); assert.match(await text(p), /Several names fit/); assert.equal(await p.locator('#dns li').count(), 2);
 });
