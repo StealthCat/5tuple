@@ -25,16 +25,20 @@ In that schema a client has no switch port, SSID, VLAN or network. The hardware 
 | --- | --- | --- |
 | Name | `reported` by the controller | Valid only from the first to the last sighting. The schema does not say whether it is a hostname or a nickname, so its kind is `unclear`. |
 | Uplink device | `reported` | A hint, because an unmanaged switch may sit between. A client that roamed has several, and the time between them stays open. The device has the name it had at each look. |
-| Network | `inferred` from the address range | Counts from the moment the configuration was read until the next read, for less than 10 minutes, and never for an earlier time. If the next read fails, newer times have no label. The longest matching range wins. |
+| Network | `inferred` from the address range | Counts from the moment the configuration was completely read until the next read, for less than 10 minutes, and never for an earlier time. If the next read fails, newer times have no label. The longest matching range wins. |
 | Switch port | None | Always `unknown`, even if a port field appears |
 
 | State | Meaning |
 | --- | --- |
 | `resolved` | One holder and one name |
 | `conflict` | Two holders or two names at that time. For a network: equal ranges, or the flow's VLAN number disagrees. |
-| `none` | The last list was complete, and none of the **connected** clients in it had the address. A device may still use it, for example one that the controller does not see. Said for the minute after that list, never for earlier. |
-| `unavailable` | Nobody looked then, the list had gaps, or the read failed |
+| `none` | A complete list fitted on one page, and none of the **connected** clients in it had the address. A device may still use it, for example one that the controller does not see. Said for the minute after that list or until the next one, never for earlier. |
+| `unavailable` | Nobody looked then, the list had gaps or several pages, or the read failed |
 | `disabled` | A switch is off, or the address is outside the approved networks. Nothing was asked. |
+
+**Several pages prove no absence.** If one client leaves and another joins between two pages, the total stays the same and one connected client is never seen. So with more than 25 clients, a missing address is `unavailable`, never `none`, and a missing client keeps its earlier sightings for their normal time.
+
+A list counts from the moment its last page arrived, not from the start of the refresh.
 
 When an address moves to another client, the earlier holder is forgotten, and the new one is never shown for the earlier time.
 
@@ -73,14 +77,15 @@ both := unifi.Enrich(who, seen)                // who comes from integrations/id
 
 ## When something is wrong
 
-There is one attempt and no retry loop. The next attempt comes only when someone asks, after the wait below.
+There is one attempt and no retry loop. The next attempt comes only when someone asks, after the wait below. The configuration is read before the clients. If it cannot be reached, the clients are still asked for, once.
 
 | Answer | Effect | Wait |
 | --- | --- | --- |
 | 401, 403 | Everything is forgotten at once | 5 minutes |
 | 429 | Earlier evidence stays until it expires | As `Retry-After` says, from 1 minute to 1 hour |
 | 5xx, other codes, TLS, redirect, no answer | The same | 10 seconds, doubling up to 10 minutes |
-| Changed path or envelope, pages that do not add up, too much data | Everything is forgotten at once, because earlier answers may have been misread too | The same |
+| The caller leaves during a read | Reading stops at once. Earlier evidence stays until it expires. | 1 minute, as after a whole read |
+| Changed path or envelope, pages that do not add up, too much data | Everything is forgotten at once, because earlier answers may have been misread too | As for 5xx |
 | Changed or unknown entry, or a field given twice | The entry is skipped. The list counts as incomplete, so a missing client proves nothing. | None |
 
 Lists are asked for in pages of 25, the default in Ubiquiti's reference. The controller may give smaller ones. Every page must then state the same size, and be full or the last one.
@@ -101,6 +106,8 @@ These are this package's own bounds, not Ubiquiti's.
 
 Clients, networks and devices share the 90 requests, and each network needs one more for its details. So about 2,000 clients is an estimate, not a promise: many networks or smaller pages lower it. If the requests run out, the whole read is refused, and nothing is concluded from the part that was read.
 
+Each request uses its own connection. On a kept one, Go repeats a request by itself if the connection closes, and more than 90 could go out. This costs one TLS handshake for each request.
+
 If the clock is set back, everything is forgotten, because its age is then unknown. `Close` stops a running request and forgets everything.
 
 ## Checks
@@ -113,7 +120,7 @@ go test -race -count=1 ./...
 
 The tests use invented data and a controller in memory. They open no network connection. Random invented histories are compared with what the mock really said, and identities are checked against the [read API contract](../../contracts/api/README.md).
 
-Hosted CI does not run this module yet, because its module list is in `.github/workflows/ci.yml`.
+Hosted CI runs the same checks for this module.
 
 ## Not covered yet
 

@@ -77,7 +77,7 @@ type Answer struct {
 type Health struct {
 	State              State
 	Reason             Reason
-	Whole              bool // the last list had no gap
+	Whole              bool // the last list proves who was not connected
 	Observed, NextTry  time.Time
 	Clients, Addressed int
 }
@@ -118,6 +118,14 @@ type stay struct {
 	from, to time.Time
 }
 
+// snapshot is one complete read of the clients. It remembers which addresses were in use, without by
+// whom, so that a later list cannot make it say that nobody had one.
+type snapshot struct {
+	at    time.Time
+	whole bool // a missing client was not connected
+	held  map[netip.Addr]bool
+}
+
 // config is one read of the networks and devices. It counts until the next read is due.
 type config struct {
 	networks []network
@@ -140,9 +148,8 @@ type Inventory struct {
 	mu                 sync.Mutex
 	closed             bool
 	seen               []sighting
-	configs            []config // the oldest first
-	at                 time.Time
-	whole              bool
+	configs            []config   // the oldest first
+	looks              []snapshot // the oldest first
 	reason             Reason
 	next               time.Time
 	failures           int
@@ -199,8 +206,7 @@ func (v *Inventory) Close() {
 }
 
 func (v *Inventory) forget() {
-	v.seen, v.configs = nil, nil
-	v.at, v.whole, v.clients, v.addressed = time.Time{}, false, 0, 0
+	v.seen, v.configs, v.looks, v.clients, v.addressed = nil, nil, nil, 0, 0
 }
 
 func (v *Inventory) purge() {
@@ -212,7 +218,7 @@ func (v *Inventory) purge() {
 // expire drops what is too old, including the early part of a long sighting. If the clock was set
 // back, the age of the evidence is unknown, so all of it goes.
 func (v *Inventory) expire(now time.Time) {
-	if now.Before(v.at) || now.Before(v.latest().at) {
+	if now.Before(v.last().at) || now.Before(v.latest().at) {
 		v.forget()
 	}
 	if latest := now.Add(maxPause); v.next.After(latest) {
@@ -231,9 +237,18 @@ func (v *Inventory) expire(now time.Time) {
 		}
 	}
 	v.configs = slices.DeleteFunc(v.configs, func(c config) bool { return !c.at.After(cut) })
-	if !v.at.After(cut) {
-		v.at, v.whole, v.clients, v.addressed = time.Time{}, false, 0, 0
+	v.looks = slices.DeleteFunc(v.looks, func(l snapshot) bool { return !l.at.After(cut) })
+	if len(v.looks) == 0 {
+		v.clients, v.addressed = 0, 0
 	}
+}
+
+// last is the last read of the clients, or an empty one.
+func (v *Inventory) last() snapshot {
+	if len(v.looks) == 0 {
+		return snapshot{}
+	}
+	return v.looks[len(v.looks)-1]
 }
 
 // latest is the last read of the configuration, or an empty one.
@@ -251,8 +266,8 @@ func (v *Inventory) Health() Health {
 		return Health{State: Disabled}
 	}
 	v.expire(v.o.now())
-	h := Health{State: Resolved, Reason: v.reason, Whole: v.whole, Observed: v.at, NextTry: v.next, Clients: v.clients, Addressed: v.addressed}
-	if v.at.IsZero() {
+	h := Health{State: Resolved, Reason: v.reason, Whole: v.last().whole, Observed: v.last().at, NextTry: v.next, Clients: v.clients, Addressed: v.addressed}
+	if len(v.looks) == 0 {
 		h.State = Unavailable
 	}
 	return h
@@ -291,7 +306,7 @@ func (v *Inventory) Lookup(ctx context.Context, a netip.Addr, vlan int, from, to
 			continue
 		}
 		// After the last look a client may have left, so the next minute is only a guess.
-		if s.from.After(to) || s.to.Add(refresh).Before(from) || s.to.Before(from) && !s.to.Equal(v.at) {
+		if s.from.After(to) || s.to.Add(refresh).Before(from) || s.to.Before(from) && !s.to.Equal(v.last().at) {
 			continue
 		}
 		if !slices.Contains(holders, s.id) {
@@ -326,17 +341,22 @@ func (v *Inventory) Lookup(ctx context.Context, a netip.Addr, vlan int, from, to
 		}
 	case len(names) == 1:
 		out.State = Resolved
-	case len(holders) == 0 && !v.looked(from, to):
+	case len(holders) == 0 && !v.absent(a, from, to):
 		out.State = Unavailable
 	}
 	return out
 }
 
-// looked reports whether the last list was complete and the whole time lies in the minute after it.
-// Only then does a missing client mean that the controller had none. Who had the address before
-// that list may have been forgotten, so nothing is said about earlier times.
-func (v *Inventory) looked(from, to time.Time) bool {
-	return v.whole && !from.Before(v.at) && !to.After(v.at.Add(refresh))
+// absent reports whether a list proves that no connected client had the address. It speaks for the
+// minute after it, until the next list, and never for an earlier time.
+func (v *Inventory) absent(a netip.Addr, from, to time.Time) bool {
+	for i, l := range v.looks {
+		if l.whole && !l.held[a] && !from.Before(l.at) && !to.After(l.at.Add(refresh)) &&
+			(i == len(v.looks)-1 || to.Before(v.looks[i+1].at)) {
+			return true
+		}
+	}
+	return false
 }
 
 // label concludes the network from the address, and checks it against the VLAN number. The
@@ -401,24 +421,34 @@ func (v *Inventory) update(ctx context.Context) {
 	case <-ctx.Done():
 		return
 	}
+	if ctx.Err() != nil { // left while waiting, so nothing is sent
+		return
+	}
 	v.mu.Lock()
 	now := v.o.now()
 	v.expire(now)
-	due := !v.closed && !now.Before(v.next) && (v.at.IsZero() || now.Sub(v.at) >= refresh)
+	due := !v.closed && !now.Before(v.next) && (len(v.looks) == 0 || now.Sub(v.last().at) >= refresh)
 	slowDue := !v.latest().covers(now, now)
 	v.mu.Unlock()
 	if !due {
 		return
 	}
 	budget := maxRequests
-	list1, whole, err := list(ctx, v.c, &budget, now, "/clients", maxClients, parseClient)
-	if err == nil {
-		if slowDue {
-			err = v.slowPart(ctx, &budget, now)
+	// The configuration comes first, so that it covers the time of the clients. If it is merely
+	// out of reach, the clients are still asked for.
+	var err error
+	if slowDue {
+		err = v.slowPart(ctx, &budget)
+	}
+	if reason(err) == OK || reason(err) == Unreachable && ctx.Err() == nil {
+		found, whole, e := list(ctx, v.c, &budget, v.o.now, "/clients", maxClients, parseClient)
+		if e == nil {
+			v.mu.Lock()
+			v.merge(found, whole, v.o.now())
+			v.mu.Unlock()
+		} else {
+			err = e
 		}
-		v.mu.Lock() // also if only the configuration could not be read
-		v.merge(list1, whole, now)
-		v.mu.Unlock()
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -432,12 +462,24 @@ func (v *Inventory) update(ctx context.Context) {
 	v.failed(err, ctx.Err())
 }
 
+func reason(err error) Reason {
+	if err == nil {
+		return OK
+	}
+	f := &failure{reason: Unreachable}
+	errors.As(err, &f)
+	return f.reason
+}
+
 // failed notes a failed read. left is set if the caller did not wait for it.
 func (v *Inventory) failed(err, left error) {
 	f := &failure{reason: Unreachable}
 	errors.As(err, &f)
 	if f.reason == Unreachable && errors.Is(left, context.Canceled) {
-		return // that says nothing about the controller, unlike an answer that did arrive
+		// That says nothing about the controller, unlike an answer that did arrive. But it was
+		// asked, so the next caller waits as long as after a whole read.
+		v.reason, v.next = Canceled, v.o.now().Add(refresh)
+		return
 	}
 	v.reason = f.reason
 	v.failures++
@@ -454,11 +496,13 @@ func (v *Inventory) failed(err, left error) {
 	v.next = v.o.now().Add(wait)
 }
 
-// merge adds a list that was asked for at now.
+// merge adds a list that was complete at now.
 func (v *Inventory) merge(found []client, whole bool, now time.Time) {
 	if v.closed { // the answer came too late
 		return
 	}
+	v.expire(now)
+	l := snapshot{at: now, whole: whole, held: map[netip.Addr]bool{}}
 	var devices map[string]string // none if the last read is too old
 	if c := v.latest(); c.covers(now, now) {
 		devices = c.devices
@@ -469,6 +513,7 @@ func (v *Inventory) merge(found []client, whole bool, now time.Time) {
 			continue
 		}
 		v.addressed++
+		l.held[c.address] = true
 		// connectedAt tells whether the connection lasted. It does not say how long the address
 		// was held, so nothing starts before the first sighting.
 		i := slices.IndexFunc(v.seen, func(s sighting) bool {
@@ -504,11 +549,12 @@ func (v *Inventory) merge(found []client, whole bool, now time.Time) {
 		_, moved := present[s.id]
 		return whole || moved
 	})
-	v.at, v.whole = now, whole
+	v.looks = append(v.looks, l)
 }
 
-func (v *Inventory) slowPart(ctx context.Context, budget *int, now time.Time) error {
-	nets, whole, err := list(ctx, v.c, budget, now, "/networks", maxNetworks, parseNetwork)
+func (v *Inventory) slowPart(ctx context.Context, budget *int) error {
+	clock := v.o.now
+	nets, whole, err := list(ctx, v.c, budget, clock, "/networks", maxNetworks, parseNetwork)
 	if err != nil {
 		return err
 	}
@@ -516,13 +562,13 @@ func (v *Inventory) slowPart(ctx context.Context, budget *int, now time.Time) er
 		if nets[i].vlan == 0 {
 			continue
 		}
-		p, ok, err := v.c.subnets(ctx, budget, now, nets[i].id)
+		p, ok, err := v.c.subnets(ctx, budget, clock, nets[i].id)
 		if err != nil {
 			return err
 		}
 		nets[i].prefixes, whole = p, whole && ok
 	}
-	devs, _, err := list(ctx, v.c, budget, now, "/devices", maxDevices, parseDevice)
+	devs, _, err := list(ctx, v.c, budget, clock, "/devices", maxDevices, parseDevice)
 	if err != nil {
 		return err
 	}
@@ -533,6 +579,8 @@ func (v *Inventory) slowPart(ctx context.Context, budget *int, now time.Time) er
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if !v.closed {
+		now := clock() // everything was read by now
+		v.expire(now)
 		v.configs = append(v.configs, config{nets, m, whole, now})
 	}
 	return nil

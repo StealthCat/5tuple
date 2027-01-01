@@ -9,9 +9,12 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,11 +27,30 @@ func TestRandomHistories(t *testing.T) {
 		runs = n
 	}
 	states := map[State]int{}
-	for seed := range runs {
-		history(t, uint64(seed), states)
-		if t.Failed() {
-			t.Fatal("seed", seed)
-		}
+	var lock sync.Mutex
+	var g sync.WaitGroup
+	var seeds atomic.Int64
+	for range runtime.GOMAXPROCS(0) { // each history has its own controller and clock
+		g.Go(func() {
+			for !t.Failed() {
+				seed := seeds.Add(1) - 1
+				if seed >= int64(runs) {
+					return
+				}
+				mine := map[State]int{}
+				if history(t, uint64(seed), mine); t.Failed() {
+					t.Error("seed", seed, "or one beside it")
+				}
+				lock.Lock()
+				for s, n := range mine {
+					states[s] += n
+				}
+				lock.Unlock()
+			}
+		})
+	}
+	if g.Wait(); t.Failed() {
+		return
 	}
 	for _, s := range []State{None, Resolved, Conflict, Unavailable} {
 		if states[s] == 0 {
@@ -201,8 +223,14 @@ func truth(t *testing.T, a Answer, looks, steps []look, ip string, from, to, now
 		return
 	}
 	last := looks[len(looks)-1]
-	if a.State == None && (!last.whole || len(last.held[ip]) > 0 || from.Before(last.at)) {
-		bad("says nobody had it", last)
+	// Only a complete list without the address proves that, for its minute or until the next list.
+	proof := false
+	for i, l := range looks {
+		next := i == len(looks)-1 || to.Before(looks[i+1].at)
+		proof = proof || l.whole && len(l.held[ip]) == 0 && !from.Before(l.at) && !to.After(l.at.Add(refresh)) && next && l.at.After(now.Add(-keep))
+	}
+	if proof != (a.State == None) {
+		bad(fmt.Sprint("nobody had it: ", proof), a)
 	}
 	if !last.at.Before(from) && !last.at.After(to) && last.at.After(now.Add(-keep)) {
 		if h := last.held[ip]; len(h) > 1 && a.State != Conflict || len(h) == 1 && a.State != Resolved {

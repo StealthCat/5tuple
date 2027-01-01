@@ -31,6 +31,7 @@ const (
 	Schema      Reason = "schema"       // an answer without the expected shape
 	TooLarge    Reason = "too_large"
 	Unreachable Reason = "unreachable" // network, TLS, redirect, 5xx or time limit
+	Canceled    Reason = "canceled"    // the caller left during a read
 )
 
 type failure struct {
@@ -97,14 +98,16 @@ func newController(c Config) (*controller, error) {
 			},
 			TLSClientConfig:        &tls.Config{RootCAs: c.CA, MinVersion: tls.VersionTLS12},
 			MaxResponseHeaderBytes: 64 << 10,
-			IdleConnTimeout:        time.Minute,
+			// On a kept connection, Go sends a GET again by itself if the connection closes. Then
+			// more requests than counted would go out.
+			DisableKeepAlives: true,
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
 
 // get sends the only kind of request there is.
-func (c *controller) get(ctx context.Context, budget *int, now time.Time, path string, want map[string]any) error {
+func (c *controller) get(ctx context.Context, budget *int, clock func() time.Time, path string, want map[string]any) error {
 	if *budget--; *budget < 0 {
 		return &failure{reason: TooLarge}
 	}
@@ -126,7 +129,7 @@ func (c *controller) get(ctx context.Context, budget *int, now time.Time, path s
 	case http.StatusForbidden:
 		return &failure{reason: Denied}
 	case http.StatusTooManyRequests:
-		return &failure{RateLimited, retryAfter(res.Header.Get("Retry-After"), now)}
+		return &failure{RateLimited, retryAfter(res.Header.Get("Retry-After"), clock())}
 	case http.StatusNotFound, http.StatusBadRequest:
 		return &failure{reason: Schema} // the path or a parameter is not as expected
 	default:
@@ -184,17 +187,17 @@ func retryAfter(s string, now time.Time) time.Duration {
 
 // list reads every page. The controller may lower the page size, but must then keep to it: each
 // page is full or the last one. Otherwise entries could be missed unseen, so the read fails.
-// whole is false if the list changed while it was read, or an entry was not as expected. What
-// was read still counts, but a missing entry then proves nothing.
-func list[T any](ctx context.Context, c *controller, budget *int, now time.Time, path string, limit int, parse func(json.RawMessage) (T, string, bool)) (out []T, whole bool, err error) {
-	whole = true
-	at, total, size, seen, bad := 0, -1, 0, map[string]int{}, 0
+// whole is false if there was more than one page or an entry was not as expected. What was read
+// still counts, but a missing entry then proves nothing: if one leaves and one joins between two
+// pages, an entry moves up unseen while the total stays.
+func list[T any](ctx context.Context, c *controller, budget *int, clock func() time.Time, path string, limit int, parse func(json.RawMessage) (T, string, bool)) (out []T, whole bool, err error) {
+	at, total, size, pages, seen, bad := 0, -1, 0, 0, map[string]int{}, 0
 	for total < 0 || at < total {
 		var p struct {
 			Offset, Limit, Count, TotalCount *int
 			Data                             *[]json.RawMessage
 		}
-		if err := c.get(ctx, budget, now, fmt.Sprintf("%s?offset=%d&limit=%d", path, at, pageSize), map[string]any{"offset": &p.Offset, "limit": &p.Limit, "count": &p.Count, "totalCount": &p.TotalCount, "data": &p.Data}); err != nil {
+		if err := c.get(ctx, budget, clock, fmt.Sprintf("%s?offset=%d&limit=%d", path, at, pageSize), map[string]any{"offset": &p.Offset, "limit": &p.Limit, "count": &p.Count, "totalCount": &p.TotalCount, "data": &p.Data}); err != nil {
 			return nil, false, err
 		}
 		if p.Offset == nil || p.Limit == nil || p.Count == nil || p.TotalCount == nil || p.Data == nil || *p.Offset != at || *p.Count != len(*p.Data) || *p.TotalCount < 0 ||
@@ -205,10 +208,10 @@ func list[T any](ctx context.Context, c *controller, budget *int, now time.Time,
 			return nil, false, &failure{reason: TooLarge}
 		}
 		size = *p.Limit
+		pages++
 		if len(*p.Data) != min(size, max(0, *p.TotalCount-at)) {
 			return nil, false, &failure{reason: Schema}
 		}
-		whole = whole && (total < 0 || total == *p.TotalCount)
 		total = *p.TotalCount
 		for _, raw := range *p.Data {
 			v, id, ok := parse(raw)
@@ -217,7 +220,7 @@ func list[T any](ctx context.Context, c *controller, budget *int, now time.Time,
 				continue
 			}
 			if i, dup := seen[id]; dup { // moved to another page while reading
-				out[i], whole = v, false
+				out[i] = v
 				continue
 			}
 			seen[id] = len(out)
@@ -228,7 +231,7 @@ func list[T any](ctx context.Context, c *controller, budget *int, now time.Time,
 	if bad > 0 && len(out) == 0 {
 		return nil, false, &failure{reason: Schema}
 	}
-	return out, whole && bad == 0, nil
+	return out, pages == 1 && bad == 0, nil
 }
 
 type client struct {
@@ -301,7 +304,7 @@ func parseNetwork(raw json.RawMessage) (network, string, bool) {
 
 // subnets reads the address ranges of one network. A network may have none, such as one that
 // another router serves. whole is false if a range was given in an unexpected form.
-func (c *controller) subnets(ctx context.Context, budget *int, now time.Time, id string) (out []netip.Prefix, whole bool, err error) {
+func (c *controller) subnets(ctx context.Context, budget *int, clock func() time.Time, id string) (out []netip.Prefix, whole bool, err error) {
 	type family struct {
 		HostIPAddress           *string
 		PrefixLength            *int
@@ -309,7 +312,7 @@ func (c *controller) subnets(ctx context.Context, budget *int, now time.Time, id
 	}
 	var got *string
 	var v4, v6 *json.RawMessage
-	if err := c.get(ctx, budget, now, "/networks/"+id, map[string]any{"id": &got, "ipv4Configuration": &v4, "ipv6Configuration": &v6}); err != nil {
+	if err := c.get(ctx, budget, clock, "/networks/"+id, map[string]any{"id": &got, "ipv4Configuration": &v4, "ipv6Configuration": &v6}); err != nil {
 		return nil, false, err
 	}
 	if got == nil || *got != id {

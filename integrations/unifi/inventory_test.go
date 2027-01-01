@@ -3,11 +3,17 @@ package unifi
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -56,7 +62,8 @@ func (p *pipes) dial(ctx context.Context, address string) (net.Conn, error) {
 	if address != server.String() {
 		return nil, errors.New("dialed " + address)
 	}
-	a, b := net.Pipe()
+	x, y := net.Pipe()
+	a, b := buffer(x), buffer(y)
 	select {
 	case p.conns <- b:
 		return a, nil
@@ -65,6 +72,54 @@ func (p *pipes) dial(ctx context.Context, address string) (net.Conn, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
+}
+
+// buffered does not wait for the other end to read, like a real connection. Otherwise both ends
+// of a closing TLS connection wait for each other, for 5 seconds.
+type buffered struct {
+	net.Conn
+	out    chan []byte
+	closed chan struct{}
+	once   sync.Once
+}
+
+func buffer(c net.Conn) net.Conn {
+	b := &buffered{Conn: c, out: make(chan []byte, 4096), closed: make(chan struct{})}
+	go func() {
+		defer c.Close()
+		for {
+			select {
+			case p := <-b.out:
+				if _, err := c.Write(p); err != nil {
+					return
+				}
+			case <-b.closed: // what was written still arrives, if the other end reads
+				c.SetWriteDeadline(time.Now().Add(time.Second))
+				for len(b.out) > 0 {
+					if _, err := c.Write(<-b.out); err != nil {
+						return
+					}
+				}
+				return
+			}
+		}
+	}()
+	return b
+}
+
+func (b *buffered) Write(p []byte) (int, error) {
+	select {
+	case <-b.closed:
+		return 0, net.ErrClosed
+	case b.out <- bytes.Clone(p):
+		return len(p), nil
+	}
+}
+func (b *buffered) SetDeadline(t time.Time) error    { return b.SetReadDeadline(t) }
+func (b *buffered) SetWriteDeadline(time.Time) error { return nil }
+func (b *buffered) Close() error {
+	b.once.Do(func() { close(b.closed); b.SetReadDeadline(time.Unix(1, 0)) })
+	return nil
 }
 
 // mock is a controller in memory that records every request.
@@ -120,10 +175,28 @@ func (k *mock) network(n, vlan int, name, cidr string) {
 	k.detail[id(n)] = d
 }
 
+type connection struct{} // the key of a request's connection
+
+// certificate is made for each run. Its kind of key keeps the many handshakes fast.
+var certificate = sync.OnceValue(func() tls.Certificate {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	c := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"example.com"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true}
+	b, err := x509.CreateCertificate(rand.Reader, c, c, &k.PublicKey, k)
+	if err != nil {
+		panic(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{b}, PrivateKey: k}
+})
+
 func start36(t *testing.T) *mock {
 	k := &mock{t: t, now: start, detail: map[string]m{}, net: &pipes{conns: make(chan net.Conn), done: make(chan struct{})}}
 	k.s = &httptest.Server{Listener: k.net, Config: &http.Server{Handler: k}}
+	k.s.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context { return context.WithValue(ctx, connection{}, c) }
 	k.s.Config.ErrorLog = log.New(io.Discard, "", 0)
+	k.s.TLS = &tls.Config{Certificates: []tls.Certificate{certificate()}}
 	k.s.StartTLS()
 	t.Cleanup(k.s.Close)
 	k.devices = []any{m{"id": id(901), "name": "switch-a.invalid"}, m{"id": id(902), "name": "ap-b.invalid"}, m{"id": id(903), "name": "ap-c.invalid"}}
@@ -414,7 +487,7 @@ func TestExpiry(t *testing.T) {
 	}
 	k.pass(time.Second)
 	v.purge() // nobody asks
-	if len(v.seen)+len(v.configs) != 0 || !v.at.IsZero() {
+	if len(v.seen)+len(v.configs) != 0 || len(v.looks) != 0 {
 		t.Errorf("still in memory: %+v", v.seen)
 	}
 	want(t, k.at(v, "192.0.2.10", 0), Unavailable)
@@ -495,7 +568,8 @@ func TestBackoffGrows(t *testing.T) {
 		waits = append(waits, w)
 		k.pass(w)
 	}
-	if k.count() != 8 || waits[1] != 20*time.Second || waits[7] != maxWait {
+	// Each attempt asks once for the networks and, as only those may be out of order, once for the clients.
+	if k.count() != 2*8 || waits[1] != 20*time.Second || waits[7] != maxWait {
 		t.Error(k.count(), waits)
 	}
 }
@@ -555,7 +629,7 @@ func TestPages(t *testing.T) {
 	k.clients[449] = wired(1449, "last", "192.0.2.77", 901)
 	v := k.inventory()
 	want(t, k.at(v, "192.0.2.77", 0), Resolved, "last")
-	if h := v.Health(); !h.Whole || h.Clients != 450 || h.Addressed != 1 {
+	if h := v.Health(); h.Whole || h.Clients != 450 || h.Addressed != 1 {
 		t.Errorf("%+v", h)
 	}
 	// An entry left while the pages were read: one moved up unseen.
@@ -665,7 +739,7 @@ func TestDisabled(t *testing.T) {
 	want(t, <-got, Disabled)
 	close(release)
 	v.merge([]client{{id: id(1), name: "nas", address: netip.MustParseAddr("192.0.2.10")}}, true, start)
-	if len(v.seen) != 0 || !v.at.IsZero() {
+	if len(v.seen) != 0 || len(v.looks) != 0 {
 		t.Error("kept after Close")
 	}
 	n := k.count()
@@ -720,7 +794,7 @@ func TestBudget(t *testing.T) {
 		}
 		if x.enough {
 			want(t, a, Resolved, "nas")
-			want(t, missing, None)
+			want(t, missing, Unavailable) // several pages prove no absence
 			continue
 		}
 		want(t, a, Unavailable)
@@ -809,7 +883,7 @@ func TestNothingLeaks(t *testing.T) {
 
 func (c *controller) list0() ([]client, error) {
 	n := 1
-	l, _, err := list(context.Background(), c, &n, start, "/clients", maxClients, parseClient)
+	l, _, err := list(context.Background(), c, &n, func() time.Time { return start }, "/clients", maxClients, parseClient)
 	return l, err
 }
 
@@ -951,7 +1025,11 @@ func TestFailedRefreshExtendsNothing(t *testing.T) {
 			"half a minute on": {read.Add(30 * time.Second), read.Add(30 * time.Second), Unavailable},
 		} {
 			l := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, x.from, x.to).Network
-			if l.State != x.state || (l.State == Resolved) != (len(l.Names) == 1 && l.Names[0] == "Default" && l.AsOf.Equal(start)) {
+			asOf := start
+			if path == "/clients" && !x.from.Before(read) { // the configuration itself was read
+				x.state, asOf = Resolved, read
+			}
+			if l.State != x.state || (l.State == Resolved) != (len(l.Names) == 1 && l.Names[0] == "Default" && l.AsOf.Equal(asOf)) {
 				t.Errorf("%s, %s: %+v", path, name, l)
 			}
 		}

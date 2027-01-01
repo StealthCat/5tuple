@@ -64,8 +64,8 @@ func TestRefusalCountsWhenTheCallerLeaves(t *testing.T) {
 	v.mu.Lock()
 	v.failed(&failure{reason: Unreachable}, context.Canceled)
 	v.mu.Unlock()
-	if h := v.Health(); h.Reason != OK || !h.NextTry.IsZero() {
-		t.Errorf("a caller that left counts as a failure: %+v", h)
+	if h := v.Health(); h.Reason != Canceled || v.failures != 0 || h.Clients != 2 || !h.NextTry.Equal(k.clock().Add(refresh)) {
+		t.Errorf("a caller that left: %+v", h)
 	}
 }
 
@@ -145,8 +145,8 @@ func TestPageSize(t *testing.T) {
 			a, old := k.at(v, "192.0.2.10", 0), v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, first, first)
 			missing, h := k.at(v, "192.0.2.77", 0), v.Health()
 			if x.reason == OK {
-				want(t, missing, None)
-				if want(t, a, Resolved, "nas"); !h.Whole || h.Clients != 70 {
+				want(t, missing, Unavailable) // several pages prove no absence
+				if want(t, a, Resolved, "nas"); h.Whole || h.Clients != 70 {
 					t.Errorf("%s: %+v", name, h)
 				}
 				continue
