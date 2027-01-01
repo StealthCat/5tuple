@@ -5,11 +5,13 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 from concurrent.futures import ThreadPoolExecutor
 
 from flowlab import contract, ipfix as x, scenarios as sc
 from flowlab.checks import SECTIONS, Lab, addresses
 from flowlab.targets import ProcessTarget
+from stub import collector
 
 STUB = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "stub", "collector.py")
 CASES = os.path.join(os.path.dirname(STUB), "..", "..", "contracts", "summary-v1", "cases.json")
@@ -95,11 +97,10 @@ FAULTS = {
     "cumulative": ("windows", ["windows: each row is independent, not cumulative"]),
     "skip-idle": ("windows", ["windows: idle window is all zero"]),
     "web": ("runtime", ["runtime: no web or other TCP listener"]),
+    "extra-udp": ("runtime", ["runtime: binds only the configured address on UDP 2055"]),
     "log-flood": ("runtime", ["runtime: bad traffic does not flood stderr", "output: no addresses in normal logs"]),
     "abrupt-stop": ("stop", ["stop: final partial row is flushed"]),
 }
-# Takes every loopback address, so it cannot share the host with the others.
-WILDCARD = ("wildcard-bind", "runtime", "runtime: binds only the configured address on UDP 2055")
 
 
 def run_stub(net, fault, section):
@@ -125,9 +126,40 @@ class EndToEnd(unittest.TestCase):
                 else:
                     self.assertEqual(failed, [], json.dumps(failed, indent=1))
 
-    def test_wildcard_bind_is_caught(self):
-        fault, section, expected = WILDCARD
-        self.assertIn(expected, [r["check"] for r in run_stub(1, fault, section)])
+
+class BindSafety(unittest.TestCase):
+    def test_legacy_fault_cannot_widen_the_bind(self):
+        settings = dict(FLOWWATCH_BIND="127.0.1.1", FLOWWATCH_EXPORTER="127.0.1.2",
+                        FLOWWATCH_INTERVAL="2s", LAB_STUB_FAULT="wildcard-bind")
+        with patch.dict(os.environ, settings), patch.object(collector, "FAULT", "wildcard-bind"), \
+                patch.object(collector.socket, "socket") as socket:
+            socket.return_value.bind.side_effect = InterruptedError
+            with self.assertRaises(InterruptedError):
+                collector.main()
+            socket.return_value.bind.assert_called_once_with(("127.0.1.1", 2055))
+
+    def test_stub_rejects_non_loopback_before_opening_sockets(self):
+        settings = dict(FLOWWATCH_EXPORTER="127.0.0.2", FLOWWATCH_INTERVAL="2s")
+        for bind in ("0.0.0.0", "192.0.2.1", "255.255.255.255"):
+            with self.subTest(bind=bind), patch.dict(os.environ, settings, FLOWWATCH_BIND=bind), \
+                    patch.object(collector.socket, "socket") as socket:
+                with self.assertRaisesRegex(SystemExit, "invalid settings"):
+                    collector.main()
+                socket.assert_not_called()
+
+    def test_wildcard_bind_is_caught_without_opening_one(self):
+        # Feed the runtime check synthetic socket observations, never a host-wide listener.
+        target = Mock(kind="process")
+        target.logs.return_value = (b"", b"")
+        for address, expected in (("0100007F", "PASS"), ("00000000", "FAIL"), ("0" * 32, "FAIL")):
+            with self.subTest(address=address):
+                lab = Lab(target, 2, say=lambda _: None)
+                with patch.object(lab, "target_sockets", return_value=({(address, 2055)}, set())), \
+                        patch.object(lab, "exchange"):
+                    lab.runtime()
+                self.assertEqual([r["status"] for r in lab.results
+                                  if r["check"] == "runtime: binds only the configured address on UDP 2055"],
+                                 [expected])
 
 
 # Runs the stand-in, but its web listener reports to a directory when it is
