@@ -181,7 +181,9 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     assert.equal(await page.getAttribute('#f-name', 'aria-describedby'), 'f-name-hint');
     assert.match(await page.innerText('#form-status'), /Saved/);
 
-    await page.clock.install();
+    // Keep the busy state observable until the explicit advance, even on a slow runner.
+    await page.clock.install({ time: new Date('2026-12-01T13:00:00Z') });
+    await page.clock.pauseAt(new Date('2026-12-01T14:00:00Z'));
     await page.evaluate(() => { window.clicks = 0; document.getElementById('busy').addEventListener('click', () => { window.clicks++; }); });
     await page.focus('#busy');
     await page.keyboard.press('Enter');
