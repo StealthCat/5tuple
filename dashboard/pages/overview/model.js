@@ -67,6 +67,17 @@ const OverviewModel = (() => {
     return { ratio: perSecond(now.data.totals) / perSecond(before.data.totals) };
   }
 
+  // A sustained decode problem that is over. The newest evidence is then fine, but not the whole range.
+  function earlier(rows, now, o) {
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const c = rows[i].counts;
+      if (BigInt(c.invalid) + BigInt(c.missing_template) === 0n) continue;
+      const d = Decode.judge(rows.slice(0, i + 1), o);
+      if (d?.sustained) return { ended: d.last, from: now?.from ?? null, to: now?.to ?? null };
+    }
+    return {};
+  }
+
   /* What to look at, most urgent first. The first entry leads the page.
      problem: why status or windows failed. now and before: {q, data}. live: the range follows the clock. */
   function findings({ problem, freshness, now, before, live }, o = DEFAULTS) {
@@ -91,7 +102,7 @@ const OverviewModel = (() => {
       const c = change(now, before, o);
       if (c.why === 'was_idle' || c.ratio && (c.ratio >= o.volumeRatio || c.ratio <= 1 / o.volumeRatio)) add('info', 'volume_changed', c);
     }
-    if (!out.length) add('good', 'nothing_unusual');
+    if (!out.length) add('good', 'nothing_unusual', earlier(data.rows, d, o));
     return out;
   }
 

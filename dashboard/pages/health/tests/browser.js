@@ -280,6 +280,12 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       await p.evaluate(x => FlowLive.handoff.set(x), { filter: { protocol: [6] } }); await range(p, 1440); await until(() => held.length, 'rankings held');
       await go(p, 'collector'); await t.settled(); held.forEach(r => r()); await pause(120); assert.match(await t.lead(), /Recovered|Brief|brief|problem/); assert.deepEqual(await p.evaluate(() => FlowLive.handoff.get().filter), { protocol: [6] });
     }],
+    ['live shell: after a recovery the overview claims only the newest time, and links here', async open => {
+      const t = await live(open), p = t.page; await go(p, 'overview'); await p.waitForSelector('#overview .ov-item');
+      const lead = await t.text('.ov-lead'); assert.match(lead, /Nothing unusual at the end of this range/); assert.match(lead, /No limit was crossed between .*13:\d\d.* and .*14:00/); assert.match(lead, /Earlier, too many datagrams could not be decoded, the last by .*13:35/); assert.doesNotMatch(lead, /in this range/);
+      await p.click('.ov-lead a'); await t.settled(); assert.match(await t.lead(), /Recovered after a decode problem/); assert.match(p.url(), /page=collector&minutes=60/);
+      const calm = await live(open, { name: 'healthy' }); await go(calm.page, 'overview'); await calm.page.waitForSelector('#overview .ov-item'); assert.match(await calm.text('.ov-lead'), /Nothing unusual in this range/);
+    }],
     ['live shell: layout holds on a phone', async open => {
       for (const width of [320, 390]) { const t = await live(open, { viewport: { width, height: 800 } }); await t.page.click('.he-event'); assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' px'); if (update && width === 390) await shoot(t.page, 'live-phone'); }
       const t = await live(open, { viewport: { width: 1440, height: 900 } }); await t.page.click('.he-event'); if (update) await shoot(t.page, 'live-desktop');

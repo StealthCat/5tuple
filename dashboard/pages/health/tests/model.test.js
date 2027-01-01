@@ -5,7 +5,7 @@ const H = require('../model.js');
 const O = require('../../overview/model.js');
 const fs = require('node:fs');
 const path = require('node:path');
-const { cases, build, FROM, TO, GUIDE } = require('./fixtures.js');
+const { cases, build, status, FROM, TO, GUIDE } = require('./fixtures.js');
 
 const MIN = 60000, hm = t => new Date(t).toISOString().slice(11, 16);
 const show = (data, end = TO) => H.events(data, end).list.filter(e => e.type === 'problem').reverse().map(e => hm(e.from) + '-' + hm(e.to) + ' ' + (e.recovered ? hm(e.recovered) : e.after));
@@ -145,4 +145,16 @@ test('the pilot guide has every part that the page links to', () => {
   const guide = fs.readFileSync(path.join(__dirname, '../../../../docs/pilot.md'), 'utf8');
   const parts = [...guide.matchAll(/^#+ (.+)$/gm)].map(m => m[1].toLowerCase().replace(/[^\w\- ]/g, '').replace(/ /g, '-'));
   assert.ok(GUIDE.length); for (const part of GUIDE) assert.ok(parts.includes(part), part);
+});
+
+test('the overview speaks only for the newest evidence after a problem that is over', () => {
+  const look = (name, change = x => x) => { const data = change(build(name)); return O.findings({ freshness: data.freshness, now: { data, q: O.windowsQuery(FROM, TO, data.rows[0]?.source_id, { ...status(name), sources: [] }) }, before: null, live: true }); };
+  const [lead, ...rest] = look('recovered');
+  assert.deepEqual([lead.code, hm(lead.ended), hm(lead.to), rest.length], ['nothing_unusual', '13:35', '14:00', 0]); assert.ok(lead.from >= lead.ended);
+  assert.deepEqual(look('healthy'), [{ level: 'good', code: 'nothing_unusual' }]);
+  assert.deepEqual(look('blip'), [{ level: 'good', code: 'nothing_unusual' }]); // brief, no limit crossed
+  // Everything that is wrong or unknown now still leads, and says so itself.
+  assert.equal(look('failing')[0].code, 'missing_templates');
+  assert.equal(look('stale')[0].code, 'data_stopped');
+  assert.ok(look('warmup').some(f => f.code === 'time_missing')); assert.ok(look('gapafter').every(f => f.code !== 'nothing_unusual'));
 });
