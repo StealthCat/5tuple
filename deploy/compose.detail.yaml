@@ -1,0 +1,186 @@
+# Opt-in flow details, added to compose.yaml. These are activity records: read README.md before using this file.
+# Storage stays off until someone also runs the enable service. Removing this file again does not delete anything.
+x-safe: &safe
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  pids_limit: 64
+  mem_limit: 256m
+  cpus: 1
+  logging: {driver: json-file, options: {max-size: "5m", max-file: "3"}}
+x-store: &store
+  image: flowwatch-private/store:${FLOWWATCH_TAG:-local}
+  build: {context: .., dockerfile: deploy/Dockerfile, target: store}
+  networks: [store]
+x-clickhouse: &clickhouse
+  image: flowwatch-private/clickhouse:${FLOWWATCH_TAG:-local}
+  build: {context: .., dockerfile: deploy/Dockerfile, target: clickhouse}
+  networks: [store]
+x-database: &database
+  FLOWWATCH_CLICKHOUSE_URL: https://clickhouse:8443
+  SSL_CERT_FILE: /run/secrets/store_ca
+x-switches: &switches
+  FLOWWATCH_FLOW_OUTPUT: ${FLOWWATCH_FLOW_OUTPUT:?Detail needs this switch set to on}
+  FLOWWATCH_DETAIL_STORAGE: ${FLOWWATCH_DETAIL_STORAGE:?Detail needs this switch set to on}
+
+services:
+  preflight:
+    environment:
+      DETAIL: "1"
+      OUTPUT: ${FLOWWATCH_FLOW_OUTPUT:?}
+      STORAGE: ${FLOWWATCH_DETAIL_STORAGE:?}
+      RAW: ${FLOWWATCH_RAW_HOURS:?Set how many hours to keep flow records}
+      HOURLY: ${FLOWWATCH_HOURLY_DAYS:?Set how many days to keep hourly totals}
+      DAILY: ${FLOWWATCH_DAILY_DAYS:?Set how many days to keep daily totals}
+
+  collector:
+    group_add: ["65540"] # only this and the writer may use the socket
+    environment:
+      <<: *switches
+      FLOWWATCH_DETAIL_RETENTION: ${FLOWWATCH_RAW_HOURS:?}h
+      FLOWWATCH_FLOW_EXPORTER_ID: ${FLOWWATCH_SOURCE:?}
+      FLOWWATCH_FLOW_SOCKET: /run/flow/writer.sock
+    volumes: ["flow-socket:/run/flow:ro"]
+
+  api:
+    networks: {store: {}}
+    environment:
+      <<: *switches
+      FLOWWATCH_READ_USER: fw_read_flows
+      FLOWWATCH_READ_PASSWORD_FILE: /run/secrets/store_read_flows
+    command: # the same as in compose.yaml, and the last three
+      - -listen=${FLOWWATCH_API_NET:-172.31.26}.3:8443
+      - -proxy=${FLOWWATCH_API_NET:-172.31.26}.2
+      - -origin=${FLOWWATCH_ORIGIN:?}
+      - -cert=/run/secrets/api_cert
+      - -key=/run/secrets/api_key
+      - -accounts=/var/lib/accounts/accounts.json
+      - -history=/var/lib/flowwatch/history.db
+      - -source=${FLOWWATCH_SOURCE:?}
+      - -summary-retention=${FLOWWATCH_SUMMARY_RETENTION:?}
+      - -detail-url=https://clickhouse:8443
+      - -detail-ca=/run/secrets/store_ca
+      - -detail-retention=${FLOWWATCH_RAW_HOURS:?}h
+    secrets: [store_ca, store_read_flows]
+
+  clickhouse:
+    <<: [*clickhouse, *safe]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 1024
+    stop_grace_period: 30s
+    secrets:
+      - store_ca
+      - store_cert
+      - store_key
+      - {source: store_admin_hash, target: /etc/clickhouse-server/users.d/admin.xml}
+    tmpfs: ["/tmp:size=64m", "/var/log/clickhouse-server:size=1m,uid=101"]
+    volumes: ["events:/var/lib/clickhouse"]
+    healthcheck:
+      test: [CMD, wget, -q, --spider, --ca-certificate=/run/secrets/store_ca, "https://localhost:8443/ping"]
+      interval: 15s
+      start_period: 60s
+      start_interval: 500ms
+    depends_on: {preflight: {condition: service_completed_successfully}}
+
+  migrate: # creates or updates the tables, then ends
+    <<: [*store, *safe]
+    restart: "no"
+    command: [migrate]
+    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: admin, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_admin}
+    secrets: [store_ca, store_admin]
+    depends_on: {clickhouse: {condition: service_healthy}}
+
+  provision: # gives each program its own account with one role, then ends
+    <<: [*clickhouse, *safe]
+    restart: "no"
+    user: "65533:65533"
+    entrypoint: [sh, /provision.sh]
+    secrets: [store_ca, store_admin, store_users]
+    tmpfs: ["/tmp:size=1m,uid=65533,mode=0700", "/var/lib/clickhouse:size=1m"]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+
+  maintain: # deletes expired records; keep it running after `disable`
+    <<: [*store, *safe]
+    command: [maintain]
+    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_maintenance, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_maintenance}
+    secrets: [store_ca, store_maintenance]
+    healthcheck: # not restarting; the writer itself refuses to run without recent maintenance
+      test: [CMD, /flowwatch-relay, check-running, "3"]
+      interval: 15s
+      start_period: 20s
+      start_interval: 500ms
+    depends_on: {provision: {condition: service_completed_successfully}}
+
+  writer: # exits and is started again until storage is enabled
+    <<: [*store, *safe]
+    group_add: ["65540"]
+    command: [write, -socket, /run/flow/writer.sock]
+    environment: {<<: [*database, *switches], FLOWWATCH_CLICKHOUSE_USER: fw_writer, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_writer}
+    secrets: [store_ca, store_writer]
+    volumes: ["flow-socket:/run/flow"]
+    healthcheck: # never connects, because that would take the collector's place
+      test: [CMD, /flowwatch-relay, check-socket, /run/flow/writer.sock]
+      interval: 15s
+      start_period: 20s
+      start_interval: 500ms
+    depends_on: {provision: {condition: service_completed_successfully}, maintain: {condition: service_started}}
+
+  enable: # docker compose ... run --rm enable; refused by preflight, and by itself if a switch is not on
+    <<: [*store, *safe]
+    profiles: [tools]
+    restart: "no"
+    entrypoint: [/flowwatch-relay, opted-in, /flowwatch-store, enable, -raw-hours, "${FLOWWATCH_RAW_HOURS:?}", -hourly-days, "${FLOWWATCH_HOURLY_DAYS:?}", -daily-days, "${FLOWWATCH_DAILY_DAYS:?}"]
+    environment: {<<: [*database, *switches], FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    secrets: [store_ca, store_policy]
+    depends_on:
+      preflight: {condition: service_completed_successfully}
+      provision: {condition: service_completed_successfully}
+
+  disable: # docker compose ... run --rm disable; deletes, and never waits for preflight
+    <<: [*store, *safe]
+    profiles: [tools]
+    restart: "no"
+    entrypoint: [/flowwatch-store, disable]
+    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    secrets: [store_ca, store_policy]
+
+  verify-gateway: # docker compose ... run --rm verify-gateway; see README.md before you do, never run automatically
+    <<: [*store, *safe]
+    profiles: [tools]
+    restart: "no"
+    entrypoint: [/flowwatch-relay, opted-in, /flowwatch-store, gateway, -verify, "${FLOWWATCH_SOURCE:?}"]
+    environment: {<<: [*database, *switches], FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    secrets: [store_ca, store_policy]
+    depends_on:
+      preflight: {condition: service_completed_successfully}
+      provision: {condition: service_completed_successfully}
+
+  unverify-gateway: # docker compose ... run --rm unverify-gateway; hides and deletes totals, and never waits for preflight
+    <<: [*store, *safe]
+    profiles: [tools]
+    restart: "no"
+    entrypoint: [/flowwatch-store, gateway, -remove, "${FLOWWATCH_SOURCE:?}"]
+    environment: {<<: *database, FLOWWATCH_CLICKHOUSE_USER: fw_policy, FLOWWATCH_CLICKHOUSE_PASSWORD_FILE: /run/secrets/store_policy}
+    secrets: [store_ca, store_policy]
+
+networks:
+  store: {internal: true} # the proxy and history are not on it; the collector's host network can still route to it
+
+volumes:
+  events: {} # never back up or snapshot this volume: a copy brings deleted records back
+  flow-socket: {driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=65533,gid=65540,mode=0750"}}
+
+secrets:
+  store_ca: {file: "${FLOWWATCH_SECRETS:?}/store_ca"}
+  store_cert: {file: "${FLOWWATCH_SECRETS:?}/store_cert"}
+  store_key: {file: "${FLOWWATCH_SECRETS:?}/store_key"}
+  store_admin: {file: "${FLOWWATCH_SECRETS:?}/store_admin"}
+  store_admin_hash: {file: "${FLOWWATCH_SECRETS:?}/store_admin_hash.xml"}
+  store_users: {file: "${FLOWWATCH_SECRETS:?}/store_users.sql"}
+  store_writer: {file: "${FLOWWATCH_SECRETS:?}/store_writer"}
+  store_maintenance: {file: "${FLOWWATCH_SECRETS:?}/store_maintenance"}
+  store_policy: {file: "${FLOWWATCH_SECRETS:?}/store_policy"}
+  store_read_flows: {file: "${FLOWWATCH_SECRETS:?}/store_read_flows"}
