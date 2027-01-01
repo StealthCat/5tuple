@@ -9,8 +9,7 @@
     blocked: 'The service refused this request. Open FlowWatch at its usual address and try again.', unavailable: 'The sign-in service is not available. Try again later.',
     timeout: 'The service did not answer in time.', offline: 'The service cannot be reached. Check your connection.', broken: 'The service gave an unexpected answer.'
   };
-  const others = new BroadcastChannel('flowwatch-session'); // carries no data, only "look again"
-  let timer = 0, release = 0;
+  let timer = 0, release = 0, leaving = false;
 
   function say(text, tone = 'bad') {
     get('message').replaceChildren(); get('news').replaceChildren();
@@ -38,9 +37,18 @@
   }
   function stopped(kind) { wipe(); show('again', 'Account'); say(SAY[kind] ?? SAY.broken); }
 
+  // An address never carries anything for this page, so remove what a link or a password tool added.
+  if (location.search || location.hash) history.replaceState(null, '', location.pathname);
+  // Refuse before anything below can listen or ask. A refused page stays inert.
+  if (location.protocol !== 'https:' || window.top !== window) {
+    show('', 'Sign in');
+    return say(window.top !== window ? 'This page cannot be used inside another page.' : 'Passwords are only sent over HTTPS. Open FlowWatch at its https:// address.', 'warn');
+  }
+  const others = new BroadcastChannel('flowwatch-session'); // carries no data, only "look again"
+
   // Looks at the session. This never extends it.
   function check() {
-    if (get('submit').getAttribute('aria-busy') === 'true') return; // a sign-in will give the newer answer
+    if (leaving || get('submit').getAttribute('aria-busy') === 'true') return; // a sign-out or sign-in will give the newer answer
     const was = !get('account').hidden;
     return jobs.run(async (signal, still) => {
       const r = await api.read(signal);
@@ -77,14 +85,16 @@
     if (get('password').type === 'text') return hide();
     get('password').type = 'text'; get('reveal').textContent = 'Hide'; get('reveal').setAttribute('aria-pressed', 'true');
   });
-  get('stay').addEventListener('click', () => jobs.run(async (signal, still) => {
+  get('stay').addEventListener('click', () => leaving || jobs.run(async (signal, still) => {
     const r = await api.activity(signal);
     if (!still()) return;
     if (r.ok) { account(r.data); say('Your session was extended.', 'good'); } else if (r.kind === 'signed_out') form('Your session has ended. Sign in again.', 'warn'); else stopped(r.kind);
   }));
   get('leave').addEventListener('click', async () => {
-    jobs.stop(); wipe(); show('', 'Signing out'); say(''); // private content goes first, whatever the service answers
+    if (leaving) return;
+    leaving = true; jobs.stop(); wipe(); show('', 'Signing out'); say(''); // private content goes first, whatever the service answers
     const r = await api.signOut();
+    leaving = false; jobs.stop(); // nothing asked earlier counts any more
     others.postMessage(0);
     if (r.ok) return form('You are signed out.', 'good');
     stopped(r.kind); say('Sign-out is not confirmed, so you may still be signed in. ' + (SAY[r.kind] ?? SAY.broken)); get('again').focus();
@@ -95,12 +105,6 @@
   addEventListener('pagehide', () => { jobs.stop(); wipe(); });
   addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 
-  // An address never carries anything for this page, so remove what a link or a password tool added.
-  if (location.search || location.hash) history.replaceState(null, '', location.pathname);
-  if (location.protocol !== 'https:' || window.top !== window) {
-    show('', 'Sign in');
-    return say(window.top !== window ? 'This page cannot be used inside another page.' : 'Passwords are only sent over HTTPS. Open FlowWatch at its https:// address.', 'warn');
-  }
   get('host').textContent = 'FlowWatch service at ' + location.host;
   check();
 })();

@@ -96,6 +96,27 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         const t = await open({ url }), frame = url.includes('frame') ? t.page.frames()[1] : t.page; await until(async () => /https:\/\/ address|inside another page/.test(await frame.innerText('#message')), 'refusal at ' + url); assert.ok(await frame.isHidden('#login')); assert.equal(t.service.calls.length, 0);
       }
     },
+    'a refused page stays inert when another tab signs in or out': async open => {
+      for (const url of [ORIGIN + '/frame.html', 'http://flowwatch.test/account/live/index.html?password=typed']) {
+        const t = await open({ url, signedIn: true }), frame = url.includes('frame') ? t.page.frames()[1] : t.page, other = await t.open(new URL('/shell/live.html', url).href);
+        await until(async () => /https:\/\/ address|inside another page/.test(await frame.innerText('#message')), 'refusal'); assert.doesNotMatch(frame.url(), /typed/);
+        await other.evaluate(() => new BroadcastChannel('flowwatch-session').postMessage(0)); await frame.evaluate(() => { dispatchEvent(new Event('visibilitychange')); for (const id of ['again', 'stay', 'leave']) document.getElementById(id).click(); });
+        await new Promise(r => setTimeout(r, 200)); assert.equal(t.service.calls.length, 0); assert.ok(await frame.isHidden('#account') && await frame.isHidden('#login')); assert.match(await frame.innerText('#message'), /https:\/\/ address|inside another page/); assert.doesNotMatch(await frame.content(), /synthetic-admin/);
+      }
+    },
+    'nothing brings the account back during or after sign-out': async open => {
+      for (const [answer, early] of [[undefined], [undefined, true], ['down'], [[503, { error: 'unavailable' }], true]]) { // early: the older look ends first
+        const t = await open({ signedIn: true }); await t.title('Signed in'); const other = await t.open(ORIGIN + '/shell/live.html'), tell = () => other.evaluate(() => new BroadcastChannel('flowwatch-session').postMessage(0));
+        // One look at the session is still on its way with the old account when the person signs out.
+        const old = { name: NAME, role: 'admin', permissions: [], idle_ends_utc: '2026-12-01T14:30:00Z', ends_utc: '2026-12-02T02:00:00Z' }; let read, left;
+        t.service.edit = m => m === 'GET' ? new Promise(r => { read = r; }) : m === 'DELETE' ? new Promise(r => { left = r; }) : undefined;
+        await tell(); await until(() => read, 'older look'); await t.page.click('#leave'); await until(() => left, 'sign-out request'); const sent = t.service.calls.length;
+        const clear = async () => { assert.ok(await t.page.isHidden('#account')); assert.doesNotMatch(await t.page.content(), /synthetic-admin/); };
+        await tell(); await t.page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange', { bubbles: true })); document.getElementById('stay').click(); document.getElementById('leave').click(); }); if (early) read([200, old]); await new Promise(r => setTimeout(r, 200));
+        assert.equal(t.service.calls.length, sent); assert.equal(await t.page.innerText('#title'), 'Signing out'); await clear();
+        t.service.edit = undefined; left(answer); await t.says(answer ? /not confirmed/ : /You are signed out/); read([200, old]); await new Promise(r => setTimeout(r, 200)); await clear(); await t.says(answer ? /not confirmed/ : /You are signed out/);
+      }
+    },
     'keyboard, 320 px and every theme': async open => {
       for (const [width, colorScheme, shot] of [[1280, 'light', '1280'], [1280, 'dark', 'dark-1280'], [390, 'light', '390'], [320, 'dark']]) {
         const t = await open({ viewport: { width, height: 800 }, colorScheme, deviceScaleFactor: shot && update ? 2 : 1 }), fits = async () => assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' overflows'), snap = async n => { await fits(); if (update && shot) { fs.mkdirSync(shots, { recursive: true }); await t.page.screenshot({ path: path.join(shots, n + '-' + shot + '.png') }); } };

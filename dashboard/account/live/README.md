@@ -6,9 +6,9 @@ Path: `account/live/index.html`, next to `shell/live.html`. A successful sign-in
 
 ## Behavior
 
-- **Passwords** are sent only in the sign-in request, only over HTTPS, and never from inside a frame. The field is emptied as soon as the request starts. Nothing about the account goes into the address, history or browser storage. The page removes any query or fragment it was opened with and ignores it.
+- **Passwords** are sent only in the sign-in request, only over HTTPS, and never from inside a frame. A page that refuses for one of these reasons sends nothing and does not listen to other tabs. The field is emptied as soon as the request starts. Nothing about the account goes into the address, history or browser storage. The page removes any query or fragment it was opened with and ignores it.
 - **Looking at the session does not extend it.** The page looks again every 30 seconds while the account is shown. Only the "Stay signed in" button extends the session.
-- **Sign-out** empties the page first, then asks the service. If the service does not confirm it, the page says that the person may still be signed in.
+- **Sign-out** empties the page first, then asks the service. If the service does not confirm it, the page says that the person may still be signed in. Until the outcome is known, nothing else can ask for the session.
 - **Other tabs** get a message without content on the `flowwatch-session` broadcast channel after a sign-in or sign-out, and then ask the service again.
 - **Back** never shows an old account or a typed password. The page is emptied when it is left and reloads if the browser restores it.
 
