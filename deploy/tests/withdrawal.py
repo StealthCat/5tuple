@@ -4,8 +4,10 @@
 Separate from run.py, whose helpers it uses. Every case has its own projects, volumes and addresses, and removes them.
 See README.md for what it needs."""
 import argparse
+import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,7 +22,32 @@ from run import DETAIL_ONLY, Checks, sh, span, until
 RECORD = "/var/lib/flowwatch-detail"
 ROWS = "SELECT sum(rows) FROM system.parts WHERE active AND database = 'flowwatch' AND table IN ('incoming', 'checking', 'events', 'conflicts', 'hourly', 'daily')"
 OLD_API = PLANT = None
+SENT_AFTER = " + ".join(f"(SELECT count() FROM flowwatch.{t} WHERE ifNull(bytes_delta, bytes_total) > %d)" for t in ("incoming", "checking", "events"))
+KEPT, GONE = "database back, nothing deleted yet: no new record is stored, in any observation", "and stays deleted, in any observation"
+# A planted fault has its own addresses, and must make exactly this check fail, for this reason.
+PLANTS = {"grant": (31, KEPT, "'rose': True"), "write": (32, GONE, "'rose': True"), "missing": (33, KEPT, "'missing': [1-9]"), "unstable": (34, "stopped by RuntimeError", "no stable number")}
 STACKS = []
+
+
+def stable(read, seconds=40, pause=4):
+    """A number that was read three times in a row. An answer that is missing is not a number, and no result is better than a wrong one."""
+    seen, end = [], time.monotonic() + seconds
+    while time.monotonic() < end:
+        seen.append(read())
+        if len(seen) > 2 and seen[-1] is not None and seen[-1] == seen[-2] == seen[-3]:
+            return seen[-1]
+        time.sleep(pause)
+    raise RuntimeError(f"no stable number of rows: {seen}")
+
+
+def storage(samples, before):
+    """What observations of (all rows, rows sent after the withdrawal) show. None is an observation that failed, which proves nothing."""
+    real = [x for x in samples if x is not None]
+    rows = [before] + [x[0] for x in real]
+    return {"missing": len(samples) - len(real), "rose": any(b > a for a, b in zip(rows, rows[1:])), "new rows": max((x[1] for x in real), default=None)}
+
+
+CLEAN = {"missing": 0, "rose": False, "new rows": 0}
 
 
 class Stack(run.Stack):
@@ -61,14 +88,23 @@ class Stack(run.Stack):
         r = self.sql("admin", "store_admin", ROWS, ok=False)
         return int(r.stdout) if r.returncode == 0 else None
 
+    def plant(self, number):
+        """A planted fault: a row that no writer stored. It must get in, or the control would prove nothing."""
+        self.sql("admin", "store_admin", "INSERT INTO flowwatch.incoming (exporter_id, observed_at, hour, expires_at, bytes_delta) "
+                 f"SELECT generateUUIDv4(), now(), toStartOfHour(now()), toStartOfHour(now()) + INTERVAL 24 HOUR, {number}")
+
+    def observe(self, last):
+        """All rows, and those of records after the last one given. Each record has its own number of bytes. None without a real answer."""
+        r = self.sql("admin", "store_admin", f"SELECT ({ROWS}), " + SENT_AFTER.replace("%d", str(last)), ok=False)
+        return tuple(map(int, r.stdout.split())) if r.returncode == 0 else None
+
     def settled(self):
         """The number of rows once maintenance has moved them all."""
-        last = [None, self.rows()]
-        until(lambda: last.append(self.rows()) or last[-1] == last[-2] == last[-3], 30, 4)
-        return last[-1]
+        return stable(self.rows)
 
     def refused(self):
-        return self.flows() in (403, 410, 503)
+        """The agreed answer while details are configured and blocked. Anything else, such as a lost session, is no proof."""
+        return self.flows() == 503
 
     def command(self, name, *skip, **kw):
         return self.dc("run", "--rm", "-T", *skip, name, ok=False, **kw)
@@ -82,7 +118,8 @@ class Stack(run.Stack):
     def database(self, up):
         if up:
             self.dc("start", "clickhouse")
-            until(lambda: self.rows() is not None, 60)
+            if not until(lambda: self.rows() is not None, 60):
+                raise RuntimeError("the database did not come back")
         else:
             self.dc("stop", "-t", "10", "clickhouse")
 
@@ -101,6 +138,24 @@ class Stack(run.Stack):
         self.bootstrap()
         until(lambda: self.login() == 200)
         self.fresh("positive control: details are readable", 200)
+
+
+def evidence(c, number):
+    """The judgements themselves, without Docker: each kind of bad evidence must be refused."""
+    def refuses(seen):
+        seen = iter(seen)
+        try:
+            return f"accepted {stable(lambda: next(seen, None), .05, .001)}"
+        except RuntimeError:
+            return "refused"
+    c.same("a stable number, also after a missing answer", stable(iter([None, 7, 200, 200, 200]).__next__, 5, 0), 200)
+    c.same("no answer at all", refuses([]), "refused")
+    c.same("a number that keeps changing", refuses(x for x in range(10**6)), "refused")
+    c.same("two equal numbers with gaps", refuses([200, 200, None] * 10**5), "refused")
+    c.same("clean observations", storage([(200, 0), (200, 0), (0, 0)], 200), CLEAN)
+    for what, samples in (("only missing ones", [None] * 6), ("one missing", [(200, 0), None, (0, 0)]), ("none", []),
+                          ("rows that come back after deletion", [(x, 0) for x in (200, 0, 4, 0, 0, 0)]), ("a new row at the old number of rows", [(200, 1), (0, 0)])):
+        c.true(f"observations with {what} are not clean", storage(samples, 200) != CLEAN, storage(samples, 200))
 
 
 def profiles(c, number):
@@ -171,7 +226,18 @@ def outage(c, number):
         first = s.record()
         grant = s.helper("cat detail.json").stdout
         c.same("record after enable", (first.get("state"), first.get("withdrawn_at_ms")), ("enabled", 0))
-        had = s.settled()
+        end = threading.Event()
+
+        def write():
+            while not end.wait(1):
+                s.plant(s.sent + 1)
+        if PLANT == "unstable":
+            threading.Thread(target=write, daemon=True).start()
+        try:
+            had = s.settled()
+        finally:
+            end.set()
+        c.true("control: data is stored", had > 0, had)
         s.database(False)
         asked = time.time() * 1000
         code, _, told = s.withdraw()
@@ -180,41 +246,57 @@ def outage(c, number):
         w = s.record()
         at = w.get("withdrawn_at_ms", 0)
         c.true("and is recorded with its time", w.get("state") == "withdrawn" and asked - 1000 <= at <= time.time() * 1000, w.get("state"))
-        if PLANT:
+        if PLANT == "grant":
             s.put(grant)
         s.dc("restart", "-t", "5", "api", "writer", "maintain")
         until(lambda: s.login() == 200)
         c.true("refused after a restart during the outage", s.refused())
         s.send(50)
         s.expect_stored("summaries go on", s.sent)
-        answers, rows, end = [], [], threading.Event()
+        s.dc("stop", "maintain")  # so that nothing is deleted before it is counted
+        answers, last, end = [], s.sent, threading.Event()
 
         def watch():
             while not end.wait(.1):
                 answers.append(s.flows())
-                if len(answers) % 10 == 0:
-                    rows.append(s.rows() or 0)
+
+        def observe(seconds):
+            """Looks again and again while new records arrive."""
+            samples, stop = [], time.monotonic() + seconds
+            while time.monotonic() < stop:
+                s.send(10)
+                samples.append(s.observe(last))
+                time.sleep(.5)
+            return samples
         t = threading.Thread(target=watch)
         t.start()
         try:
             s.database(True)
+            s.dc("restart", "-t", "5", "writer")  # it must decide with the database there, not wait after its last refusal
+            if PLANT == "missing":
+                threading.Timer(4, lambda: sh("docker", "restart", "-t", "1", s.name("clickhouse"))).start()
+            samples = observe(15)
+            c.same(KEPT,
+                   (storage(samples, had), {x[0] for x in samples if x}, len(samples) > 10), (CLEAN, {had}, True))
             s.dc("up", "-d")
-            for _ in range(8):
-                s.send(20)
-                time.sleep(2)
+            c.same("everything is deleted without anyone's help", until(lambda: s.rows() == 0, 60, 1), True)
+            if PLANT == "write":
+                threading.Timer(4, s.plant, [last + 1]).start()
+            samples = observe(15)
+            c.same(GONE, (storage(samples, 0), len(samples) > 10), (CLEAN, True))
         finally:
             end.set()
             t.join()
-        c.same("details were never answered while the database came back", (sum(isinstance(x, list) for x in answers), len(answers) > 50), (0, True))
-        c.same("nothing was stored meanwhile", (max(rows, default=None) <= had if rows else None, len(rows) > 5), (True, True))
-        c.same("everything is deleted without anyone's help", until(lambda: s.rows() == 0, 60, 1), True)
+        c.same("details were refused with 503 every time while the database came back", (set(map(str, answers)), len(answers) > 50), ({"503"}, True))
         c.same("no automatic permission", s.record().get("state"), "withdrawn")
         code, _, told = s.withdraw()
         w = s.record()
         c.same("a repeated withdrawal succeeds and keeps the original time", (code, told.get("deletion_confirmed"), w.get("state"), w.get("withdrawn_at_ms")), (0, True, "off", at))
         s.expect_stored("no summary was lost", s.sent)
         c.true("only enable permits again", s.refused() and s.enable())
+        last = s.sent
         s.fresh("and only new details come")
+        c.same("control: the same query sees records that are stored", (s.observe(last) or (0, 0))[1], 100)
         now = s.record()
         out = s.logs()
         c.same("the record is in no log", [k for k in ("token", "revision") if not now.get(k) or str(now[k]) in out], [])
@@ -346,7 +428,7 @@ def marker(c, number):
             for t in askers:
                 t.join()
         c.same("a marker arrives beside the right record while requests run: answers before it, none asked for after it",
-               (any(isinstance(x, list) for t, x in answers if t < there), {str(x) for t, x in answers if t >= there} <= {"403", "410", "503"}, sum(t >= there for t, _ in answers) > 5), (True, True, True))
+               (any(isinstance(x, list) for t, x in answers if t < there), {str(x) for t, x in answers if t >= there} == {"503"}, sum(t >= there for t, _ in answers) > 5), (True, True, True))
         c.true("the API refuses", s.refused(), s.flows())
         s.send(50)
         s.expect_stored("summaries go on", s.sent)
@@ -453,7 +535,7 @@ def containment(c, number):
             s.send(5)
             time.sleep(.2)
         c.same("with the database back and after a restart, details are always refused", (set(map(str, answers)), len(answers) > 20), ({"403"}, True))
-        c.same("the writer stays stopped and nothing is stored", (s.inspect("writer")["State"]["Running"], s.settled()), (False, had))
+        c.same("the writer stays stopped and nothing is stored", (s.inspect("writer")["State"]["Running"], s.settled(), had > 0), (False, had, True))
         s.expect_stored("summaries go on", s.sent)
 
         code = s.withdraw("-requested-at", first["requested_at"])[0]
@@ -474,7 +556,7 @@ def containment(c, number):
 
 
 # The number of checks of each case is fixed, so that a check cannot disappear unnoticed.
-CASES = {"profiles": (profiles, 20, 10), "volume": (volume, 22, 10), "outage": (outage, 23, 21), "old-api": (old_api, 24, 4), "damaged": (damaged, 25, 33),
+CASES = {"evidence": (evidence, 0, 10), "profiles": (profiles, 20, 10), "volume": (volume, 22, 10), "outage": (outage, 23, 24), "old-api": (old_api, 24, 4), "damaged": (damaged, 25, 33),
          "preserved": (preserved, 26, 18), "deadline": (deadline, 27, 11), "crossing": (crossing, 30, 5), "marker": (marker, 29, 10), "containment": (containment, 28, 17)}
 
 
@@ -482,7 +564,8 @@ def main():
     global OLD_API, PLANT
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--old-api", metavar="IMAGE", help="an API image from before the record, for the control old-api")
-    p.add_argument("--plant", action="store_true", help="failure control: put the old permission back in outage, which must then fail")
+    p.add_argument("--plant", choices=PLANTS, help="failure control for outage, which must then fail: the old permission is put back, rows appear after the deletion, "
+                   "the database is away during the observations, or the number of rows never settles")
     p.add_argument("--limit", type=int, default=900, help="seconds until everything is stopped and removed")
     p.add_argument("case", nargs="*", help=f"default: all of {', '.join(CASES)}")
     a = p.parse_args()
@@ -492,8 +575,13 @@ def main():
     if "old-api" in chosen and not a.old_api:
         p.error("old-api needs --old-api IMAGE")
     OLD_API, PLANT = a.old_api, a.plant
+    if PLANT:
+        if chosen != ["outage"]:
+            p.error("--plant belongs to outage alone")
+        CASES["outage"] = (outage, PLANTS[PLANT][0], CASES["outage"][2])  # so that the controls can run side by side
     run.TAG = os.environ.get("FLOWWATCH_TAG", "local")
-    results = {n: Checks(n) for n in chosen}
+    log = io.StringIO() if PLANT else None
+    results = {n: Checks(n, log) for n in chosen}
     pool = ThreadPoolExecutor(4)
     work = {pool.submit(results[n].guard, lambda n=n: CASES[n][0](results[n], CASES[n][1])): n for n in chosen}
     late = wait(work, timeout=a.limit).not_done
@@ -503,6 +591,12 @@ def main():
             if os.path.isdir(s.dir):
                 s.close()
         os._exit(1)
+    if PLANT:
+        print(log.getvalue(), end="")
+        _, check, why = PLANTS[PLANT]
+        caught = any(x.startswith("FAIL outage") and check in x and re.search(why, x.split(" expected ")[0]) for x in log.getvalue().splitlines())
+        print(f"control {PLANT}: " + ("the fault was caught, as it must be" if caught else "NOT VALID, the fault was not caught"))
+        return 1 if caught else 2
     failed = 0
     for n, c in results.items():
         bad = c.failed or c.count != CASES[n][2]

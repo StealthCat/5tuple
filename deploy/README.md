@@ -199,7 +199,9 @@ The tests for all this are separate from those [below](#tests), and need the sam
 sudo python3 deploy/tests/withdrawal.py
 ```
 
-They use the images of `FLOWWATCH_TAG`, `127.0.20.1` to `127.0.30.1`, and take about three minutes. Each case has a fixed number of checks. Two controls show that the checks can fail: `--old-api IMAGE` runs an API from before the record, and `outage --plant` puts the old permission back and must exit with 1. They do not cover a real full disk, a power loss or a reboot.
+They use the images of `FLOWWATCH_TAG`, `127.0.20.1` to `127.0.34.1`, and take about four minutes. Each case has a fixed number of checks. An observation of the database that fails counts as a failure, never as "nothing stored".
+
+Controls show that the checks can fail. `--old-api IMAGE` adds an API from before the record. `outage --plant FAULT` plants one fault: `grant` puts the old permission back, `write` adds a row after the deletion, `missing` takes the database away during the observations, and `unstable` keeps the number of rows changing. It exits with 1 if exactly that fault was caught, and with 2 if not. They do not cover a real full disk, a power loss or a reboot.
 
 ## Look after it
 
