@@ -111,7 +111,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     }],
     ['detail profile shows health, rate, comparison and rankings', async open => {
       const t = await open();
-      assert.match(await t.lead(), /Nothing unusual/);
+      assert.match(await t.lead(), /No warning from the latest/);
       assert.match(await t.text('.traffic'), /0\.12 records\/s/); assert.match(await t.text('.traffic'), /423 decoded records.*1\.7% above the previous period/s);
       assert.match(await t.text('.traffic'), /Observed/i); assert.match(await t.text(), /Nothing is estimated/);
       assert.match(await t.text('.collector'), /Up to date/); assert.match(await t.text('.collector'), /20 s ago/);
@@ -187,7 +187,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       for (const scenario of ['aggregate', 'viewer']) {
         const t = await open({ scenario });
         assert.ok(await t.page.isHidden('.top')); assert.equal(t.count('rankings'), 0);
-        assert.match(await t.lead(), /Nothing unusual/); assert.match(await t.text('.collector'), /130/);
+        assert.match(await t.lead(), /No warning from the latest/); assert.match(await t.text('.collector'), /130/);
       }
     }],
     ['each state leads with its own message', async open => {
@@ -213,7 +213,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const n = t.api.calls.length; t.api.edit = undefined;
       await t.page.selectOption('#preset', '60'); await t.page.clock.runFor(80000);
       assert.equal(t.api.calls.length, n); assert.equal(await t.page.locator('.ov-lead button').count(), 0);
-      t.api.minutes = 1; await t.page.clock.runFor(12000); await t.leadIs(/Nothing unusual/);
+      t.api.minutes = 1; await t.page.clock.runFor(12000); await t.leadIs(/No warning from the latest/);
     }],
     ['slow answers never leave old numbers under a new range', async open => {
       const g = gate((op, body) => op.startsWith('windows') && minutesOf(body) === 15), t = await open({ edit: g.edit });
@@ -234,7 +234,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       await t.pass(1); await t.leadIs(/Can’t reach/);
       assert.match(await t.text('.ov-lead'), /Showing data loaded up to 1 Dec, 14:00 UTC/); assert.match(await t.text('.traffic'), /423/); assert.match(await t.text('.collector'), /Unknown/);
       const n = t.api.calls.length; await t.pass(3); assert.ok(t.api.calls.length - n <= 4, 'retries back off');
-      t.api.down = false; await t.page.click('.ov-lead button'); await t.leadIs(/Nothing unusual/); await t.settled();
+      t.api.down = false; await t.page.click('.ov-lead button'); await t.leadIs(/No warning from the latest/); await t.settled();
       assert.match(await t.range(), /13:04 to 14:04/); assert.match(await t.text('.collector'), /Up to date/);
     }],
     ['live follows the service clock, whatever the browser believes', async open => {
@@ -347,11 +347,11 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       // An answer for a range that is no longer asked for says nothing about this one.
       const g = gate((op, body) => op.startsWith('windows') && minutesOf(body) === 15), t = await open({ edit: async (...a) => { const r = await g.edit(...a); return a[0].startsWith('windows') && minutesOf(a[1]) === 15 ? out : r; } });
       await t.page.selectOption('#preset', '15'); await until(() => g.held.length === 2, 'old range'); await t.page.selectOption('#preset', '60'); await t.settled(); g.held.forEach(r => r()); await new Promise(r => setTimeout(r, 60));
-      assert.match(await t.lead(), /Nothing unusual/);
+      assert.match(await t.lead(), /No warning from the latest/);
     }],
     ['rankings refused or failing leave the rest alone', async open => {
       const refused = await open({ edit: async (op, body, ask) => op.startsWith('rankings') ? { status: 403, data: { error: 'forbidden' } } : ask() });
-      assert.ok(await refused.page.isHidden('.top')); assert.match(await refused.lead(), /Nothing unusual/);
+      assert.ok(await refused.page.isHidden('.top')); assert.match(await refused.lead(), /No warning from the latest/);
       const failing = await open({ edit: async (op, body, ask) => op.startsWith('rankings') && body.dimension === 'address' ? { status: 503, data: { error: 'unavailable' } } : ask() });
       assert.match(await failing.text('.top'), /Port 443/); assert.match(await failing.text('.top'), /not available/); assert.match(await failing.text('.traffic'), /423/);
     }],
@@ -368,7 +368,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['nothing is called unusual or fine before the comparison is in', async open => {
       const g = gate((op, body) => op.startsWith('windows') && !newest(body)), t = await open({ edit: g.edit, ready: false });
       await until(async () => /423/.test(await t.text('.traffic')), 'chart'); assert.match(await t.lead(), /Loading/);
-      g.held.forEach(r => r()); await t.leadIs(/Nothing unusual/);
+      g.held.forEach(r => r()); await t.leadIs(/No warning from the latest/);
     }],
     ['a failed comparison leaves the chart', async open => {
       const t = await open({ edit: async (op, body, ask) => op.startsWith('windows') && !newest(body) ? { status: 504, data: { error: 'timeout' } } : ask() });
@@ -401,7 +401,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['live shell: shows both profiles by the service clock', async open => {
       for (const [scenario, skew, width] of [['healthy', -1, 1280], ['healthy', 1, 390], ['aggregate', 0, 1280], ['viewer', 0, 1280]]) {
         const t = await open({ url: LIVE, scenario, skew: skew * 60 * MIN, viewport: { width, height: 900 } });
-        assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /Nothing unusual/); assert.equal(await t.page.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
+        assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /No warning from the latest/); assert.equal(await t.page.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
         await t.pass(1); await until(async () => /13:01–14:01/.test(await t.text('#period')) && /13:01 to 14:01/.test(await t.range()), 'next minute');
         assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         if (update && width === 1280 && scenario === 'healthy') {
@@ -415,7 +415,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['live shell: waits for the service and starts by itself', async open => {
       const t = await open({ url: LIVE, down: true, ready: false }); await t.leadIs(/Can’t reach/);
       assert.ok(await t.page.isHidden('.controls')); assert.match(await t.text('#period'), /Waiting/);
-      t.api.down = false; await t.page.clock.runFor(16000); await t.settled(); assert.ok(await t.page.isVisible('.controls')); assert.match(await t.lead(), /Nothing unusual/);
+      t.api.down = false; await t.page.clock.runFor(16000); await t.leadIs(/No warning from the latest/); await t.settled(); assert.ok(await t.page.isVisible('.controls'));
     }],
     ['live shell: drill-down and Back keep filter, range and other history keys', async open => {
       const t = await open({ url: LIVE, edit: (op, body, ask) => op === 'flows/query' ? { status: 503, data: { error: 'unavailable' } } : ask() }), p = t.page, state = () => p.evaluate(() => history.state);

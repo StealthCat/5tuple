@@ -53,7 +53,7 @@ const FlowOverview = (() => {
       : [f.ratio > 1 ? 'Traffic is ' + times(f.ratio) + ' the ' + c.compare.toLowerCase() : 'Traffic is down to ' + F.percent(f.ratio, 1) + ' of the ' + c.compare.toLowerCase(), 'This can be normal. Changed sampling can cause it too.'],
     recovery_unknown: (f, c) => ['A decode problem is not confirmed as over', 'Too many datagrams could not be decoded, the last by ' + c.stamp(f.ended) + '. There is not enough data since then to judge.'],
     nothing_unusual: (f, c) => f.ended ? ['Nothing unusual at the end of this range', 'No limit was crossed between ' + c.stamp(f.from) + ' and ' + c.stamp(f.to)
-      + '. Earlier, too many datagrams could not be decoded, the last by ' + c.stamp(f.ended) + '. That does not prove the network is safe.'] : ['Nothing unusual in this range', 'Collection is current and no limit was crossed. That does not prove the network is safe.']
+      + '. Earlier, too many datagrams could not be decoded, the last by ' + c.stamp(f.ended) + '. That does not prove the network is safe.'] : ['No warning from the latest evidence', 'The newest data in this range did not trigger an overview warning. See Collection details for earlier events. That does not prove the network is safe.']
   };
   const evidence = (f, c, what) => F.percent(f.share, 1) + ' of datagrams between ' + c.stamp(f.from) + ' and ' + c.stamp(f.to) + ' ' + what + '. Records in them are not counted.' +
     (f.quiet ? ' No accepted datagrams have arrived since, so it is unknown whether this continues.' : '');
@@ -306,7 +306,7 @@ const FlowOverview = (() => {
       if (f.code === 'nothing_stored') return outside('Open setup', links.setup);
       if (s.problem) return f.code === 'denied' || notBefore > ticks() ? [] : [button('Try again', tryNow)];
       if (f.code === 'data_stopped' && Number.isFinite(f.last)) return [link('Show the last data', { ...view, end: Math.floor(f.last / M.MIN) })];
-      if (['missing_templates', 'unreadable_input', 'inconsistent_counts', 'time_missing'].includes(f.code) || f.ended) return [link('Collection details', { ...view, page: 'collector' })];
+      if (['missing_templates', 'unreadable_input', 'inconsistent_counts', 'time_missing', 'nothing_unusual'].includes(f.code) || f.ended) return [link('Collection details', { ...view, page: 'collector' })];
       if (f.code === 'volume_changed') return [link('Investigate', target())];
       return [];
     }

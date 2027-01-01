@@ -286,7 +286,14 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       await p.click('.ov-lead a'); await t.settled(); assert.match(await t.lead(), /Recovered after a decode problem/); assert.match(p.url(), /page=collector&minutes=60/);
       // Eight good minutes are less than the rule asks.
       const soon = await live(open, { name: 'recovered', hash: '#page=overview&minutes=43&zone=UTC&end=' + (fixtures.FROM / MIN + 43), ready: false }); await until(async () => /not confirmed as over/.test(await soon.text('.ov-lead')), 'unconfirmed'); assert.match(await soon.text('.ov-lead'), /the last by .*13:35.*not enough data since then/); assert.equal(await soon.page.locator('.ov-lead a').innerText(), 'Collection details');
-      const calm = await live(open, { name: 'healthy' }); await go(calm.page, 'overview'); await calm.page.waitForSelector('#overview .ov-item'); assert.match(await calm.text('.ov-lead'), /Nothing unusual in this range/);
+      const calm = await live(open, { name: 'healthy' }); await go(calm.page, 'overview'); await calm.page.waitForSelector('#overview .ov-item'); assert.match(await calm.text('.ov-lead'), /No warning from the latest evidence/);
+      // The overview does not judge these. It must not vouch for the whole range, and leads to the page that lists them.
+      const quiet = async (op, body, ask) => { const a = await ask(); if (op === 'windows/query') a.data.rows.slice(5, 20).forEach(r => { for (const k in r.counts) r.counts[k] = '0'; }); return a; }; // 15 silent minutes, long over
+      for (const [name, entry, edit] of [['wrongsender', /Refused|sender/i], ['healthy', /No datagrams/, quiet], ['contradictory', /contradict/i]]) {
+        const e = await live(open, { name, edit, hash: '#page=overview&minutes=60&zone=UTC', ready: false }); await until(async () => /latest evidence/.test(await e.text('.ov-lead')), name);
+        assert.match(await e.text('.ov-lead'), /newest data in this range did not trigger.*See Collection details for earlier events/); assert.doesNotMatch(await e.text('#overview'), /nothing unusual|no limit was crossed|collection is current/i, name);
+        await e.page.click('.ov-lead a'); await e.settled(); assert.match(await e.text('.he-events'), entry, name); assert.match(e.page.url(), /page=collector&minutes=60/);
+      }
     }],
     ['live shell: layout holds on a phone', async open => {
       for (const width of [320, 390]) { const t = await live(open, { viewport: { width, height: 800 } }); await t.page.click('.he-event'); assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + ' px'); if (update && width === 390) await shoot(t.page, 'live-phone'); }
