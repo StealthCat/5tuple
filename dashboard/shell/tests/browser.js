@@ -152,6 +152,23 @@ const hash = '#page=overview&minutes=60&zone=UTC';
         assert.deepEqual(await focused(), [next, true]);
       }
     }
+    // The settings, opened from the menu or from the header, closed where that button may be hidden.
+    for (const [from, to, opener, name] of [[960, 961, 'menu', 'Appearance and keyboard shortcuts'], [390, 390, 'menu', 'Open navigation'], [1280, 390, 'settings', 'Open navigation'], [1280, 1280, 'settings', 'Appearance and keyboard shortcuts']]) {
+      await page.setViewportSize({ width: from, height: 844 });
+      await page.focus('#' + opener);
+      await page.keyboard.press('Enter');
+      if (opener === 'menu') {
+        await page.focus('#mobile-settings');
+        await page.keyboard.press('Enter');
+      }
+      await page.waitForSelector('#preferences[open]');
+      await page.setViewportSize({ width: to, height: 844 });
+      await page.keyboard.press('Escape');
+      await focus(name === 'Open navigation' ? 'menu' : 'settings');
+      assert.ok(await page.evaluate(() => document.activeElement.checkVisibility() && getComputedStyle(document.activeElement).outlineStyle !== 'none'), from + ' to ' + to);
+      await page.keyboard.press('Tab');
+      assert.ok(await page.evaluate(() => document.activeElement.matches('.fw-brand, #toggle') && document.activeElement.checkVisibility()), 'next after ' + name);
+    }
     await page.emulateMedia({ forcedColors: 'none' });
     await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
     await page.setViewportSize({ width: 768, height: 900 });

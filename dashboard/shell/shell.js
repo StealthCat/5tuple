@@ -106,6 +106,8 @@ const startShell = () => {
   let chosen;
   drawer.addEventListener('focusin', e => { chosen = e.target.dataset.page; });
   drawer.addEventListener('close', () => (nav.querySelector(`[data-page="${chosen}"]`) ?? nav.querySelector('[aria-current]'))?.focus());
+  // The settings open from the menu or from the header, and the window can lose either button meanwhile.
+  $('preferences').addEventListener('close', () => $($('menu').checkVisibility() ? 'menu' : 'settings').focus());
   $('mobile-settings').onclick = () => closeDrawer(() => FlowUI.openDialog($('preferences'), $('menu')));
   document.addEventListener('click', e => {
     const a = e.target.closest('a[data-page], #drill');
