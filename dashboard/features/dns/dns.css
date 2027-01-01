@@ -1,0 +1,11 @@
+.dns-filters { align-items: end; }
+.dns-filters .fw-field { flex: 1 1 150px; min-width: 0; }
+.dns-cut { margin: 0; color: var(--fw-warn); }
+.dns-name { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .dns-table, .dns-table tbody, .dns-table tr, .dns-table td, .dns-table th { display: block; height: auto; }
+  .dns-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .dns-table tr { padding: 10px 0; border-top: 1px solid var(--fw-rule); }
+  .dns-table td, .dns-table th { padding: 2px 0; border: 0; }
+  .dns-table [data-label]::before { content: attr(data-label) ': '; color: var(--fw-text-2); }
+}

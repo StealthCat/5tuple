@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<title>DNS lookups preview · 5Tuple</title>
+<link rel="icon" href="../../ui/mark.svg">
+<link rel="stylesheet" href="../../ui/tokens.css">
+<link rel="stylesheet" href="../../ui/components.css">
+<link rel="stylesheet" href="dns.css">
+<script src="../../ui/ui.js"></script>
+<script defer src="tests/answers.js"></script>
+<script defer src="dns.js"></script>
+<script defer src="preview.js"></script>
+</head>
+<body>
+<a class="fw-skip" href="#main">Skip to content</a>
+<header class="fw-header"><div class="fw-header__bar"><a class="fw-brand" href="preview.html"><img src="../../ui/mark.svg" alt="">5Tuple</a><span class="fw-header__tools">Synthetic preview</span></div></header>
+<main class="fw-main fw-stack" id="main" tabindex="-1">
+  <h1>DNS lookups</h1>
+  <div class="fw-card fw-stack">
+    <p class="fw-muted">Made-up data. No DNS history is connected. Blockinator records no answers, so the cases with a name only show what answers would allow.</p>
+    <label class="fw-field"><span>Case</span><select class="fw-input" id="case"></select></label>
+  </div>
+  <section id="dns" class="fw-card fw-stack" aria-label="DNS lookups"></section>
+</main>
+</body>
+</html>
