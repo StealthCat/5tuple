@@ -334,6 +334,7 @@ func (w *writer) expire(batch []queued) []queued {
 			w.lose([]queued{q}, func(m *metrics) *uint64 { return &m.DroppedTooOld })
 		}
 	}
+	clear(batch[len(kept):]) // release the events
 	return kept
 }
 
@@ -394,5 +395,6 @@ func (w *writer) admit(p policy, batch []queued) []queued {
 		q.row["expires_at"] = dateTime(expires)
 		kept = append(kept, q)
 	}
+	clear(batch[len(kept):]) // release the events
 	return kept
 }
