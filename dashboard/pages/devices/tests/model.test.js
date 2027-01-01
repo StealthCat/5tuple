@@ -113,3 +113,12 @@ test('the newest minute may still be on its way, and edges are not missing', () 
   const points = Chart.build(Chart.prepare(t.rows), t.from, t.to, 0, { from: t.from, to: t.to }); assert.ok(!points.some(p => p.gap || p.inside)); assert.equal(points[0].average, '5 min average');
   const late = ask('named', 'entities/query', body); late.freshness.state = 'stale'; assert.equal(M.timeline(late, span, [X.SOURCE], 'both').to, at(61));
 });
+
+test('a range is known fully, partly or not at all', () => {
+  const whole = { shortened: false }, known = (state, reasons, range = whole) => M.known({ state, reasons }, range);
+  assert.equal(known('complete', []), 'all');
+  for (const r of ['not_yet', 'missing', 'expired', 'detail_loss']) assert.equal(known('partial', [r]), 'part');
+  assert.equal(known('partial', []), 'part'); assert.equal(known('complete', ['not_yet']), 'part');
+  assert.equal(known('complete', [], { shortened: true }), 'part'); // the chosen start is no longer kept
+  for (const range of [whole, { shortened: true }]) assert.equal(known('none', ['missing'], range), 'none');
+});

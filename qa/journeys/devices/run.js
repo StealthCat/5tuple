@@ -137,25 +137,33 @@ async function steps(s, browser, views, problems) {
   await each('503 again on Try again', v => fails(v, 503, 'Devices are not available right now'));
   await s.database.start(); await each('Try again brings the same numbers back', async v => { await v.p.getByRole('button', { name: 'Try again' }).click(); await list(v); assert.equal(await v.p.locator(`tr:has([data-address="${HOST.busy}"]) [data-label="Records"]`).innerText(), n(of(s, HOST.busy).length)); exact(v); });
 
-  // --- A real answer that arrives after the session ended. The reload is refused, so the old page is still there to receive it. ---
-  const late = async (v, name, end) => {
+  // --- A real answer that arrives after the session ended. Another tab's sign-out must restart the page. After a lost role, Devices may hear the 401 before the shell does:
+  // then a 401 and the visible sign-in prompt count as well. The reload is refused, so the old page is still there to receive it. ---
+  const late = async (v, name, end, { promptCounts = false } = {}) => {
     if (name !== 'first') await enter(v, `${name}-${v.width}`); // still signed in
     await v.p.goto('about:blank'); const p = await v.c.newPage(), old = v.p; v.p = p; await old.close();
     watch(v, p);
     await p.addInitScript(() => { const ours = window.fetch; window.got = []; window.fetch = (u, o) => !/rankings|entities/.test(u) ? ours(u, o) : ours(u, { ...o, signal: undefined }).then(r => { const json = r.json.bind(r); r.json = async () => { const d = await json(); window.got.push(JSON.stringify(d)); return d; }; return r; }); });
-    await p.goto(SHELL + HASH); await list(v); await pick(v, HOST.busy); await p.evaluate(() => { window.before = true; window.got.length = 0; });
+    await p.goto(SHELL + HASH); await list(v); await pick(v, HOST.busy); const address = await entry(p); await p.evaluate(() => { window.before = true; window.got.length = 0; });
     let go; const gate = new Promise(r => { go = r; }), held = []; const ours = u => u.origin === s.origin && DETAIL.test(u.pathname); await p.route(ours, async r => { const a = await r.fetch({ maxRedirects: 0 }); held.push([a.status(), await a.text()]); await gate; await r.fulfill({ response: a }); });
     let reloads = 0; await p.route(u => u.pathname === '/shell/live.html', r => { reloads++; return r.fulfill({ status: 204 }); });
     await all(v); await until(() => held.length === 1, 'a held answer'); assert.equal(held[0][0], 200); assert.match(held[0][1], PRIVATE);
-    await end(v); await until(() => reloads > 0, 'the page notices'); await part(v, 'no address before the answer arrives', () => clean(p));
+    const mark = since(v), prompted = async () => promptCounts && mark().some(c => c.status === 401) && await p.locator('#devices .dv-lead').filter({ hasText: 'Sign in to see devices' }).isVisible();
+    await end(v); await until(async () => reloads > 0 || await prompted(), 'the page notices'); await part(v, 'no address before the answer arrives', () => clean(p));
+    // Every change of the page is watched from here. The shell may clear a wrongly drawn answer within milliseconds, and that would still be too late.
+    await p.evaluate(re => { const has = new RegExp(re); window.drawn = false; new MutationObserver(() => { window.drawn ||= has.test(document.documentElement.outerHTML); }).observe(document, { subtree: true, childList: true, characterData: true, attributes: true }); }, PRIVATE.source);
     go(); await until(() => p.evaluate(() => window.got.length === 1), 'the late answer'); await sleep(300); assert.match(await p.evaluate(() => window.got[0]), PRIVATE, 'the answer did arrive');
-    assert.ok(await p.evaluate(() => window.before), 'still the old page'); await part(v, 'no address after it arrived', () => clean(p));
+    assert.ok(await p.evaluate(() => window.before), 'still the old page'); await part(v, 'no address when it arrives, not even for a moment', async () => assert.equal(await p.evaluate(() => window.drawn), false)); await part(v, 'no address after it arrived', () => clean(p));
+    await backTo(p, address); await sleep(300); await part(v, 'Back to the entry of the address on the old page: no address', () => clean(p));
     const q = await v.c.newPage(); await p.close(); v.p = q; watch(v, q);
     await open(v); await part(v, 'message “Sign in”', () => asked(v)); await part(v, 'no address when opened again', () => clean(q));
   };
   const role = (v, who, role) => call(desk, 'PATCH', '/api/accounts/' + v[who], { role }).then(r => assert.equal(r.status, 200));
   await each('a late answer after signing out in another tab shows nothing', v => late(v, 'first', async () => { const q = await v.c.newPage(); await q.goto(ACCOUNT); await q.locator('#leave').click(); await q.locator('#login').waitFor(); await q.close(); }));
-  await each('a late answer after losing the administrator role shows nothing', v => late(v, 'second', async () => { await role(v, 'second', 'viewer'); await v.p.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); }); }));
+  await each('a late answer after losing the administrator role shows nothing', v => late(v, 'second', async () => {
+    // The status answers first, so Devices has to clear itself. Otherwise the shell's restart could hide that it does not.
+    const mark = since(v); await v.p.route(u => u.origin === s.origin && u.pathname === '/api/session', async r => { await until(() => mark().some(c => c.path.endsWith('/status') && c.status === 401), 'a status 401').catch(() => {}); await r.continue().catch(() => {}); });
+    await role(v, 'second', 'viewer'); await v.p.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); }); }, { promptCounts: true }));
 
   // --- 401 and 403 ---
   await each('401: a role that was taken away ends the session on the next click, and Back brings nothing', async v => {
@@ -181,7 +189,7 @@ async function steps(s, browser, views, problems) {
     await v.p.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); }); await sleep(1000); // as when returning to the tab
     const r = await call(v.p, 'GET', '/api/v1/status'), text = () => v.p.innerText('#devices'); assert.equal(r.status, 200); const { rankings, entities } = JSON.parse(r.text).capabilities, detail = [rankings, entities];
     await expected(`${v.width} px:   the service no longer says that detail is available`, '#173', { right: () => detail.every(x => ['disabled', 'unavailable'].includes(x)), known: () => detail.every(x => x === 'available') });
-    await expected(`${v.width} px:   the open address and its peers leave the paused page`, '#180, needs #173', { right: async () => !PRIVATE.test(await text()), known: async () => (await text()).includes(HOST.busy) });
+    await expected(`${v.width} px:   the open address and its peers leave the paused page`, '#173', { right: async () => !PRIVATE.test(await text()), known: async () => (await text()).includes(HOST.busy) });
   });
   await each('withdrawn in the stored policy: the next answer has no address, and is not called no traffic', async v => {
     const mark = since(v); await all(v); await until(() => mark().some(c => c.detail), 'an answer'); await settled(v.p); const text = await v.p.innerText('#devices');
@@ -191,8 +199,7 @@ async function steps(s, browser, views, problems) {
   await each('history after the withdrawal: Back and Forward ask again', async v => {
     const back = since(v); await backTo(v.p, v.address); await until(() => back().filter(c => c.detail).length === 3, 'the answers'); await settled(v.p); const text = await v.p.innerText('.dv-one');
     await part(v, 'Back: status 200', () => statuses(back(), [200])); await part(v, 'Back: no address but the one the person had opened', () => { assert.doesNotMatch(text.replaceAll(HOST.busy, ''), PRIVATE); assert.match(text, /Unknown for this range/); });
-    const count = (await traffic(v.p))[0], unseen = /Not seen/.test(text);
-    await expected(`${v.width} px:   Back: unknown traffic is not shown as a measured zero`, '#180', { right: () => !/\d/.test(count) && !unseen, known: () => count === '0 records' && unseen });
+    await part(v, 'Back: unknown traffic is not shown as a measured zero, in no card', async () => { assert.equal((await traffic(v.p))[0], 'Unknown'); assert.doesNotMatch(text, /\b0 records|Not seen/); });
     if (shots) await v.p.screenshot({ path: path.join(shots, `withdrawn-back-${v.width}.png`), fullPage: true });
     const on = since(v); await v.p.goForward(); await until(() => on().some(c => c.detail), 'an answer'); await settled(v.p); await part(v, 'Forward: no address', () => clean(v.p));
   });

@@ -185,11 +185,11 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['a failing lookup, peer list or service leaves the rest', async open => {
       const t = await open({ edit: async (op, body, ask) => op.startsWith('entities') && body.entity.value === '192.0.2.32' || body?.dimension === 'protocol' ? bad : ask() });
       assert.equal(await t.page.locator('.dv-name').count(), 10); assert.match(await t.look('192.0.2.32'), /Name unknown.*There may be one.*Try again/s); assert.doesNotMatch(await t.text('.dv-list'), /No name/); await t.open('192.0.2.14'); assert.match(await t.text('.dv-one'), /Protocols\s+Devices are not available right now.*Try again/s); assert.match(await t.text('.dv-one'), /198\.51\.100\.42/);
-      t.api.down = true; await t.pass(1); await until(async () => /Can’t reach the service.*last data that loaded/s.test(await t.text()), 'offline'); assert.match(await t.text('.dv-one'), /342 records/);
+      t.api.down = true; await t.pass(1); await until(async () => /could not be confirmed/.test(await t.text()), 'offline'); assert.doesNotMatch(await t.page.innerHTML('#page'), /342|192\.0\.2\.14|studio-mac/); // without the status, nothing says that access still holds
     }],
     ['a wait asked for by the service is kept', async open => {
-      const t = await open(); t.api.edit = async () => ({ status: 429, data: { error: 'too_many_requests' }, retry: '90' }); await t.pass(1); await until(async () => /Too many requests/.test(await t.text()), 'wait');
-      const n = t.api.calls.length; t.api.edit = undefined; await t.page.selectOption('#preset', '15'); await t.page.clock.runFor(25000); assert.equal(t.api.calls.length, n); await t.page.clock.runFor(70000); await t.settled(); assert.doesNotMatch(await t.text(), /Too many requests/);
+      const t = await open(); t.api.edit = async () => ({ status: 429, data: { error: 'too_many_requests' }, retry: '90' }); await t.pass(1); await until(async () => /could not be confirmed/.test(await t.text()), 'wait');
+      const n = t.api.calls.length; t.api.edit = undefined; await t.page.selectOption('#preset', '15'); await t.page.clock.runFor(25000); assert.equal(t.api.calls.length, n); assert.match(await t.text(), /Too many requests/); await t.page.clock.runFor(70000); await t.settled(); assert.doesNotMatch(await t.text(), /Too many requests/);
     }],
     ['a busy service is asked again, and is not taken for a failed lookup', async open => {
       const busy = { status: 429, data: { error: 'too_many_requests' }, retry: '1' }, seen = new Set();
@@ -229,7 +229,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const t = await visit(o); if (a) await t.open(a); else if (!o.scenario) await t.look('192.0.2.61'); await t.page.evaluate(() => document.activeElement.blur()); await t.page.screenshot({ path: path.join(shots, file + '.png'), fullPage: true }); await t.page.context().close();
     }
   }
-  if (!mock && !only) await shell(browser, update && shots);
+  if (!mock && !only) await shell(browser, update && shots); await require('./access.js')(browser);
   await browser.close();
   console.log(results.length + ' of ' + checks.length + ' browser checks passed'); if (failed) process.exitCode = 1;
 })().catch(e => { console.error(e); process.exit(1); });
