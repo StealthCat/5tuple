@@ -80,15 +80,66 @@ func replayEncode(e *json.Encoder, v object, sql string) error {
 // multipart loopback HTTP, decoding, coverage, grouping/paging and response
 // serialization. No disk, engine or fixture generation in the timed section.
 func TestLatencyReplay(t *testing.T) {
-	count, err := strconv.Atoi(os.Getenv("FLOWWATCH_REPLAY"))
-	if err != nil || count < 1 {
-		t.Setenv("FLOWWATCH_ROWS", "450")
-		count = 1
+	count := 1
+	repeats := os.Getenv("FLOWWATCH_REPLAY")
+	diagnostic := repeats != ""
+	only := os.Getenv("FLOWWATCH_ROWS")
+	if diagnostic {
+		n, err := strconv.Atoi(repeats)
+		if err != nil || n < 1 {
+			t.Fatal("FLOWWATCH_REPLAY must be a positive sample count")
+		}
+		count = n
+	} else if only != "" {
+		t.Fatal("set FLOWWATCH_REPLAY to select diagnostic sizes")
+	} else {
+		only = "450"
 	}
-	runReplay(t, count)
+	sizes := replaySizes(only)
+	if len(sizes) == 0 {
+		t.Fatal("FLOWWATCH_ROWS selected no replay sizes")
+	}
+	runReplay(t, count, sizes, diagnostic)
 }
 
-func runReplay(t *testing.T, count int) {
+func replaySizes(only string) []int {
+	var sizes []int
+	for _, size := range []int{49999, 50000, 50001, 450, 1800, 10800, 43200, 4500, 18000, 45000} {
+		if only == "" || strings.Contains(","+only+",", fmt.Sprintf(",%d,", size)) {
+			sizes = append(sizes, size)
+		}
+	}
+	return sizes
+}
+
+func replayStatusOK(size, code int, diagnostic bool) bool {
+	if diagnostic && code == http.StatusGatewayTimeout {
+		return true
+	}
+	if size > 50000 {
+		return code == http.StatusServiceUnavailable
+	}
+	return code == http.StatusOK
+}
+
+func TestReplayGuards(t *testing.T) {
+	if len(replaySizes("999")) != 0 || !slices.Equal(replaySizes("50000,450"), []int{50000, 450}) {
+		t.Fatal("unexpected selection")
+	}
+	for _, code := range []int{200, 503, 504} {
+		if replayStatusOK(450, code, false) != (code == 200) {
+			t.Fatal("smoke", code)
+		}
+		if replayStatusOK(50000, code, true) != (code == 200 || code == 504) {
+			t.Fatal("allowed", code)
+		}
+		if replayStatusOK(50001, code, true) != (code == 503 || code == 504) {
+			t.Fatal("refusal", code)
+		}
+	}
+}
+
+func runReplay(t *testing.T, count int, sizes []int, diagnostic bool) {
 	var payload atomic.Pointer[[]byte]
 	var sql atomic.Value
 	c := fixture(t, func(w http.ResponseWriter, r *http.Request) {
@@ -99,10 +150,7 @@ func runReplay(t *testing.T, count int) {
 	})
 	l := setup(t, c)
 	start := l.start
-	for _, size := range []int{49999, 50000, 50001, 450, 1800, 10800, 43200, 4500, 18000, 45000} {
-		if only := os.Getenv("FLOWWATCH_ROWS"); only != "" && !strings.Contains(","+only+",", fmt.Sprintf(",%d,", size)) {
-			continue
-		}
+	for _, size := range sizes {
 		duration := time.Hour
 		switch size {
 		case 450, 4500, 45000:
@@ -173,7 +221,7 @@ func runReplay(t *testing.T, count int) {
 					l.handler.ServeHTTP(w, r)
 					elapsed := time.Since(then)
 					runtime.ReadMemStats(&after)
-					if w.Code != 504 && (size > 50000 && w.Code != 503 || size <= 50000 && w.Code != 200) {
+					if !replayStatusOK(size, w.Code, diagnostic) {
 						t.Fatalf("%s %d %d", op, size, w.Code)
 					}
 					if i == 0 {
