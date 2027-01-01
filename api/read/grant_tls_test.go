@@ -133,7 +133,11 @@ func (p grantPeer) connect(t *testing.T) (grantCheck, chan bool) {
 			if p.fault == "wrong nonce" {
 				nonce = strings.Repeat("0", 32)
 			}
-			if p.fault != "refusal" {
+			if p.fault == "deny" {
+				if _, err = fmt.Fprintf(server, "{\"version\":1,\"nonce\":%q,\"revision\":0,\"generation\":\"\"}\n", nonce); err != nil {
+					return
+				}
+			} else if p.fault != "refusal" {
 				if _, err = fmt.Fprintf(server, "{\"version\":1,\"nonce\":%q,\"revision\":1,\"generation\":%q}\n", nonce, testID(1).generation); err != nil {
 					return
 				}

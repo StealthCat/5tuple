@@ -231,7 +231,8 @@ func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Ope
 	}
 	guard := responseGuard{releasePool: release, detail: s.Detail, allowed: s.Auth.Allowed}
 	defer func() {
-		if guard.probing {
+		if guard.cancelProbe != nil {
+			guard.cancelProbe()
 			<-s.probes
 		}
 	}()
@@ -244,9 +245,28 @@ type responseGuard struct {
 	binding     grantID
 	policy      *detailPolicy
 	releasePool func()
-	probing     bool
+	probe       context.Context
+	cancelProbe context.CancelFunc
 	detail      *ClickHouse
 	allowed     func(context.Context, auth.Permission) error
+}
+
+// Repeat the policy read after aggregation and serialization. All
+// optional status work shares one deadline, including the last hold.
+func (g responseGuard) finalGrant(ctx context.Context) (*grantHold, error) {
+	if !g.binding.policyBound {
+		return nil, unavailable
+	}
+	if g.policy != nil {
+		after, e := g.detail.policy(ctx, &g.binding)
+		if e == nil && !after.enabled {
+			return nil, forbidden
+		}
+		if e != nil || after != *g.policy {
+			return nil, unavailable
+		}
+	}
+	return g.detail.acquire(ctx, g.binding)
 }
 
 func (g responseGuard) release(ctx context.Context, w http.ResponseWriter, p auth.Permission, out object, err error) {
@@ -270,37 +290,55 @@ func (g responseGuard) release(ctx context.Context, w http.ResponseWriter, p aut
 	var h *grantHold
 	complete := false
 	if g.binding.revision != 0 {
-		if !g.binding.policyBound {
-			fail(w, unavailable)
+		checkCtx := ctx
+		if g.probe != nil {
+			checkCtx = g.probe
+		}
+		h, err = g.finalGrant(checkCtx)
+		if h != nil {
+			defer func() { h.finish(complete && checkCtx.Err() == nil) }()
+		}
+		if err != nil && g.probe == nil {
+			fail(w, err)
 			return
 		}
-		// Repeat the policy read after aggregation and serialization.
-		if g.policy != nil {
-			after, e := g.detail.policy(ctx, &g.binding)
-			if e == nil && !after.enabled {
-				fail(w, forbidden)
-				return
-			}
-			if e != nil || after != *g.policy {
-				fail(w, unavailable)
-				return
-			}
-		}
-		h, err = g.detail.acquire(ctx, g.binding)
-		if err != nil {
-			fail(w, unavailable)
-			return
-		}
-		defer func() { h.finish(complete) }()
 		if e := g.allowed(ctx, auth.ReadDetail); e != nil {
-			complete = true
+			complete = checkCtx.Err() == nil
 			fail(w, e)
 			return
 		}
-		if ctx.Err() != nil || !time.Now().Before(h.expires) {
-			complete = ctx.Err() == nil
-			fail(w, unavailable)
+		if ctx.Err() != nil {
+			fail(w, ctx.Err())
 			return
+		}
+		if err == nil && (checkCtx.Err() != nil || !time.Now().Before(h.expires)) {
+			err = unavailable
+		}
+		if err != nil {
+			complete = checkCtx.Err() == nil
+			if g.probe == nil {
+				fail(w, err)
+				return
+			}
+			// Only the optional status fields may degrade. Recheck authorization
+			// and the summary lifetime even when the detail deadline has elapsed.
+			for _, key := range []string{"flows", "rankings", "entities"} {
+				out["capabilities"].(object)[key] = "unavailable"
+			}
+			out["retention"].(object)["detail_seconds"] = nil
+			result, err = json.Marshal(out)
+			if err != nil {
+				fail(w, unavailable)
+				return
+			}
+			if e := g.allowed(ctx, p); e != nil {
+				fail(w, e)
+				return
+			}
+			if ctx.Err() != nil {
+				fail(w, ctx.Err())
+				return
+			}
 		}
 	}
 	if !g.until.IsZero() && !time.Now().Before(g.until) {
@@ -424,16 +462,14 @@ func (s *service) status(ctx context.Context, role auth.Role, fresh object, rete
 			if err == nil {
 				select {
 				case s.probes <- struct{}{}:
-					guard.probing = true
+					guard.probe, guard.cancelProbe = context.WithTimeout(ctx, s.Timeout/2)
 				default:
 					state = "unavailable"
 				}
-				if guard.probing {
+				if guard.probe != nil {
 					// A failed detail backend must not consume the entire status deadline.
-					probe, cancel := context.WithTimeout(ctx, s.Timeout/2)
-					defer cancel()
 					var binding grantID
-					policy, e := s.Detail.policy(probe, &binding)
+					policy, e := s.Detail.policy(guard.probe, &binding)
 					switch {
 					case e != nil:
 						state = "unavailable"
