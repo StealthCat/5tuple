@@ -286,8 +286,12 @@ const FlowConversations = (() => {
       output.replaceChildren();
       status.textContent = '';
     }
-    function leave() {
+    function stopCheck() {
       checks.stop();
+      form.removeAttribute('aria-busy');
+    }
+    function leave() {
+      stopCheck();
       jobs.stop();
       empty();
       selection = null;
@@ -297,7 +301,7 @@ const FlowConversations = (() => {
     handoff.onClear(leave);
     window.addEventListener('pagehide', leave);
     function fail(kind, access = false) {
-      checks.stop();
+      stopCheck();
       jobs.stop();
       empty();
       const messages = {
@@ -336,13 +340,16 @@ const FlowConversations = (() => {
     // An allowed check leaves the current snapshot and any in-flight page alone.
     function revalidate() {
       if (!selection || form.hidden || checks.busy) return;
+      form.setAttribute('aria-busy', 'true');
       checks.run(async (signal, still) => {
         const access = await api.status(signal);
-        if (still()) allowed(access);
+        if (!still()) return;
+        form.removeAttribute('aria-busy');
+        allowed(access);
       });
     }
     function load(previous) {
-      checks.stop();
+      stopCheck();
       jobs.stop();
       empty();
       const focus = previous?.focus ?? M.address(input.value.trim());
@@ -435,20 +442,26 @@ const FlowConversations = (() => {
       if (selection) load();
     };
     function draw(next, shownEnd) {
-      const prior = selection,
-        typed = input.value;
+      const restored = handoff.restore();
+      const sameView = selection && !restored.lost && view.page === next.page &&
+        view.minutes === next.minutes && view.end === next.end && view.zone === next.zone &&
+        JSON.stringify(selection) === JSON.stringify(restored);
+      // The drawer can finish navigating after the user has already typed or submitted.
+      // Recheck access without turning a draft into a query or restarting a pending read.
+      if (sameView && end === shownEnd) {
+        revalidate();
+        return;
+      }
+      const typed = input.value;
       leave();
       view = next;
       end = shownEnd;
-      selection = handoff.restore();
+      selection = restored;
       if (selection.lost) {
         status.textContent = 'Selection expired. Start a new search in Flows.';
         return;
       }
-      input.value =
-        prior && JSON.stringify(prior) === JSON.stringify(selection)
-          ? typed
-          : M.address(selection.device) || M.address(selection.filter.address?.[0]) || '';
+      input.value = sameView ? typed : M.address(selection.device) || M.address(selection.filter.address?.[0]) || '';
       load();
     }
     leave();
