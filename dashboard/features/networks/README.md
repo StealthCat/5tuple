@@ -18,7 +18,7 @@ Cameras = 192.0.2.128/26
 - The longest matching prefix wins, for IPv4 and IPv6.
 - The VLAN is optional. If the gateway reports a different tag for a record, the record is shown as conflicting.
 - A prefix listed for two networks is accepted, and its records are shown as conflicting. Any other error refuses the whole list and names the line.
-- The list stays in the tab's memory. It is never sent, saved or put in the address. Reloading, signing out or losing access clears it.
+- The list stays in the tab's memory. It is never sent, saved or put in the address. Reloading, signing out or losing access clears it, together with the filters and hand-over shared by all pages. Access counts as lost when the service says that detail is switched off or not permitted, or answers 401 or 403. An outage clears only the detail on screen.
 - Limits: 64 networks and 256 prefixes.
 
 ## What is counted
@@ -42,7 +42,7 @@ Cameras = 192.0.2.128/26
 
 The page reads at most the newest 5,000 records, 200 at a time. You can stop earlier. What was not loaded is then a line of its own, which makes up the difference to the service's total, and the tables are marked partial.
 
-- **A live range is not read again by itself.** The page says which time it loaded. Use Refresh.
+- **A live range is not read again by itself.** The page says which time it loaded. Use Refresh. Once a minute it only asks whether detail is still allowed, and removes it if not.
 - **Very large ranges** are refused by the service, above 50,000 stored records. It gives the same answer as in an outage, so the page names both causes and offers a shorter range.
 - **Large ranges are slow.** The service reads the whole range again for every page.
 - **Minutes without a record** are reported as missing. That can also be a quiet time.

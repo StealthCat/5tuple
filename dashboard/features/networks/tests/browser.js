@@ -130,6 +130,48 @@ for (const kind of ['signed_out', 'denied']) check(kind + ' clears everything, o
   const n = await p.evaluate(() => calls.length); assert.equal(await p.getByRole('link', { name: 'Sign in' }).count(), kind === 'signed_out' ? 1 : 0); assert.equal(n, 2);
   await p.evaluate(() => { const e = Date.parse('2026-12-01T14:01:00Z') / 60000; page.draw({ minutes: 60, end: null }, e); }); assert.equal(await p.evaluate(() => calls.length), n); await done(p);
 });
+// The service answers each status with window.access. Flow and summary requests are kept with their answers in the test's hands.
+const access = `window.access = 'available'; window.calls = []; window.summaries = 0; window.previewApi = a => ({ status: async () => window.access === '401' ? { ok: false, kind: 'signed_out' } : { ok: true, data: { capabilities: { flows: window.access } } },
+  flows: b => { calls.push(b); return a.flows(b); }, windows: async () => { window.summaries++; if (window.hold) await new Promise(r => { window.release = r; });
+    return { ok: true, data: { coverage: { state: 'complete' }, totals: { windows: 1, counts: { records: '7', vlan: '5', interfaces: '9' } } } }; } });`;
+async function withEdits(p) { // a list changed by hand and a private filter
+  await click(p, 'Edit networks'); await p.fill('#nw-list', 'Secret lab = 192.0.2.0/24\nServers = 198.51.100.0/24'); await click(p, 'Use this list');
+  await p.evaluate(() => { handoff.set({ filter: { protocol: [6] }, source: 'x', device: '192.0.2.10', reason: 'why' }); show(50); }); await settled(p);
+  assert.match(await text(p), /Secret lab/); assert.deepEqual(await p.evaluate(() => calls.at(-1).filter), { protocol: [6] });
+}
+const seeAccess = (p, state, minutes) => p.evaluate(([s, m]) => { window.access = s; show(m); }, [state, minutes]);
+for (const state of ['not_permitted', 'disabled']) check('withdrawn (' + state + ') and granted again: nothing private comes back', async () => {
+  const p = await open({ init: access }); await withEdits(p); const n = await p.evaluate(() => calls.length);
+  await seeAccess(p, state, 40); await p.getByText('With a VLAN field').waitFor();
+  assert.doesNotMatch(await all(p), /Secret|Servers|Clients|192\.0/); assert.equal(await p.evaluate(() => calls.length), n); // summary only
+  const empty = { filter: {}, source: null, device: null, reason: '' }, kept = () => p.evaluate(() => { const { lost, ...rest } = handoff.get(); return rest; });
+  assert.deepEqual(await kept(), empty);
+  await seeAccess(p, 'available', 30); await p.getByText('No networks listed yet').waitFor();
+  assert.deepEqual(await kept(), empty); assert.equal(await p.evaluate(() => calls.at(-1).filter), undefined); assert.doesNotMatch(await all(p), /Secret|Clients/);
+  await click(p, 'List networks'); assert.equal(await p.inputValue('#nw-list'), ''); await p.keyboard.press('Escape');
+  await p.goBack(); await p.evaluate(() => show(20)); await settled(p); assert.deepEqual(await kept(), empty); await done(p); // nor through history
+});
+check('a late summary does not replace a newer answer', async () => {
+  const p = await open({ init: access }); await withEdits(p); await p.evaluate(() => { window.hold = true; });
+  await seeAccess(p, 'not_permitted', 40); await p.waitForFunction(() => window.release);
+  await seeAccess(p, 'available', 30); await p.getByText('No networks listed yet').waitFor();
+  await p.evaluate(async () => { release(); await new Promise(r => setTimeout(r, 50)); });
+  assert.match(await text(p), /No networks listed yet/); assert.doesNotMatch(await all(p), /With a VLAN field|Summary access/); await done(p);
+});
+check('an outage keeps the list and the filter', async () => {
+  const p = await open({ init: access }); await withEdits(p);
+  await seeAccess(p, 'unavailable', 40); await p.getByText('With a VLAN field').waitFor(); assert.doesNotMatch(await all(p), /Secret|192\.0/);
+  await seeAccess(p, 'available', 30); await p.getByText('What crossed a boundary').waitFor(); assert.match(await text(p), /Secret lab/);
+  assert.deepEqual(await p.evaluate(() => calls.at(-1).filter), { protocol: [6] }); await done(p);
+});
+for (const state of ['not_permitted', '401']) check('a live page drops its detail within a minute of losing access: ' + state, async () => {
+  const p = await open({ init: access }); await withEdits(p); await click(p, 'Secret lab → Servers'); const n = await p.evaluate(() => calls.length);
+  const tick = s => p.evaluate(s => { window.access = s; window.tock = (window.tock ?? Date.parse('2026-12-01T14:00:00Z') / 60000) + 1; page.draw({ minutes: 50, end: null }, window.tock); }, s);
+  await tick('available'); await tick('unavailable'); await p.waitForTimeout(50); assert.match(await all(p), /Secret lab/);
+  await tick(state); await p.getByText(state === '401' ? 'You are signed out' : 'With a VLAN field').waitFor();
+  assert.doesNotMatch(await all(p), /Secret|192\.0/); assert.equal(await p.locator('dialog[open]').count(), 0); assert.deepEqual(await p.evaluate(() => handoff.get().filter), {});
+  const s = await p.evaluate(() => window.summaries); await tick(state); await p.waitForTimeout(50); assert.equal(await p.evaluate(() => window.summaries), s); assert.equal(await p.evaluate(() => calls.length), n); await done(p);
+});
 check('a late answer after leaving changes nothing', async () => {
   const p = await open({ init: counted });
   await p.evaluate(async () => { window.reply = async (b, a) => { await new Promise(r => { window.release = r; }); return a.flows(b); }; show(30); while (!window.release) await new Promise(r => setTimeout(r, 5)); page.leave(); release(); await new Promise(r => setTimeout(r, 50)); });

@@ -18,6 +18,7 @@ const FlowNetworksPage = (() => {
     not_permitted: ['Summary access only', 'This account can see summary counts. Networks need access to flow detail.'],
     unavailable: ['Network detail is not available now', 'The flow store is not answering. This says nothing about traffic.']
   };
+  const WITHDRAWN = ['disabled', 'not_permitted'], LOST = ['signed_out', 'denied'];
   const FAIL = { signed_out: 'You are signed out. Nothing from the session is kept on this page.', denied: 'This account cannot see flow detail.', offline: 'The service cannot be reached.',
     timeout: 'The service took too long. A shorter range may work.', unavailable: 'The service is not answering, or this range holds too many records for one request.',
     throttled: 'Too many requests. Wait a little.', expired: 'Records expired while loading. Try again.', broken: 'The answer could not be read, so nothing is shown.' };
@@ -41,7 +42,7 @@ const FlowNetworksPage = (() => {
 
   /* options: api and handoff from the shell, investigate (FlowLive.investigate), links {signin}, networks (list as text), max (records) */
   function create(root, { api, handoff, investigate, links = {}, networks = '', max = N.LIMITS.records }) {
-    const runs = FlowApi.latest(), body = el('div', 'fw-stack'), status = el('p', 'fw-sr'), dialog = el('dialog', 'fw-dialog nw-detail'), editor = el('dialog', 'fw-dialog nw-editor');
+    const runs = FlowApi.latest(), checks = FlowApi.latest(), body = el('div', 'fw-stack'), status = el('p', 'fw-sr'), dialog = el('dialog', 'fw-dialog nw-detail'), editor = el('dialog', 'fw-dialog nw-editor');
     let by = 'network', measure = 'bytes', typed = networks, config = read(typed).config; // the list lives here only
     let data = null, can = null, request = null, latest = null, shown = null;
     status.setAttribute('role', 'status');
@@ -75,9 +76,20 @@ const FlowNetworksPage = (() => {
     // The shell calls this every minute of a live range. Reading up to 25 pages each time would strain the service, so only a changed view loads.
     function follow(view, end) {
       latest = { minutes: view.minutes, end, fixed: view.end };
-      if (key() === shown) return;
+      if (key() === shown) return data && recheck();
       shown = key(); load();
     }
+    // Detail on screen is not read again, but it must go when the right to it goes. One small request a minute.
+    function recheck() {
+      checks.run(async (signal, still) => {
+        const s = await api.status(signal);
+        if (!still() || !data) return;
+        if (LOST.includes(s.kind)) return failed(s.kind);
+        if (s.ok && WITHDRAWN.includes(N.access(s.data))) return fallback(N.access(s.data));
+      });
+    }
+    // Access is gone: the list, filters and detail go, here and on every page. The new key stops a live range from asking again each minute.
+    function revoke() { handoff.clear(); shown = key(); }
     function key() { const { filter, source } = handoff.get(); return JSON.stringify([latest.minutes, latest.fixed, filter, source]); }
     // A plain link: the shell follows the address, so its range, title and Back stay right.
     function shorter(length) {
@@ -91,6 +103,7 @@ const FlowNetworksPage = (() => {
 
     async function load() {
       const { filter } = handoff.get(), range = { from_utc: iso(latest.end - latest.minutes), to_utc: iso(latest.end) };
+      checks.stop();
       request = { range, ...(Object.keys(filter).length && { filter }) };
       wipe(); loading(); status.textContent = 'Loading networks';
       await runs.run(async (signal, still) => {
@@ -98,7 +111,7 @@ const FlowNetworksPage = (() => {
         if (!still()) return;
         if (!s.ok) return failed(s.kind);
         can = N.access(s.data);
-        if (can !== 'available') return summary(signal, still, ask);
+        if (can !== 'available') return fallback(can);
         if (minutes(range) > DAY) return message('Networks cover at most 24 hours', 'Flow detail is not kept longer.', shorter(DAY));
         if (request.filter && FlowFilters.unsupported(filter).length) return message('This filter cannot be used here', 'Nothing was loaded.', button('Remove the filter', unfilter));
         let stop = false;
@@ -113,17 +126,24 @@ const FlowNetworksPage = (() => {
     }
     function failed(kind) {
       wipe();
-      if (kind === 'signed_out' || kind === 'denied') { handoff.clear(); shown = key(); } // empties every page, and a live range must not ask again each minute
+      if (LOST.includes(kind)) revoke();
       const half = Math.floor(minutes(request.range) / 2), signin = kind === 'signed_out' && links.signin && el('a', 'fw-button fw-button--primary', 'Sign in');
       if (signin) signin.href = links.signin;
       message('Networks could not be loaded', FAIL[kind] ?? FAIL.broken, el('div', 'nw-actions', signin || button('Try again', load),
         ['unavailable', 'timeout', 'expired'].includes(kind) && half >= 5 ? shorter(half) : null));
     }
     // Without detail the page still says what the gateway reports, from summary counts that every signed-in role may read.
+    // Its own run, because revoke() stops the one that found out. An outage withdraws nothing, so the list and filters stay.
+    function fallback(state) {
+      wipe();
+      if (WITHDRAWN.includes(state)) revoke();
+      can = state; loading();
+      return runs.run((signal, still) => summary(signal, still, N.patient({ signal })));
+    }
     async function summary(signal, still, ask) {
       const [title, text] = ACCESS[can] ?? ACCESS.unavailable, r = await ask(() => api.windows({ range: request.range, bucket_seconds: 3600, limit: 1 }, signal));
       if (!still()) return;
-      if (['signed_out', 'denied'].includes(r.kind)) return failed(r.kind);
+      if (LOST.includes(r.kind)) return failed(r.kind);
       if (!r.ok || !r.data.totals.windows) return message(title, text, el('p', 'fw-muted', 'Summary counts are unknown for this range.'));
       const c = r.data.totals.counts;
       message(title, text, facts([['Records in this range', F.count(BigInt(c.records))], ['With a VLAN field', F.count(BigInt(c.vlan))], ['With an interface field', F.count(BigInt(c.interfaces))]]),
@@ -247,7 +267,7 @@ const FlowNetworksPage = (() => {
       FlowUI.openDialog(dialog, opener);
     }
 
-    function leave() { runs.stop(); wipe(); can = null; shown = null; body.replaceChildren(); status.textContent = ''; }
+    function leave() { runs.stop(); checks.stop(); wipe(); can = null; shown = null; body.replaceChildren(); status.textContent = ''; }
     handoff.onClear(() => { leave(); typed = ''; config = read('').config; }); // the list goes with the session
     return { draw: follow, leave };
   }
