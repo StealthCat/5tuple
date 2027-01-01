@@ -121,6 +121,12 @@ function investigationTable(root, columns, load) {
     announce();
   }
 
+  function reveal(el) {
+    el.style.scrollMargin = '6px';
+    el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    el.style.scrollMargin = '';
+  }
+
   async function refresh(cursor = null, opener) {
     const token = ++request;
     status.textContent = 'Loading…';
@@ -144,8 +150,14 @@ function investigationTable(root, columns, load) {
       if (token === request) {
         wrap.inert = false;
         wrap.removeAttribute('aria-busy');
-        if (opener && (document.activeElement === document.body || document.activeElement.id === opener))
-          ((opener === 'sort' ? find('[aria-sort] button') : find('.name')) || wrap).focus({ preventScroll: true });
+        // Empty after a failed page, the region would be a keyboard stop without height or visible outline.
+        wrap.style.minHeight = !page && opener && opener !== 'sort' ? '48px' : '';
+        if (opener && (document.activeElement === document.body || document.activeElement.id === opener)) {
+          const target = (opener === 'sort' ? find('[aria-sort] button') : find('.name')) || wrap;
+          target.focus({ preventScroll: true });
+          // The pager can be far below the first row: bring the page along, with room for the focus outline.
+          if (opener !== 'sort') reveal(target);
+        }
       }
     }
   }
