@@ -1,0 +1,284 @@
+// Package read serves the private v1 API under the existing session middleware.
+package read
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"time"
+
+	"github.com/StealthCat/FlowWatch/api/auth"
+	contract "github.com/StealthCat/FlowWatch/contracts/api"
+	"github.com/StealthCat/FlowWatch/services/summary"
+)
+
+type object = map[string]any
+
+type History interface {
+	Status(context.Context, string) (summary.Status, error)
+	Read(context.Context, string, time.Time, time.Time) (summary.Result, error)
+}
+
+type Config struct {
+	Auth             *auth.Service
+	Contracts        string
+	History          History
+	Source           string
+	SummaryRetention time.Duration
+	Detail           *ClickHouse // nil keeps detail switched off
+	Timeout          time.Duration
+}
+
+type service struct {
+	Config
+	pages       snapshots
+	historySlot chan struct{}
+	slots       chan struct{}
+}
+
+type span struct {
+	From time.Time `json:"from_utc"`
+	To   time.Time `json:"to_utc"`
+}
+type request struct {
+	Range     span
+	Source    string `json:"source_id"`
+	Bucket    int    `json:"bucket_seconds"`
+	Limit     int
+	Cursor    string
+	Order     string `json:"order_by"`
+	Dimension string
+	Filter    filter
+	Entity    struct{ Value string }
+}
+
+// New installs local sign-in and the contract routes on one protected mux.
+func New(cfg Config) (http.Handler, error) {
+	if cfg.Auth == nil || cfg.History == nil || summary.CheckSource(cfg.Source) != nil ||
+		cfg.SummaryRetention < time.Hour || cfg.SummaryRetention > summary.MaxRetention ||
+		cfg.Timeout <= 0 || cfg.Timeout > 30*time.Second {
+		return nil, errors.New("invalid read service configuration")
+	}
+	api, err := contract.Load(cfg.Contracts)
+	if err != nil {
+		return nil, err
+	}
+	s := &service{Config: cfg, historySlot: make(chan struct{}, 1), slots: make(chan struct{}, 4), pages: newSnapshots()}
+	mux := http.NewServeMux()
+	cfg.Auth.Register(mux)
+	for _, op := range api {
+		perm := auth.ReadDetail
+		switch op.ID {
+		case "getStatus", "queryWindows":
+			perm = auth.ReadSummary
+		case "queryRankings", "queryFlows", "queryEntity":
+		default:
+			return nil, errors.New("unknown read operation")
+		}
+		if op.Permission != string(perm) {
+			return nil, errors.New("unexpected permission")
+		}
+		mux.HandleFunc(op.Method+" "+op.Path, func(w http.ResponseWriter, r *http.Request) { s.serve(w, r, op, perm) })
+	}
+	return cfg.Auth.Protect(mux), nil
+}
+
+type failure struct {
+	status int
+	code   string
+}
+
+func (f failure) Error() string { return f.code }
+
+var (
+	unavailable   = failure{503, "unavailable"}
+	timeout       = failure{504, "timeout"}
+	forbidden     = failure{403, "forbidden"}
+	expired       = failure{410, "cursor_expired"}
+	invalidCursor = failure{400, "invalid_cursor"}
+	invalid       = failure{400, "invalid_request"}
+)
+
+func fail(w http.ResponseWriter, err error) {
+	var f failure
+	switch {
+	case errors.Is(err, auth.ErrSignedOut):
+		f = failure{401, "sign_in_required"}
+	case errors.Is(err, auth.ErrForbidden):
+		f = forbidden
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+		f = timeout
+	case !errors.As(err, &f):
+		f = unavailable
+	}
+	w.WriteHeader(f.status)
+	json.NewEncoder(w).Encode(object{"error": f.code})
+}
+
+func (s *service) serve(w http.ResponseWriter, r *http.Request, op *contract.Operation, p auth.Permission) {
+	w.Header().Set("Content-Type", "application/json")
+	ctx, cancel := context.WithTimeout(r.Context(), s.Timeout)
+	defer cancel()
+	if err := s.Auth.Allowed(ctx, p); err != nil {
+		fail(w, err)
+		return
+	}
+	if p == auth.ReadDetail && s.Detail == nil {
+		fail(w, forbidden)
+		return
+	}
+	id, role, err := s.Auth.Principal(ctx)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		fail(w, failure{429, "too_many_requests"})
+		return
+	}
+	var q request
+	var body []byte
+	if op.ID != "getStatus" {
+		mt, _, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if e != nil || mt != "application/json" {
+			fail(w, failure{415, "json_required"})
+			return
+		}
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+		if err != nil {
+			var tooBig *http.MaxBytesError
+			if errors.As(err, &tooBig) {
+				fail(w, failure{413, "invalid_request"})
+			} else {
+				fail(w, invalid)
+			}
+			return
+		}
+		if err = op.CheckRequest(body); err != nil {
+			fail(w, failure{400, err.Error()})
+			return
+		}
+		q.Limit = map[string]int{"queryWindows": 5000, "queryFlows": 50, "queryRankings": 10}[op.ID]
+		if op.ID == "queryEntity" {
+			q.Bucket = 300
+		}
+		if json.Unmarshal(body, &q) != nil {
+			fail(w, invalid)
+			return
+		}
+		// Both history stores use signed nanosecond epochs.
+		for _, at := range []time.Time{q.Range.From, q.Range.To} {
+			if !time.Unix(0, at.UnixNano()).Equal(at) {
+				fail(w, failure{400, "invalid_range"})
+				return
+			}
+		}
+	}
+	page, err := s.pages.open(id, op.ID, body, q.Cursor)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	out, err := s.query(ctx, op.ID, p, role, q, page)
+	var result []byte
+	if err == nil {
+		result, err = json.Marshal(out)
+	}
+	// Never stream a partial response before checking for revocation.
+	if e := s.Auth.Allowed(ctx, p); e != nil {
+		fail(w, e)
+		return
+	}
+	if ctx.Err() != nil {
+		fail(w, ctx.Err())
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.Write(result)
+}
+
+func (s *service) query(ctx context.Context, op string, perm auth.Permission, role auth.Role, q request, page *page) (object, error) {
+	// The history handle refreshes mutable retention policy on each operation.
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case s.historySlot <- struct{}{}:
+	}
+	// The session may have ended while the body was arriving or the
+	// request was queued behind a different history read.
+	if err := s.Auth.Allowed(ctx, perm); err != nil {
+		<-s.historySlot
+		return nil, err
+	}
+	st, err := s.History.Status(ctx, s.Source)
+	var result summary.Result
+	unknown := q.Source != "" && q.Source != s.Source
+	if err == nil && op == "queryWindows" && !unknown {
+		if err = s.Auth.Allowed(ctx, perm); err == nil {
+			result, err = s.History.Read(ctx, s.Source, q.Range.From, q.Range.To)
+		}
+	}
+	<-s.historySlot
+	if err != nil {
+		return nil, err
+	}
+	fresh := freshness(st)
+	switch op {
+	case "getStatus":
+		return s.status(ctx, role, fresh)
+	case "queryWindows":
+		return s.windows(ctx, q, result, unknown, page, fresh)
+	}
+	if err = s.Auth.Allowed(ctx, auth.ReadDetail); err != nil {
+		return nil, err
+	}
+	rows, err := s.Detail.read(ctx, s.Source, q)
+	if err != nil {
+		return nil, err
+	}
+	return s.detail(ctx, op, q, rows, page, fresh)
+}
+
+func freshness(st summary.Status) object {
+	var end, receipt, lag any
+	if !st.Newest.IsZero() {
+		end = st.Newest
+		lag = st.Lag.Seconds()
+	}
+	if !st.LastReceipt.IsZero() {
+		receipt = st.LastReceipt
+	}
+	return object{"state": st.State, "newest_window_end_utc": end, "last_receipt_utc": receipt, "lag_seconds": lag, "stale_after_seconds": st.StaleAfter.Seconds()}
+}
+
+func (s *service) status(ctx context.Context, role auth.Role, fresh object) (object, error) {
+	state, other := "not_permitted", "not_permitted"
+	var retained any
+	if role == auth.Admin {
+		state, other = "disabled", "disabled"
+		if s.Detail != nil {
+			err := s.Auth.Allowed(ctx, auth.ReadDetail)
+			if err == nil {
+				state = "available"
+				retained = int(s.Detail.retention.Seconds())
+			} else if !errors.Is(err, auth.ErrForbidden) {
+				return nil, err
+			}
+		}
+	}
+	caps := object{"summary_windows": "available", "rankings": state, "flows": state, "entities": state, "identity": other, "export": other}
+	return object{"now_utc": time.Now().UTC(), "capabilities": caps, "freshness": fresh,
+		"sources":   []object{{"source_id": s.Source, "freshness": fresh}},
+		"retention": object{"summary_seconds": int(s.SummaryRetention.Seconds()), "detail_seconds": retained},
+		"limits":    object{"summary_range_seconds": 2592000, "detail_range_seconds": 86400, "windows_page": 5000, "flows_page": 200, "rankings": 100}}, nil
+}

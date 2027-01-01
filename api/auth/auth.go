@@ -192,6 +192,16 @@ func (s *Service) permitted(role Role, p Permission) error {
 	return nil
 }
 
+// Principal returns only the opaque account ID and current role. Like Allowed,
+// it requires Protect and rechecks the session, account stamp and revocation.
+func (s *Service) Principal(ctx context.Context) (string, Role, error) {
+	x, err := s.current(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	return x.ID, x.Role, nil
+}
+
 // current returns the account behind the session as the file has it now.
 func (s *Service) current(ctx context.Context) (account, error) {
 	id := s.sessions.GetString(ctx, "id")
