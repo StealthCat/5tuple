@@ -119,7 +119,7 @@ export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 
 The writer tests use the embedded migrations from `storage/clickhouse`, the server configuration and shared flow v1 fixtures. CI pre-pulls the exact image digest in the test source and checks Docker start events for the disposable test containers. An unavailable daemon or zero matching starts fails the job. Test cleanup removes containers and volumes, with an additional cleanup step on the isolated runner.
 
-The workflow checks the JSON stream from that same integration run. Its `services/writer` entry lists 53 mandatory passes.
+The workflow checks the JSON stream from that same integration run. Its `services/writer` entry lists 58 mandatory passes.
 
 | Cases | Coverage |
 |---|---|
@@ -129,6 +129,8 @@ The workflow checks the JSON stream from that same integration run. Its `service
 | 6 database tests | Store, migration recovery, crash, disk pressure, outage through expiry and lost reply |
 | 5 named `TestStore` children | Retention changes, cross-hour conflicts, interrupted maintenance, unverified exporters and default gateway behavior |
 | 2 named `TestOutageThroughExpiry` children | Conflicting delivery before or during the outage |
+| 3 connection tests | Idle connections, no replay after a lost response and maintenance across the idle limit |
+| 2 privacy checks | `TestLogsOn` checks how the writer tests interpret effective ClickHouse log settings. `TestStore/nothing_private_is_logged` verifies that system logs are disabled and a synthetic marker stays out of container logs and server files. |
 
 Only the optional `TestMeasure` benchmark is excluded. Any skip event fails CI. Keep raw test output local. To check omission detection in a disposable copy, add `-json` and change the exclusion to `-skip '^(TestMeasure|TestDiscardedEventsAreReleased)$'`. With the writer list in `REQUIRED`, the workflow checker must reject the missing pass even if Go succeeds. Removing the tail clear in either `writer.expire` or `writer.admit` must fail `TestDiscardedEventsAreReleased`.
 

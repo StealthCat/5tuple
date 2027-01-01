@@ -1,6 +1,8 @@
 // The live source for the shell. Loaded only by live.html.
 const FlowLive = (() => {
   'use strict';
+  FlowView.pages.networks = 'Networks'; // live only, so the demo keeps its own pages
+  FlowView.pages.conversations = 'Conversations';
   const get = id => document.getElementById(id);
   const ACCOUNT = '../account/live/index.html';
   const IDLE = 30 * FlowView.minute; // the service's own idle limit, api/auth
@@ -22,7 +24,13 @@ const FlowLive = (() => {
   });
   const status = signal => overview.readStatus(signal, true);
   const flows = FlowExplorer.create(get('flows'), { api: { ...api, status }, handoff, pause: () => get('toggle').click() });
+  const networks = FlowNetworksPage.create(get('networks'), { api: { ...api, status }, handoff, investigate, links: { signin: ACCOUNT } });
+  const conversations = FlowConversations.create(get('conversations'), { api: { ...api, status }, handoff, investigate, signin: ACCOUNT });
   const health = FlowHealth.create(get('health'), { api: { ...api, status }, now: overview.now, handoff, links: { signin: ACCOUNT } });
+
+  // Like the alerts page below, this one exists only here.
+  FlowView.pages.devices = 'Devices';
+  const devices = FlowDevices.create(get('devices'), { api, session: { status, now: overview.now }, handoff, investigate, links: { signin: ACCOUNT } });
 
   // Alerts. The page exists only here, so the offline demo never shows its title. Without alerts the service has no such route
   // and says so to anyone, so the status decides whether somebody is signed in.
@@ -45,10 +53,16 @@ const FlowLive = (() => {
     handoff.restore();
     get('overview').hidden = view.page !== 'overview';
     get('flows').hidden = view.page !== 'investigate';
+    get('networks').hidden = view.page !== 'networks';
+    get('conversations').hidden = view.page !== 'conversations';
+    get('devices').hidden = view.page !== 'devices';
     get('health').hidden = view.page !== 'collector';
     get('alerts').hidden = view.page !== 'alerts';
     if (view.page === 'overview') overview.draw(view); else overview.leave();
     if (view.page === 'investigate') flows.draw(view, end); else flows.leave();
+    if (view.page === 'networks') networks.draw(view, end); else networks.leave();
+    if (view.page === 'conversations') conversations.draw(view, end); else conversations.leave();
+    if (view.page === 'devices') devices.draw(view); else devices.leave();
     if (view.page === 'collector') health.draw(view); else health.leave();
     if (view.page === 'alerts') { inbox.draw(view, end); if (entered || view.end === null) refresh(); } else inbox.leave();
   }
@@ -76,7 +90,7 @@ const FlowLive = (() => {
   // Everything private goes now, and nothing that is still on its way can bring it back.
   function wipe() {
     over = true; drop();
-    for (const id of ['overview', 'flows', 'health', 'alerts']) get(id).hidden = true;
+    for (const id of ['overview', 'flows', 'devices', 'health', 'alerts', 'networks', 'conversations']) get(id).hidden = true;
     for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
     handoff.clear(); // each page empties itself and stops its requests
   }
@@ -135,7 +149,9 @@ const FlowLive = (() => {
   async function look() {
     if (closed) return confirm();
     if (signedIn && past()) return close();
-    if (!signedIn || looking) return;
+    if (!signedIn) return;
+    if (!document.hidden && !get('conversations').hidden) conversations.revalidate();
+    if (looking) return;
     const mine = looking = new AbortController(), r = await session.read(mine.signal);
     if (looking === mine) looking = null;
     if (mine.signal.aborted || !signedIn) return;

@@ -131,7 +131,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       }
     },
     'live shell: every sign-in and account link leads to this page': async open => {
-      for (const view of ['overview', 'investigate', 'collector', 'alerts']) {
+      for (const view of ['overview', 'investigate', 'devices', 'networks', 'conversations', 'collector', 'alerts']) {
         const t = await open({ live: true, url: SHELL + '#page=' + view }); await t.shown(t.page, /Sign in/);
         const hrefs = await t.page.getByRole('link', { name: /Sign in|Account/, includeHidden: true }).evaluateAll(all => all.map(a => a.href)); assert.ok(hrefs.length >= 2); assert.ok(hrefs.every(h => h === PAGE));
         await t.page.locator(view === 'investigate' ? '.fw-header' : 'main').getByRole('link', { name: view === 'investigate' ? 'Account' : 'Sign in' }).click(); await t.page.waitForURL(PAGE); await t.title('Sign in');
@@ -145,17 +145,23 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const [a, b] = [await phone.page.locator('.account').boundingBox(), await phone.page.locator('#source').boundingBox()]; assert.ok(a.height >= 40 && (b.x - a.x - a.width >= 8 || b.y >= a.y + a.height), 'targets apart'); if (update) for (const [name, size] of [['live-shell-phone', { width: 390, height: 844 }], ['live-shell-desktop', { width: 1280, height: 900 }]]) { await phone.page.setViewportSize(size); await pause(300); await phone.page.screenshot({ path: path.join(shots, name + '.png') }); }
     },
     'live shell: sign-out in another tab clears everything at once, whatever is still on its way': async open => {
-      for (const view of ['overview', 'investigate', 'collector', 'alerts']) {
+      for (const view of ['overview', 'investigate', 'devices', 'networks', 'conversations', 'collector', 'alerts']) {
         const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); await p.click('#settings'); const themes = await p.locator('#theme option').evaluateAll(all => all.map(o => o.value)); assert.equal(themes.length, 4); await p.selectOption('#theme', 'oxblood'); await p.keyboard.press('Escape'); const look = () => p.evaluate(() => [document.documentElement.dataset.theme, document.getElementById('theme').value]), chosen = await look(); assert.equal(chosen[1], 'oxblood');
         const range = { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }; assert.ok(await p.evaluate(range => FlowLive.investigate({ range, filter: { address: ['192.0.2.14'] } }), range)); await t.shown(p, /observed records/);
-        if (view !== 'investigate') { await p.click('.fw-nav [data-page="' + view + '"]'); await t.shown(p, { overview: PRIVATE, collector: /datagrams/, alerts: /Source 0001/ }[view]); }
+        const conversationRead = (m, path, body) => {
+          if (view !== 'conversations' || path !== '/api/v1/flows/query') return;
+          const data = require('../../../features/conversations/tests/fixtures.js').mixed();
+          return [200, { range: body.range, flows: data.rows, coverage: data.coverage, next_cursor: null }];
+        };
+        t.service.edit = conversationRead;
+        if (view !== 'investigate') { await p.click('.fw-nav [data-page="' + view + '"]'); await t.shown(p, { overview: PRIVATE, devices: /192\.0\.2/, networks: /No networks listed yet/, conversations: /Rankings cover loaded rows/, collector: /datagrams/, alerts: /Source 0001/ }[view]); }
         const account = await t.open(PAGE); await until(async () => await account.innerText('#title') === 'Signed in', 'account');
         // A read with private data is held, and so is the page that comes after, so what is left of this one can be seen.
-        let held = []; t.service.edit = (m, path, body) => path === '/api/alerts' ? new Promise(go => held.push(() => go([200, alertService('admin').list()]))) : path.startsWith('/api/v1/') ? new Promise(go => held.push(() => go([200, reads(path, body, t.service.now)]))) : undefined;
+        let held = []; t.service.edit = (m, path, body) => path === '/api/alerts' ? new Promise(go => held.push(() => go([200, alertService('admin').list()]))) : (view === 'conversations' ? path === '/api/v1/flows/query' : path.startsWith('/api/v1/')) ? new Promise(go => held.push(() => go(conversationRead(m, path, body) || [200, reads(path, body, t.service.now)]))) : undefined;
         await p.click('#toggle'); await p.click('#range'); await p.click('#picker [type=submit]'); if (view === 'alerts') await p.click('[data-key=refresh]'); await until(() => held.length, 'read on its way'); await p.click('#range');
         let next, first = true; await p.route(SHELL + '**', route => { if (!first) return route.fallback(); first = false; return new Promise(go => { next = () => { go(); return route.fallback(); }; }); }); const was = await p.evaluate(() => {
           window.before = true; const c = new BroadcastChannel('test'); // how the old page says what it still holds
-          c.onmessage = e => { if (e.data !== 'look') return; const dialogs = document.querySelectorAll('dialog[open]').length; dispatchEvent(new PopStateEvent('popstate')); const drill = FlowLive.investigate({ range: { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }, filter: {} }); c.postMessage([document.documentElement.outerHTML, FlowLive.handoff.get().filter, dialogs, [...document.querySelectorAll('#overview, #flows, #health, #alerts')].every(n => n.hidden), window.before, drill]); };
+          c.onmessage = e => { if (e.data !== 'look') return; const dialogs = document.querySelectorAll('dialog[open]').length; dispatchEvent(new PopStateEvent('popstate')); const drill = FlowLive.investigate({ range: { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }, filter: {} }); c.postMessage([document.documentElement.outerHTML, FlowLive.handoff.get().filter, dialogs, [...document.querySelectorAll('#overview, #flows, #devices, #networks, #conversations, #health, #alerts')].every(n => n.hidden), window.before, drill]); };
           return FlowLive.handoff.get().filter.address?.[0];
         }); assert.equal(was, '192.0.2.14');
         await account.bringToFront(); await account.click('#leave'); await until(async () => /You are signed out/.test(await account.innerText('body')), 'signed out'); await until(() => next, 'reload');
@@ -167,6 +173,56 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         await gone('after the reload'); assert.deepEqual(await look(), chosen);
         for (const way of ['goBack', 'goBack', 'goForward']) { await p[way](); await t.shown(p, /Sign in/); await gone(way); }
         assert.equal(t.acts(), 1); // the clicks before the sign-out
+      }
+    },
+    'live shell: paused Conversations rechecks access without reloading flows or extending the session': async open => {
+      const fixture = require('../../../features/conversations/tests/fixtures.js');
+      const url = SHELL + '#page=conversations&minutes=60&zone=UTC&end=' + T0 / 60000;
+      for (const capability of ['disabled', 'not_permitted']) {
+        const t = await open({ live: true, signedIn: true, url }), p = t.page;
+        const status = '/api/v1/status', flows = '/api/v1/flows/query';
+        let permission = 'available', release;
+        t.service.edit = (method, path, body) => {
+          if (path === status) {
+            const data = reads(path, body, t.service.now);
+            return [200, { ...data, capabilities: { ...data.capabilities, flows: permission } }];
+          }
+          if (path !== flows) return;
+          const { rows, coverage } = fixture.mixed();
+          const reply = [200, { range: body.range, flows: rows, coverage, next_cursor: 'second' }];
+          return body.cursor ? new Promise(done => { release = () => done(reply); }) : reply;
+        };
+        const input = p.locator('#conversations input');
+        await input.fill(fixture.focus);
+        await input.press('Enter');
+        await p.locator('#conversations article summary').first().click();
+        await p.getByText(/fixture-a/).first().waitFor();
+        const checks = t.count('GET', status), acts = t.acts(), paused = p.url();
+        await t.pass(35);
+        await until(() => t.count('GET', status) > checks, 'periodic capability read');
+        assert.equal(await p.locator('.cv-map button').count(), 6);
+        assert.equal(t.count('POST', flows), 1);
+        assert.equal(t.acts(), acts);
+        if (capability === 'disabled') {
+          permission = capability;
+          await t.pass(35);
+          await t.shown(p, /Individual flows are disabled/);
+        } else {
+          await p.getByText('Load next page').click();
+          await until(() => release, 'held second page');
+          permission = capability;
+          await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+          await t.shown(p, /access to individual flows was withdrawn/i);
+          release();
+          await pause(100);
+        }
+        assert.equal(p.url(), paused);
+        assert.ok(t.service.signedIn);
+        assert.equal(t.count('POST', flows), release ? 2 : 1);
+        assert.equal(await input.inputValue(), '');
+        assert.ok(await input.isHidden());
+        assert.equal(await p.locator('#conversations article, .cv-map button').count(), 0);
+        assert.doesNotMatch(await p.locator('#conversations').innerHTML(), PRIVATE);
       }
     },
     'live shell: only a person keeps the session going, at most once a minute': async open => {
@@ -185,10 +241,27 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       await t.pass(61); await p.keyboard.press('Shift'); await p.mouse.click(5, 400); await pause(80); assert.equal(t.acts(), n + 1, 'signed out');
       await p.goBack().catch(() => {}); await pause(80); assert.doesNotMatch(await p.content(), PRIVATE);
     },
+    'live shell: a typed network list and its records are gone when the session ends': async open => {
+      const typed = async t => { const p = t.page; await t.shown(p, /No networks listed yet/); await p.click('#networks button:has-text("List networks")'); await p.fill('#nw-list', 'Test cameras = 192.0.2.0/24'); await p.click('button:has-text("Use this list")'); await t.shown(p, /Test cameras/); await p.evaluate(() => { window.before = true; }); };
+      const gone = async p => assert.doesNotMatch(await p.content() + await p.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state, location.href, document.getElementById('nw-list')?.value])), /Test cameras|192\.0\.2/);
+      for (const reading of [false, true]) { // at its end, also with an answer on its way
+        const t = await open({ live: true, url: SHELL + '#page=networks', signedIn: true }), p = t.page, held = []; await typed(t); await p.evaluate(() => document.getElementById('toggle').click()); await t.pass(29 * 60 + 25, 10); await t.shown(p, /Test cameras/); const acts = t.acts();
+        t.service.edit = (m, path, body) => path.startsWith('/api/session') ? 'down' : path === '/api/v1/flows/query' ? new Promise(go => held.push(() => go([200, reads(path, body, t.service.now)]))) : undefined;
+        // A script's click, so that it does not count as a person being there.
+        if (reading) { await p.evaluate(() => [...document.querySelectorAll('#networks button')].find(b => b.textContent === 'Refresh').click()); await until(() => held.length, 'read on its way'); } t.service.edit = () => 'down'; await t.pass(reading ? 2300 : 1900, 10); await closed(t); await gone(p);
+        held.forEach(go => go()); await pause(100); await p.evaluate(() => dispatchEvent(new PopStateEvent('popstate'))); await pause(50); await closed(t); await gone(p); assert.ok(await p.evaluate(() => document.getElementById('networks').hidden)); assert.equal(t.acts(), acts);
+      }
+      // Only the records say that the session is over. The shell hears it too, and stops reading the session until somebody is signed in again.
+      const t = await open({ live: true, url: SHELL + '#page=networks', signedIn: true }), p = t.page, looks = () => t.count('GET', '/api/session'), again = () => p.evaluate(() => [...document.querySelectorAll('#networks button')].find(b => b.textContent === 'Refresh').click());
+      await typed(t); await p.evaluate(() => document.getElementById('toggle').click()); const before = looks(); await t.pass(35); assert.ok(looks() > before, 'it reads the session while signed in');
+      t.service.edit = (m, path) => path === '/api/v1/flows/query' ? [401, { error: 'sign_in_required' }] : undefined; await again(); await t.shown(p, /You are signed out/); await gone(p); await pause(100);
+      const asked = looks(); await t.pass(95); assert.equal(looks(), asked, 'it still reads the session'); await gone(p);
+      t.service.edit = undefined; await p.click('.fw-nav [data-page="collector"]'); await t.shown(p, /datagrams/); await until(() => looks() > asked, 'reads the session again'); await p.click('.fw-nav [data-page="networks"]'); await t.shown(p, /No networks listed yet/);
+    },
     'live shell: a paused page nobody is at clears itself when the session ends': async open => {
       const range = { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' };
-      for (const view of ['overview', 'investigate', 'collector']) {
-        const t = await open({ live: true, url: SHELL + '#page=' + view, signedIn: true }), p = t.page; await t.shown(p, view === 'collector' ? /datagrams/ : view === 'investigate' ? /observed records/ : PRIVATE);
+      for (const view of ['overview', 'investigate', 'devices', 'networks', 'conversations', 'collector']) {
+        const t = await open({ live: true, url: SHELL + '#page=' + view, signedIn: true }), p = t.page; await t.shown(p, view === 'collector' ? /datagrams/ : view === 'conversations' ? /Choose one IPv4/ : view === 'networks' ? /No networks listed yet/ : view === 'investigate' ? /observed records/ : PRIVATE);
         await p.evaluate(() => document.getElementById('toggle').click()); if (view === 'investigate') { await p.evaluate(range => FlowLive.investigate({ range, filter: { address: ['192.0.2.14'] } }), range); await t.shown(p, /192\.0\.2/); }
         await p.evaluate(() => { window.before = true; }); await t.pass(120); t.service.edit = (m, path) => m === 'GET' && path === '/api/session' ? 'down' : undefined; await t.pass(65); t.service.edit = undefined; // not reaching the service proves nothing
         assert.ok(await p.evaluate(() => window.before)); const reads = t.service.calls.filter(c => c.path.startsWith('/api/v1/')).length; t.service.signedIn = false; await t.pass(35);
@@ -237,6 +310,15 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         const t = await open({ live: true, url: SHELL, signedIn: true, edit: (m, path) => path.startsWith('/api/session') ? 'down' : undefined }), p = t.page; t.service.idle = T0 + 7200000; await t.shown(p, PRIVATE); await p.evaluate(() => { window.before = true; }); if (reads === 'fail') t.service.edit = () => 'down';
         await t.pass(15 * 60, 10); await p.keyboard.press('Shift'); await p.evaluate(go => { if (go) location.hash = location.hash.replace('minutes=60', 'minutes=15'); document.dispatchEvent(new Event('resume')); }, reads === 'work'); await t.pass(14 * 60, 10); await t.shown(p, PRIVATE); const acts = t.acts(); assert.equal(acts, 1); // sent, but never confirmed, so it moves nothing
         await t.pass(75, 5); await closed(t); await t.pass(95); await closed(t); assert.equal(t.acts(), acts);
+      }
+    },
+    'live shell: addresses on the page or on their way are gone when the session ends': async open => {
+      for (const reading of [false, true]) {
+        const t = await open({ live: true, url: SHELL + '#page=devices', signedIn: true }), p = t.page, toggle = () => p.evaluate(() => document.getElementById('toggle').click()), held = []; await t.shown(p, /192\.0\.2/);
+        await p.evaluate(() => { window.before = true; }); await toggle(); await t.pass(29 * 60 + 25, 10); await t.shown(p, /192\.0\.2/);
+        t.service.edit = (m, path, body) => path.startsWith('/api/session') ? 'down' : path === '/api/v1/rankings/query' ? new Promise(go => held.push(() => go([200, reads(path, body, t.service.now)]))) : undefined;
+        if (reading) { await toggle(); await until(() => held.length, 'read on its way'); } t.service.edit = () => 'down'; await t.pass(25); await closed(t);
+        held.forEach(go => go()); await pause(100); await p.evaluate(() => dispatchEvent(new PopStateEvent('popstate'))); await pause(50); await closed(t); assert.ok(await p.evaluate(() => document.getElementById('devices').hidden)); assert.equal(t.acts(), 0);
       }
     },
     'live shell: an older answer never replaces a newer end': async open => {
