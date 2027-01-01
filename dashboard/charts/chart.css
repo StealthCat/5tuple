@@ -35,6 +35,7 @@
 
 @media (max-width: 600px) { .fc-plot { height: 14rem; } }
 @media (forced-colors: active) {
+  .fc-plot text { fill: CanvasText; }
   .fc-grid { stroke: GrayText; }
   .fc-wash, .fc-band { fill: CanvasText; }
   .fc-hatch, .fc-cross, .fc-gap-foot, .fc-partial { stroke: CanvasText; }

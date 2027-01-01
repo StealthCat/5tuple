@@ -299,6 +299,63 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     }
   }
 
+  // Forced colors replace the canvas but not the fill of SVG text. The labels are read from the screen, because only that
+  // shows the color and the canvas together. A pixel that changes when the labels are hidden belongs to a glyph, and the
+  // pixel behind it is the canvas. Antialiasing can only lower the contrast, so the best pixels of a label are a safe measure.
+  async function forcedLabels() {
+    const decoder = await browser.newPage();
+    const contrasts = (shown, hidden, boxes) => decoder.evaluate(async ([a, b, list]) => {
+      const read = async (data) => {
+        const img = new Image(); img.src = 'data:image/png;base64,' + data; await img.decode();
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        const g = c.getContext('2d'); g.drawImage(img, 0, 0);
+        return { width: c.width, at: g.getImageData(0, 0, c.width, c.height).data };
+      };
+      const ink = await read(a), blank = await read(b);
+      const light = (p, i) => [0.2126, 0.7152, 0.0722].reduce((sum, k, n) => { const v = p[i + n] / 255; return sum + k * (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); }, 0);
+      return list.map(({ x, y, width, height }) => {
+        const found = [], corner = (Math.floor(y) * blank.width + Math.floor(x)) * 4;
+        for (let r = Math.floor(y); r < y + height; r++) for (let c = Math.floor(x); c < x + width; c++) {
+          const i = (r * ink.width + c) * 4;
+          if (ink.at[i] === blank.at[i] && ink.at[i + 1] === blank.at[i + 1] && ink.at[i + 2] === blank.at[i + 2]) continue;
+          const m = light(ink.at, i), n = light(blank.at, i);
+          found.push((Math.max(m, n) + 0.05) / (Math.min(m, n) + 0.05));
+        }
+        // The fifth best, so that no single pixel decides.
+        return { ratio: found.sort((m, n) => n - m)[4] || 0, canvas: [...blank.at.slice(corner, corner + 3)].join() };
+      });
+    }, [shown.toString('base64'), hidden.toString('base64'), boxes]);
+
+    const jobs = [];
+    for (const colorScheme of ['light', 'dark']) for (const theme of ['light', 'dark', 'oxblood']) for (const width of [768, 1280]) jobs.push((async () => {
+      const page = await visit({ colorScheme, viewport: { width, height: 5000 } }, { colorScheme, forcedColors: 'active' });
+      await page.context().addInitScript((t) => localStorage.setItem('flowwatch.theme', t), theme);
+      await page.reload(); // a theme chosen on an open page does not change the color scheme in forced colors
+      const where = `${theme} theme on a ${colorScheme} canvas at ${width}px`;
+      assert.equal(await page.inputValue('#theme'), theme);
+      const paint = (styles) => page.evaluate((o) => document.querySelectorAll('.fc-plot text').forEach((t) => { t.style.fill = o.fill || ''; t.style.visibility = o.visibility || ''; }), styles);
+      const labels = await page.$$eval('.fc-plot text', (all) => all.map((t) => {
+        const r = t.getBoundingClientRect();
+        return { name: `${t.closest('section').id} ${t.textContent}`, kind: t.getAttribute('text-anchor') === 'end' ? 'value' : 'time', x: r.x + scrollX, y: r.y + scrollY, width: r.width, height: r.height };
+      }));
+      for (const kind of ['value', 'time']) assert.ok(labels.filter((l) => l.kind === kind).length >= 10, 'finds the ' + kind + ' labels');
+      assert.ok(labels.every((l) => l.y + l.height < 5000), 'every label is in the picture');
+      const shot = () => page.screenshot(); // not fullPage: that turns forced colors off for parts of the picture
+      const shown = await shot();
+      await paint({ fill: 'var(--fw-text-2)' }); // the color of the theme, as it was before
+      const before = await shot();
+      await paint({ visibility: 'hidden' });
+      const hidden = await shot();
+      const now = await contrasts(shown, hidden, labels), old = await contrasts(before, hidden, labels);
+      for (const l of [...now, ...old]) assert.equal(l.canvas, colorScheme === 'dark' ? '0,0,0' : '255,255,255', 'canvas on the screen, ' + where);
+      assert.deepEqual(labels.filter((l, i) => !(now[i].ratio >= 4.5)).map((l) => l.name), [], 'labels below 4.5:1, ' + where);
+      // Control: this check must see the fault where the theme does not suit the canvas.
+      if ((theme === 'light') !== (colorScheme === 'light')) assert.ok(old.every((l) => l.ratio > 1 && l.ratio < 4.5), 'the theme color should fail, ' + where);
+      await page.context().close();
+    })());
+    await Promise.all(jobs);
+  }
+
   async function layout() {
     const page = await visit();
     for (const width of [320, 390, 640, 900, 1440]) {
@@ -330,7 +387,7 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'reflows with 200% text');
   }
 
-  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), updates(), gaps(), layout(), require('./integration.js')(browser, url)];
+  const checks = [snapshots(), keyboard(), mouse(), touch(), table(), updates(), gaps(), forcedLabels(), layout(), require('./integration.js')(browser, url)];
   if (!process.env.NO_SCREENSHOTS) checks.push(screenshots());
   await Promise.all(checks);
   assert.deepEqual(problems, []);
