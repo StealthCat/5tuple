@@ -41,7 +41,7 @@ delete mixed.flows[1].flow.ingress_vlan;
         return route.fulfill({ json: data });
       }
       // The live shell reports a person's own clicks and keys, and looks at the session. Exactly these requests.
-      if (['POST /api/session/activity', 'GET /api/session'].includes(request.method() + ' ' + url.pathname + url.search) && !request.postData()) return route.fulfill({ json: { name: 'synthetic-viewer', role: 'viewer', permissions: ['read_summary'], idle_ends_utc: '2026-12-01T14:30:00Z', ends_utc: '2026-12-02T02:00:00Z' } });
+      if (['POST /api/session/activity', 'GET /api/session'].includes(request.method() + ' ' + url.pathname + url.search) && !request.postData()) return route.fulfill({ json: { name: 'synthetic-viewer', role: 'viewer', permissions: ['read_summary'], idle_ends_utc: '2026-12-02T02:00:00Z', ends_utc: '2026-12-02T02:00:00Z' } });
       if (url.pathname === '/api/v1/flows/query') {
         assert.equal(request.method(), 'POST');
         const body = request.postDataJSON();

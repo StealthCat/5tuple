@@ -30,7 +30,8 @@ Serve `dashboard/` and `/api/` from one HTTPS origin. Pass `Origin` and `Sec-Fet
 - **Another tab signs in or out:** the shell at once hides its pages, closes dialogs, forgets the private selection, stops its requests and then reloads. Late answers and Back bring nothing back.
 - **Activity:** a person's own click, pointer press or key sends `POST /api/session/activity`, at most once a minute per loaded page and only while the service last answered as signed in. Timers, refreshes, scrolling with the wheel, a held key and script events never do. The 12-hour end never moves.
 - **A session that ends** clears the shell in the same way, also on a paused page nobody is at. While signed in, the shell reads `GET /api/session` every 30 seconds and when its tab comes back, one request at a time. That never extends the session. A browser may look less often in a background tab.
-- **If the service can't be reached,** the page stays until the last known end of the session, then clears. Other failures change nothing.
+- **If the service can't be reached,** or does not answer, the page stays until the last known end of the session, then clears without waiting and says so. That end is the earlier of the idle and the 12-hour limit, measured with the service's clock. An older answer never moves it back. If no session was ever confirmed, it is 30 minutes after the first answer. After sleep, this is checked first. The cleared page does not reload by itself, unless the service confirms the sign-out: "Check again" does. Other failures change nothing.
+- **A held key** is one sign of activity, also when it clicks a button again and again.
 - **No reload loops:** a signed-out page does not look. If the session service says "signed out" before it ever confirmed a session, the read API must agree.
 
 ## Tests

@@ -50,6 +50,8 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       async signIn(password = SECRET, name = NAME) { await page.fill('#username', name); await page.fill('#password', password); await page.press('#password', 'Enter'); }, focus: () => page.evaluate(() => document.activeElement.id) };
     return t;
   }
+  // Cleared without a reload, which could show the data again. Nothing but a person or another tab leads out.
+  async function closed(t) { await t.shown(t.page, /did not confirm that you are still signed in/); assert.ok(await t.page.evaluate(() => window.before), 'no reload'); assert.doesNotMatch(await t.page.content(), PRIVATE); assert.deepEqual(await t.page.evaluate(() => [FlowLive.handoff.get().filter, document.querySelectorAll('dialog[open]').length]), [{}, 0]); }
   const tests = {
     'sign-in leads to one fixed place and leaves nothing behind': async open => {
       const t = await open({ url: PAGE + '?next=https://evil.test/&username=x&return=//evil.test#page=collector' }); await t.title('Sign in');
@@ -166,8 +168,8 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE);
       await t.pass(185); assert.ok(t.count('GET', '/api/v1/status') > 2); assert.equal(t.acts(), 0, 'idle polling');
       await p.evaluate(() => { for (const type of ['pointerdown', 'keydown', 'click']) document.body.dispatchEvent(new Event(type, { bubbles: true })); document.getElementById('toggle').click(); dispatchEvent(new PopStateEvent('popstate')); document.dispatchEvent(new Event('visibilitychange')); }); await pause(100); assert.equal(t.acts(), 0, 'synthetic events');
-      for (let i = 0; i < 15; i++) { await p.keyboard.press('Shift'); await p.mouse.click(5, 400); } await until(() => t.acts() === 1, 'first report'); await t.pass(55); await p.keyboard.press('Shift'); await pause(50); assert.equal(t.acts(), 1, 'rapid input');
-      await t.pass(10); assert.equal(t.acts(), 1, 'nothing is sent late'); await p.evaluate(() => document.body.addEventListener('keydown', e => e.stopPropagation())); await p.keyboard.press('Shift'); await until(() => t.acts() === 2, 'second report');
+      for (let i = 0; i < 15; i++) { await p.keyboard.press('Shift'); await p.mouse.click(5, 400); } await until(() => t.acts() === 1, 'first report'); await t.pass(40); await p.keyboard.press('Shift'); await pause(50); assert.equal(t.acts(), 1, 'rapid input');
+      await t.pass(25); assert.equal(t.acts(), 1, 'nothing is sent late'); await p.evaluate(() => document.body.addEventListener('keydown', e => e.stopPropagation())); await p.keyboard.press('Shift'); await until(() => t.acts() === 2, 'second report');
       const sent = t.service.calls.filter(c => c.path.startsWith('/api/session')); assert.ok(sent.every(c => (c.method === 'POST' && c.path === ACT || c.method === 'GET' && c.path === '/api/session') && c.body === null)); await t.shown(p, PRIVATE);
     },
     'live shell: an ended session clears the page, other failures change nothing': async open => {
@@ -193,22 +195,58 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     },
     'live shell: an idle session ends by the service clock, with no input and no way back': async open => {
       const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); await p.evaluate(range => FlowLive.investigate({ range, filter: { address: ['192.0.2.14'] } }), { from_utc: '2026-12-01T13:00:00Z', to_utc: '2026-12-01T14:00:00Z' }); await t.shown(p, /192\.0\.2/);
-      await p.evaluate(() => { window.before = true; FlowUI.openDialog(document.getElementById('picker'), document.getElementById('range')); }); await t.pass(28 * 60, 10); assert.ok(await p.evaluate(() => window.before)); await t.shown(p, /192\.0\.2/); await t.pass(125, 10); await t.shown(p, /Sign in/);
+      await p.evaluate(() => { window.before = true; FlowUI.openDialog(document.getElementById('picker'), document.getElementById('range')); }); await t.pass(28 * 60, 10); assert.ok(await p.evaluate(() => window.before)); await t.shown(p, /192\.0\.2/); await t.pass(165, 10); await t.shown(p, /Sign in/);
       const gone = async () => { assert.doesNotMatch(await p.content(), PRIVATE); assert.deepEqual(await p.evaluate(() => [FlowLive.handoff.get().filter, document.querySelectorAll('dialog[open]').length, window.before]), [{}, 0, undefined]); };
       await gone(); await p.goBack(); await t.shown(p, /Sign in/); await gone(); assert.equal(t.acts(), 0);
     },
     'live shell: an unreachable service keeps the data only until the last known end': async open => {
       const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); await p.evaluate(() => { document.getElementById('toggle').click(); window.before = true; }); await t.pass(35); t.service.edit = () => 'down';
-      await t.pass(27 * 60, 10); assert.ok(await p.evaluate(() => window.before)); await t.shown(p, PRIVATE); await t.pass(4 * 60, 10); await until(() => p.evaluate(() => !window.before).catch(() => false), 'restart'); await t.shown(p, /reach/); assert.doesNotMatch(await p.content(), PRIVATE); assert.equal(t.acts(), 0);
-      await p.evaluate(() => { window.before = true; }); await t.pass(95); assert.ok(await p.evaluate(() => window.before), 'one restart');
+      await t.pass(27 * 60, 10); assert.ok(await p.evaluate(() => window.before)); await t.shown(p, PRIVATE); await t.pass(4 * 60, 10); await closed(t); assert.equal(t.acts(), 0); await t.pass(95); await closed(t);
+      await p.getByRole('button', { name: 'Check again' }).click(); await t.shown(p, /reach/); assert.doesNotMatch(await p.content(), PRIVATE);
       // A person's report moves that end too.
       const u = await open({ live: true, url: SHELL, signedIn: true }), q = u.page; await u.shown(q, PRIVATE); await q.evaluate(() => { document.getElementById('toggle').click(); window.before = true; }); await u.pass(25 * 60, 10); u.service.edit = (m, path) => path === ACT ? undefined : 'down'; await q.keyboard.press('Shift'); await until(() => u.acts() === 1, 'report');
       await u.pass(20 * 60, 10); assert.ok(await q.evaluate(() => window.before)); await u.shown(q, PRIVATE);
     },
+    'live shell: held looks and an outage cannot carry data past the known end': async open => {
+      const END = '2026-12-01T14:02:25Z'; // the page's clock also runs by itself, so leave half a minute
+      for (const which of ['idle', 'absolute']) {
+        const t = await open({ live: true, url: SHELL, signedIn: true, edit: (m, path) => path === '/api/session' ? [200, { name: NAME, role: 'admin', permissions: [], idle_ends_utc: which === 'idle' ? END : '2026-12-01T14:20:00Z', ends_utc: which === 'idle' ? '2026-12-02T02:00:00Z' : END }] : undefined }), p = t.page;
+        await t.shown(p, PRIVATE); await p.evaluate(() => { document.getElementById('toggle').click(); window.before = true; }); await t.pass(35); await pause(400); // 14:00:55, and every answer has arrived
+        const looks = () => t.count('GET', '/api/session'), n = looks(), held = []; t.service.edit = (m, path) => path === '/api/session' ? new Promise(go => held.push(go)) : 'down';
+        await p.evaluate(() => { for (let i = 0; i < 5; i++) document.dispatchEvent(new Event('visibilitychange')); }); await until(() => held.length, 'held look'); await pause(200); assert.equal(looks(), n + 1, 'one request'); held[0]('down'); t.service.edit = () => 'down';
+        await t.pass(60); assert.ok(await p.evaluate(() => window.before), 'before the end'); await t.shown(p, PRIVATE);
+        const quiet = t.count('GET', '/api/v1/status'); t.service.edit = (m, path) => path === '/api/session' ? new Promise(go => held.push(go)) : 'down'; await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await t.pass(40); // now a look hangs across the end
+        await closed(t); await until(() => t.count('GET', '/api/v1/status') > quiet, 'asks at once whether the session ended'); held.forEach(go => go([200, { name: NAME, role: 'admin', permissions: [], idle_ends_utc: '2026-12-01T20:00:00Z', ends_utc: '2026-12-02T02:00:00Z' }])); t.service.idle = T0 + 7200000; t.service.edit = undefined; await t.pass(65); await closed(t); assert.equal(t.acts(), 0); // also when everything answers again
+        const asked = () => t.count('GET', '/api/v1/status'), before = asked(); let answer; t.service.edit = (m, path) => path === '/api/v1/status' ? new Promise(go => { answer = go; }) : undefined; await p.evaluate(() => { for (let i = 0; i < 5; i++) document.dispatchEvent(new Event('resume')); }); await until(() => answer, 'question'); await pause(200); assert.equal(asked(), before + 1, 'one question at a time');
+        answer('down'); await pause(50); await closed(t); t.service.edit = undefined; t.service.signedIn = false; await t.pass(35); await t.shown(p, /Sign in/); // once the service says so
+        for (const way of ['goBack', 'goForward']) { await p[way]({ waitUntil: 'commit' }).catch(() => {}); await pause(80); assert.doesNotMatch(await p.content(), PRIVATE); }
+      }
+      // After sleep the timers are late. The first thing that runs must see it, without waiting for an answer.
+      const s = await open({ live: true, url: SHELL, signedIn: true }), q = s.page; await s.shown(q, PRIVATE); await q.evaluate(() => { document.getElementById('toggle').click(); window.before = true; }); await s.pass(3); s.service.edit = () => new Promise(() => {});
+      await q.evaluate(() => { const real = Date.now; Date.now = () => real() + 40 * 60000; document.dispatchEvent(new Event('resume')); }); await closed(s);
+      // A session whose end is already over by the service's own clock is a contradiction. It must not reload again and again.
+      const odd = await open({ live: true, url: SHELL, signedIn: true, edit: (m, path) => path === '/api/session' ? [200, { name: NAME, role: 'admin', permissions: [], idle_ends_utc: '2026-12-01T13:00:00Z', ends_utc: '2026-12-02T02:00:00Z' }] : undefined }); await odd.shown(odd.page, PRIVATE); await odd.page.evaluate(() => { window.before = true; }); await odd.pass(65); assert.ok(await odd.page.evaluate(() => window.before));
+    },
+    'live shell: without any confirmed session the page closes after 30 minutes at most': async open => {
+      for (const reads of ['work', 'fail']) { // the session route never answers well
+        const t = await open({ live: true, url: SHELL, signedIn: true, edit: (m, path) => path.startsWith('/api/session') ? 'down' : undefined }), p = t.page; t.service.idle = T0 + 7200000; await t.shown(p, PRIVATE); await p.evaluate(() => { window.before = true; }); if (reads === 'fail') t.service.edit = () => 'down';
+        await t.pass(15 * 60, 10); await p.keyboard.press('Shift'); await p.evaluate(go => { if (go) location.hash = location.hash.replace('minutes=60', 'minutes=15'); document.dispatchEvent(new Event('resume')); }, reads === 'work'); await t.pass(14 * 60, 10); await t.shown(p, PRIVATE); const acts = t.acts(); assert.equal(acts, 1); // sent, but never confirmed, so it moves nothing
+        await t.pass(75, 5); await closed(t); await t.pass(95); await closed(t); assert.equal(t.acts(), acts);
+      }
+    },
+    'live shell: an older answer never replaces a newer end': async open => {
+      for (const last of ['look', 'activity']) { // whichever answer comes last
+        const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); await p.evaluate(() => { document.getElementById('toggle').click(); window.before = true; }); await t.pass(29 * 60 + 10, 10); // ends at 14:30
+        const view = idle => [200, { name: NAME, role: 'admin', permissions: [], idle_ends_utc: idle, ends_utc: '2026-12-02T02:00:00Z' }], held = {}; t.service.edit = (m, path) => path.startsWith('/api/session') ? new Promise(go => { held[m] = go; }) : undefined;
+        await p.evaluate(() => document.dispatchEvent(new Event('resume'))); await until(() => held.GET, 'look'); await p.keyboard.press('Shift'); await until(() => held.POST, 'activity');
+        const answers = { look: () => held.GET(view('2026-12-01T14:30:00Z')), activity: () => held.POST(view('2026-12-01T14:59:30Z')) }; answers[last === 'look' ? 'activity' : 'look'](); await pause(80); answers[last](); await pause(80); t.service.edit = () => 'down';
+        await t.pass(28 * 60, 10); assert.ok(await p.evaluate(() => window.before)); await t.shown(p, PRIVATE); await t.pass(130, 10); await closed(t);
+      }
+    },
     'live shell: one look at a time, a late one counts for nothing, and no reload loops': async open => {
-      const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page, looks = () => t.count('GET', '/api/session'); await t.shown(p, PRIVATE); await until(() => looks() === 1, 'first look'); await p.evaluate(() => { document.getElementById('toggle').click(); window.before = true; }); await pause(100);
+      const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page, looks = () => t.count('GET', '/api/session'); await t.shown(p, PRIVATE); await until(() => looks() === 1, 'first look'); await p.evaluate(() => { document.getElementById('toggle').click(); window.before = true; }); await pause(400); // the answer has to arrive too
       const held = []; t.service.edit = (m, path) => path === '/api/session' ? new Promise(go => held.push(go)) : undefined;
-      await p.evaluate(() => { for (let i = 0; i < 5; i++) for (const type of ['visibilitychange', 'resume']) document.dispatchEvent(new Event(type)); }); await pause(100); assert.equal(looks(), 2, 'no overlap');
+      await p.evaluate(() => { for (let i = 0; i < 5; i++) for (const type of ['visibilitychange', 'resume']) document.dispatchEvent(new Event(type)); }); await until(() => looks() > 1, 'second look'); await pause(200); assert.equal(looks(), 2, 'no overlap');
       // Signed out meanwhile, seen by another request. The old look then says all is well.
       t.service.signedIn = false; await p.evaluate(() => document.querySelector('.fw-nav [data-page=collector]').click()); await t.shown(p, /Sign in/); held[0]([200, { name: NAME, role: 'viewer', permissions: [], idle_ends_utc: '2026-12-01T20:00:00Z', ends_utc: '2026-12-02T02:00:00Z' }]); await pause(150); await t.shown(p, /Sign in/); assert.doesNotMatch(await p.content(), PRIVATE);
       await t.pass(95); assert.equal(looks(), 2); assert.ok(await p.evaluate(() => window.before)); assert.equal(t.acts(), 0);
@@ -225,6 +263,19 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       // Assistive technology can send only a trusted click.
       const c = await t.context.newPage(); await c.addInitScript(() => addEventListener('pointerdown', e => e.stopImmediatePropagation(), true)); await c.clock.install({ time: t.service.now }); await c.goto(SHELL); await t.shown(c, PRIVATE);
       await c.click('#toggle'); await until(() => t.acts() === 3, 'click only');
+    },
+    'live shell: Enter held on a button is one report until it is released': async open => {
+      const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); await p.focus('#reset'); await p.evaluate(() => { window.clicks = 0; document.getElementById('reset').addEventListener('click', e => { window.clicks += e.isTrusted; }); });
+      const hold = async () => { for (let i = 0; i < 3; i++) { await t.pass(61); await p.keyboard.down('Enter'); } await pause(80); };
+      await p.keyboard.down('Enter'); await until(() => t.acts() === 1, 'press'); await hold(); assert.ok(await p.evaluate(() => window.clicks) >= 4, 'the browser does click'); assert.equal(t.acts(), 1);
+      await p.evaluate(() => dispatchEvent(new Event('blur'))); await hold(); assert.equal(t.acts(), 1, 'still held after the window lost focus'); await p.keyboard.up('Enter'); await p.keyboard.press('Enter'); await until(() => t.acts() === 2, 'fresh press');
+      // After that a click alone, as from assistive technology, counts again. Also if the key was released while another window had the focus, so that no keyup came.
+      for (const end of ['keyup', 'blur']) {
+        const c = await t.context.newPage(); await c.addInitScript(end => { for (const type of ['pointerdown', end === 'blur' ? 'keyup' : 'blur']) addEventListener(type, e => e.stopImmediatePropagation(), true); }, end); await c.clock.install({ time: t.service.now }); await c.goto(SHELL); await t.shown(c, PRIVATE); await c.focus('#reset');
+        const n = t.acts(), later = async () => { t.service.now += 61000; await c.clock.runFor(61000); await pause(50); }; await c.keyboard.down('Enter'); await until(() => t.acts() === n + 1, 'press there'); await later(); await c.keyboard.down('Enter'); await pause(80); assert.equal(t.acts(), n + 1);
+        if (end === 'blur') await c.evaluate(() => dispatchEvent(new Event('blur'))); else await c.keyboard.up('Enter');
+        await c.click('#toggle'); await until(() => t.acts() === n + 2, 'click alone after ' + end);
+      }
     },
     'live shell: a late activity answer counts for nothing after a sign-out': async open => {
       const t = await open({ live: true, url: SHELL, signedIn: true }), p = t.page; await t.shown(p, PRIVATE); let late;
