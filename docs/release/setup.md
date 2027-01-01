@@ -22,14 +22,30 @@ A **datagram** is one UDP message. A **template** describes how to read the fiel
 
 Start with a [fresh checkout](quick-start.md#open-the-demo). Run the commands below from its root in a clean shell. Use a disposable, trusted Linux host with a browser on the same machine and an accurate clock. Times in the examples are UTC. Use a reviewed revision and record its full SHA. Keep existing collectors and monitoring hosts out of this exercise.
 
-- Use Docker Engine 25+ with Compose 2.24+, a user permitted to run Docker, root access for certificate setup, OpenSSL, curl, Git, `ss` (iproute2), Bash and Python 3.9+ on a little-endian host. Builds need registry access. See [deployment requirements and limits](../../deploy/README.md#limits).
+- Use a patched **Docker Engine server 28.0.0 or later** with default bridge port publishing and Compose 2.24+. The [deployment feature minimum](../../deploy/README.md#start-the-summary-profile) is Engine 25. This walkthrough requires 28.0.0 or later because [older engines can expose loopback ports to other hosts on the same network segment](https://docs.docker.com/engine/network/port-publishing/#publishing-ports).
+- You need permission to run Docker, root access for certificate setup, OpenSSL, curl, Git, `ss` (iproute2), Bash and Python 3.9+ on a little-endian host. Builds need registry access. See [deployment requirements and limits](../../deploy/README.md#limits).
 - The [collector pilot](../pilot.md#1-record-the-preflight-privately) starts at 1–2 vCPUs and 2 GiB RAM plus build headroom. The private stack has no measured production minimum. Allow space for images, build cache, history and logs. The base Compose file limits each service to one CPU and 256 MiB.
-- Check that the Compose project `flowwatch-private`, its volumes, `deploy/.env` and `/srv/5tuple-secrets` are unused. Start with no exported `FLOWWATCH_*` or `COMPOSE_*` variables. Shell values can override file settings. Keep all configuration, certificates and output outside version control.
+- Start with no exported `FLOWWATCH_*` or `COMPOSE_*` variables. Shell values can override file settings. Keep all configuration, certificates and output outside version control.
+
+Before running the lab or creating resources, check the [active Docker context](https://docs.docker.com/engine/manage-resources/contexts/) in a shell without `DOCKER_HOST` or `DOCKER_CONTEXT` overrides.
 
 ```sh
 git rev-parse HEAD
+docker context ls
+```
+
+Read the endpoint on the row marked `*`. Confirm it is the local daemon on this disposable Linux host, normally `unix:///var/run/docker.sock`. **Stop** if the daemon is remote or you cannot confirm local isolation and default bridge publishing. The loopback addresses, socket checks, secrets directory, synthetic sender and browser must all refer to this same host.
+
+```sh
 docker version
 docker compose version
+```
+
+Check the **Server** version in `docker version`. Stop if the server is older than 28.0.0, its version is unavailable or Compose is older than 2.24.
+
+Check that the Compose project `flowwatch-private`, its volumes, `deploy/.env` and `/srv/5tuple-secrets` are unused.
+
+```sh
 docker compose ls --all
 docker volume ls --filter name=flowwatch-private
 ss -lun 'sport = :2055'
