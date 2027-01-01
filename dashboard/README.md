@@ -63,6 +63,7 @@ On Windows, set `$env:NODE_PATH` to the equivalent absolute `node_modules` path 
 | Shared UI | ui/tests/ui.test.js | ui/tests/browser.js |
 | Onboarding | onboarding/tests/source.test.js | onboarding/tests/browser.js |
 | Account | account/tests/session.test.js | account/tests/browser.js |
+| Live account, and sign-in, activity and sign-out across the live shell | account/live/tests/session.test.js | account/live/tests/browser.js |
 | Shell | shell/tests/view.test.js | shell/tests/browser.js |
 | Table | Covered in browser | table/tests/browser.js |
 | Charts | charts/tests/model.test.js | charts/tests/browser.js |

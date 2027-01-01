@@ -12,6 +12,7 @@ const suites = [
   { name: 'shared UI', dir: 'ui', unit: 'ui.test.js' },
   { name: 'onboarding', dir: 'onboarding', unit: 'source.test.js', capture: 'env' },
   { name: 'account', dir: 'account', unit: 'session.test.js', capture: 'flag' },
+  { name: 'live account', dir: 'account/live', unit: 'session.test.js', capture: 'flag' },
   { name: 'shell', dir: 'shell', unit: 'view.test.js' },
   { name: 'table', dir: 'table' },
   { name: 'charts', dir: 'charts', unit: 'model.test.js' },
