@@ -41,20 +41,64 @@
   {"name": "limits changed under the same revision, maintain", "expect": "no further promotion. Expiry goes on with the shorter of both limits"},
   {"name": "start changed under the same revision", "expect": "as another grant: nothing is stored or promoted"},
   {"name": "every hour nearly due and the service away", "expect": "expiry as in early_expiry, no promotion, no complete run"}],
- "deletion_session":{
-  "seconds": 5,
-  "rule": "Every statement without the policy condition runs in a database session of its own, which must already exist. Open it, then look at the record or ask the service, then send. The database refuses the statement once the session has been idle for its time",
-  "writer_discards_seconds": 60,
-  "why": "A query ID that is free says nothing about a statement that has not been sent. But one from before the withdrawal is refused long before the first row of a new opt-in is accepted"},
- "late_deletions":[
-  {"program": "maintain", "statement": "TRUNCATE checking after a complete admission", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
-  {"program": "maintain", "statement": "TRUNCATE checking once its oldest hour is due", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
-  {"program": "maintain", "statement": "purge after a withdrawal, any of the seven tables", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
-  {"program": "disable", "statement": "purge after a withdrawal, any of the seven tables", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
-  {"program": "maintain", "statement": "ALTER TABLE incoming MOVE PARTITION TO checking", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost if it runs between the last insert of an admission and the emptying of checking"}},
-  {"program": "maintain", "statement": "DROP expired partition", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "no new rows are lost, if the clock was right"}, "note": "Without the session it hits only hours from before the new opt-in, unless the clock was wrong"},
-  {"program": "maintain", "statement": "delete totals of unverified gateways", "stopped": "before it is sent, for longer than the session", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new totals are lost if the gateway has been verified since"}},
-  {"program": "maintain", "statement": "INSERT INTO maintenance (complete run)", "stopped": "before it is sent", "meanwhile": "complete withdrawal and a new opt-in", "expect": "stores nothing. A complete run from before the opt-in does not count for it either", "control": {"without": "policy condition", "expect": "a run is recorded. It has its own time, which is before the opt-in, so the writer still does not start"}}],
+ "deletion_session": {
+   "name": "5tuple-<revision of the newest opt-in in the policy table, or 0 without one>",
+   "seconds": 5,
+   "steps": [
+     "read the policy table for the name",
+     "open the session, and in it set a query parameter with a new random name to the name of the table",
+     "look: what the statement is for must still hold",
+     "send the statement with session_check=1. It gets its table only from that parameter"
+   ],
+   "look": {
+     "disable": "the record is withdrawn or off. If it cannot be written: nothing newer than what disable found",
+     "maintain, purge": "the record is withdrawn or off, or the newest policy is off",
+     "maintain, expiry": "the newest policy is the one that this run began with",
+     "maintain, promotion": "the grant service answers 5tuple-promoting"
+   },
+   "ask": {
+     "request": "SELECT 1 with the session name, session_check=1 and close_session=1, by the same account",
+     "names": "one for 0 and for every opt-in in the policy table. maintain leaves out the one that is active",
+     "enable": "for its account, after step 4 and before step 5",
+     "maintain": "for its account, once for each opt-in and process, before its first promotion. Without it no run is complete, so the writer discards everything",
+     "needs": "no new right, no lock while it asks, and no message to another program"
+   },
+   "idle_is_no_proof": "The 5 seconds end only a session that nobody holds. A request that holds it does not expire, and its query ID may not be visible yet. So neither they nor the writer's 60 seconds prove anything. Only asking does"
+ },
+ "session_answers": [
+  {"answer": "200", "means": "nobody held it, and it is closed", "fresh_opt_in": true},
+  {"answer": "372", "means": "there is none", "fresh_opt_in": true},
+  {"answer": "373, and 200 or 372 within 1 second", "means": "its statement has just ended", "fresh_opt_in": true},
+  {"answer": "373 for 1 second", "means": "an old request still holds it", "fresh_opt_in": false},
+  {"answer": "none, or any other", "means": "unknown", "fresh_opt_in": false}
+ ],
+ "late_deletions": [
+  {"program": "maintain", "statement": "TRUNCATE checking after a complete admission", "stopped": "before it is sent, while the new opt-in asks", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "TRUNCATE checking once its oldest hour is due", "stopped": "before it is sent, while the new opt-in asks", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "purge after a withdrawal, any of the seven tables", "stopped": "before it is sent, while the new opt-in asks", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
+  {"program": "disable", "statement": "purge after a withdrawal, any of the seven tables", "stopped": "before it is sent, while the new opt-in asks", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "ALTER TABLE incoming MOVE PARTITION TO checking", "stopped": "before it is sent, while the new opt-in asks", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost if it runs between the last insert of an admission and the emptying of checking"}},
+  {"program": "maintain", "statement": "DROP expired partition", "stopped": "before it is sent, while the new opt-in asks", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "no new rows are lost, if the clock was right"}, "note": "Without the session it hits only hours from before the new opt-in, unless the clock was wrong"},
+  {"program": "maintain", "statement": "delete totals of unverified gateways", "stopped": "before it is sent, while the new opt-in asks", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new totals are lost if the gateway has been verified since"}},
+  {"program": "maintain", "statement": "INSERT INTO maintenance (complete run)", "stopped": "before it is sent", "meanwhile": "complete withdrawal and a new opt-in", "expect": "stores nothing. A complete run from before the opt-in does not count for it either", "control": {"without": "policy condition", "expect": "a run is recorded. It has its own time, which is before the opt-in, so the writer still does not start"}}
+ ],
+ "held_deletions": [
+  {"program": "maintain", "statement": "TRUNCATE checking after a complete admission", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "maintain expires and deletes, promotes nothing and records no complete run. The writer stores nothing. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "purge after a withdrawal", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "maintain expires and deletes, promotes nothing and records no complete run. The writer stores nothing. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "ALTER TABLE incoming MOVE PARTITION TO checking", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "maintain expires and deletes, promotes nothing and records no complete run. The writer stores nothing. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "ALTER TABLE hourly DELETE", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "maintain expires and deletes, promotes nothing and records no complete run. The writer stores nothing. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "the new opt-in takes rows while the old request is open"}},
+  {"program": "maintain", "statement": "ALTER TABLE events DROP PARTITION", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "maintain expires and deletes, promotes nothing and records no complete run. The writer stores nothing. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "the new opt-in takes rows while the old request is open"}},
+  {"program": "disable", "statement": "purge after a withdrawal", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "enable fails after step 4: not confirmed, run disable. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "new rows are lost"}}
+ ],
+ "session_rules": [
+  {"without": "asking only after prepared is recorded", "order": ["ask", "old program opens its session and looks", "prepared"], "expect": "new rows are lost"},
+  {"without": "asking with the account of the old program", "order": ["old maintain holds its session", "enable asks with its own account: 372"], "expect": "new rows are lost"},
+  {"without": "refusing 373", "order": ["old program holds its session", "373"], "expect": "new rows are lost"},
+  {"without": "a name that can be known", "order": ["old program uses a random name"], "expect": "nobody can ask for it"},
+  {"without": "the name of an earlier opt-in than the last one", "order": ["old program from opt-in A", "opt-in B, withdrawal", "C asks only for B"], "expect": "new rows are lost"},
+  {"without": "the random parameter", "order": ["old maintain 1 opens its session and looks", "new maintain asks: 200", "old maintain 2, which was stopped before, opens the same name", "maintain 1 sends"], "expect": "new rows are lost. With it, the database refuses the statement (456)"},
+  {"without": "looking after the session is open", "order": ["new maintain asks", "old maintain opens its session and sends"], "expect": "new rows are lost"}
+ ],
  "early_expiry":[
   {"table": "incoming", "rows": "not promoted", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},
   {"table": "checking", "rows": "promotion stopped halfway", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},

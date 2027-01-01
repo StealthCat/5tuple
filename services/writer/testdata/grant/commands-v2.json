@@ -32,7 +32,7 @@
   {"step": 1, "does": "checks that the record is off and current, the live folder empty, the admission lock free, the newest policy off and unique, all seven tables empty, and the clock not behind any of them", "fails_or_stops_here": "refused, nothing changed", "record": "off", "live": "empty", "policy": "off", "allow_store_promote_possible": false},
   {"step": 2, "does": "record prepared", "fails_or_stops_here": "not confirmed, run disable", "record": "off or prepared", "live": "empty", "policy": "off", "allow_store_promote_possible": false},
   {"step": 3, "does": "live folder prepared", "fails_or_stops_here": "not confirmed, run disable", "record": "prepared", "live": "empty or prepared", "policy": "off", "allow_store_promote_possible": false},
-  {"step": 4, "does": "asks 5tuple-prepared, without a lock", "fails_or_stops_here": "not confirmed, run disable", "record": "prepared", "live": "prepared", "policy": "off", "allow_store_promote_possible": false},
+  {"step": 4, "does": "asks 5tuple-prepared, without a lock, then asks the database for old deletion sessions (see writes-v2.json)", "fails_or_stops_here": "not confirmed, run disable", "record": "prepared", "live": "prepared", "policy": "off", "allow_store_promote_possible": false},
   {"step": 5, "does": "policy on, only if the rows are still those seen, then reads it back and compares revision, start and all three limits, without a lock", "fails_or_stops_here": "not confirmed, run disable", "record": "prepared", "live": "prepared", "policy": "off or on", "allow_store_promote_possible": false},
   {"step": 6, "does": "live folder grant, under the local lock, after looking at token and markers", "fails_or_stops_here": "detail may be active, run disable now", "record": "prepared", "live": "prepared or grant", "policy": "on", "allow_store_promote_possible": false},
   {"step": 7, "does": "reads the policy back again and compares the same, then record enabled, under the same lock, then looks for markers again", "fails_or_stops_here": "detail may be active, run disable now", "record": "prepared or enabled", "live": "grant", "policy": "on", "allow_store_promote_possible": true},
@@ -78,7 +78,7 @@
   {"name": "already off, but the admission lock is held", "before": "off", "fails": [], "off": "current", "answer": "held by a neighbour", "request_recorded": true, "access_fenced": false, "purge_verified": true, "exit_zero": false, "record_afterwards": "off", "control": {"without": "exclusive lock", "expect": "access_fenced and exit_zero"}, "note": "No grant is open. It stays off, and enable refuses while the lock is held"}],
  "off_rules":{
   "exclusive lock": "The exclusive admission lock is taken within the drain's 60 s, also if the record is already off. It is held until disable ends",
-  "off is current": "The newest policy is off and unique, and every opt-in in the policy table began before the withdrawal time of the off record. So disable never writes an off that is not later than the last opt-in"},
+  "off is current": "The newest policy is off and unique, and every opt-in in the policy table began before the withdrawal time of the off record. If the clock was set back, disable therefore writes the start of the last opt-in plus 1 ms as the withdrawal time of off"},
  "enable_refusals":[
   {"name": "off is older than the last opt-in", "when": "step 1", "expect": "refused, nothing changed", "control": {"without": "off is current", "expect": "a new grant although the last one was never drained"}},
   {"name": "the admission lock is held", "when": "step 1", "expect": "refused, nothing changed"},
@@ -88,7 +88,9 @@
   {"name": "daily limit changed under the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
   {"name": "start changed under the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
   {"name": "second row with the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
-  {"name": "newer policy", "when": "right before step 7", "expect": "detail may be active, run disable now"}],
+  {"name": "newer policy", "when": "right before step 7", "expect": "detail may be active, run disable now"},
+  {"name": "an old statement of disable still holds its session", "when": "after step 4", "expect": "not confirmed, run disable", "control": {"without": "asking for old sessions", "expect": "the old statement empties a table of the new opt-in"}}
+ ],
  "drain":[
   {"name": "at once", "lock_free_after_s": 0, "answer_after_s": 0.1, "confirmed": true, "ends_after_s": 0.1},
   {"name": "lock free shortly before the end", "lock_free_after_s": 59, "answer_after_s": 0.5, "confirmed": true, "ends_after_s": 59.5},

@@ -123,7 +123,11 @@ So 10,000 losses leave one descriptor and no task, and nobody gets the exclusive
 - **The writer belongs to one generation** from its start to its end. If the record names another one, the writer ends, and its queue with it.
 - **Its first 60 seconds:** it reads and drops everything from its first permission on. It never pauses, because then old rows would wait in the socket.
 - **Each insert carries the policy condition:** the newest revision is unique, on, and the one of this generation, with its start and its three limits.
-- **Every other statement that changes rows cannot carry a condition.** A free query ID does not help against one that has not been sent yet. So it runs in a database session that ends after 5 seconds without use, and the database refuses it afterwards. New rows come after 60 seconds at the earliest. See `deletion_session` and `late_deletions`.
+- **Every other statement that changes rows cannot carry a condition.** A free query ID does not help against one that the database has not read completely, and no waiting time does. So it runs in a database session whose name comes from the newest opt-in, and **a new opt-in asks for every old session by name before it takes any row:**
+  - `enable` asks for its own account after step 4, `maintain` for its own before its first promotion.
+  - 200 and 372 mean that no old statement can come through any more. **373, or no answer, stops the opt-in,** while expiry and deletion go on.
+  - Two old programs can share a name. So each also sets a random parameter in its session, and its statement cannot run without it. Opening the name again does not bring that back.
+  - See `deletion_session`, `session_answers`, `late_deletions`, `held_deletions` and `session_rules`.
 - **`maintain` deletes first.** It asks before each statement that moves or adds rows, and never for expiry.
 - **Expiry is 5 minutes early in every table,** also for rows that were never promoted or counted, and also without the service.
 - **A purge is verified** only after the policy is off, all three query IDs were free, the seven tables were emptied, all of that twice, and a final count of 0.
