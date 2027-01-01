@@ -41,7 +41,19 @@ with sync_playwright() as p:
                       "health=degraded", "health=empty", "mode=aggregate"]:
             load(width, query)
     for width in [390, 1440]:
-        load(width)
+        load(width, "view=unknown")
+        assert page.inner_text("h1") == "Network overview"
+        # An unrelated button must leave the current view and device untouched.
+        for action in ["constructor", "unknown", "device-999", "device-0-extra", None]:
+            page.evaluate("""action => {
+                const button = document.createElement('button');
+                if (action !== null) button.dataset.action = action;
+                document.body.append(button);
+                button.click();
+                button.remove();
+            }""", action)
+            assert page.inner_text("h1") == "Network overview"
+            assert not errors, errors
         def click(action):
             page.locator(f'[data-action="{action}"]').first.click(timeout=2000)
 
