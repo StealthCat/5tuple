@@ -109,12 +109,13 @@ class Stack:
         env = {k: v for k, v in os.environ.items() if not k.startswith("FLOWWATCH_")} | self.env
         return sh("docker", "compose", "--env-file", "/dev/null", "-p", self.project, *files, *cmd, env=env, **kw)
 
-    def sql(self, user, secret, query, ok=True):
+    def sql(self, user, secret, query, **kw):
         """Asks the database as one account. The password goes through standard input to a short-lived file in the container's memory."""
         with open(f"{self.dir}/secrets/{secret}") as f:
             login = f"header = X-ClickHouse-User: {user}\nheader = X-ClickHouse-Key: {f.read().strip()}\n"
-        return self.dc("exec", "-T", "clickhouse", "sh", "-c", 'umask 077; f=$(mktemp) || exit; trap "rm $f" EXIT; cat > "$f"; wget -qO- --config="$f" "$@"', "wget", "--ca-certificate=/run/secrets/store_ca", "--post-data", query,
-                       "https://clickhouse:8443/", input=login, ok=ok, phase="database query")
+        script = 'umask 077; f=$(mktemp) || exit; trap "rm $f" EXIT; cat > "$f"; wget -qO- --config="$f" "$@"'
+        return self.dc("exec", "-T", "clickhouse", "sh", "-c", script, "wget", "--ca-certificate=/run/secrets/store_ca", "--post-data", query,
+                       "https://clickhouse:8443/", input=login, phase="database query", **kw)
 
     def name(self, service):
         return f"{self.project}-{service}-1"
@@ -268,13 +269,27 @@ def merged(stack, detail):
     return json.loads(stack.dc("--profile", "tools", "config", "--format", "json", detail=detail).stdout)
 
 
+def intercepted(c):
+    """Stack.sql itself, with a made-up password and a stand-in for docker that repeats its input and then fails."""
+    for end, want in (("exit 3", "database query: exit 3"), ("exec sleep 9", "database query: not done after 1 s")):
+        with tempfile.TemporaryDirectory(prefix="fwtest-") as d:
+            marker, out, s = os.urandom(16).hex(), io.StringIO(), Stack.__new__(Stack)
+            os.mkdir(d + "/secrets")
+            with open(d + "/secrets/probe", "w") as f:
+                f.write(marker + "\n")
+            with open(d + "/docker", "w") as f:
+                f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > {d}/args\ncat > {d}/input\ncat {d}/input\ncat {d}/input >&2\n{end}\n')
+            os.chmod(d + "/docker", 0o700)
+            s.dir, s.project, s.detail, s.env = d, "fwtest0", True, {"PATH": d + ":" + os.environ["PATH"]}
+            Checks("x", out).guard(lambda: s.sql("probe", "probe", "SELECT 1", timeout=1))
+            text, (args, given) = out.getvalue(), [open(f"{d}/{x}").read() for x in ("args", "input")]
+            c.same(f"a database password goes to standard input only, and a failure says just '{want}'",
+                   (marker in given, "SELECT 1" in args, marker in args, marker in text, text.strip().endswith("stopped by RuntimeError: " + want)), (True, True, False, False, True))
+
+
 def settings(c, _):
     """The files themselves, and settings that must stop everything before it starts."""
-    for end, want in (("exit 3", "query: exit 3"), ("exec sleep 9", "query: not done after 1 s")):
-        marker, out = os.urandom(16).hex(), io.StringIO()
-        Checks("x", out).guard(lambda: sh("sh", "-c", 'read x; echo "$x"; echo "$x" >&2; ' + end, marker, input=marker + "\n", phase="query", timeout=1))
-        text = out.getvalue()
-        c.same("a failed command with a secret reports only " + want, (marker in text, text.strip().endswith("stopped by RuntimeError: " + want)), (False, True))
+    intercepted(c)
     s = Stack(5, True, c)
     try:
         for detail in (False, True):
@@ -648,17 +663,6 @@ def gateway(c, number):
     def ask(query):
         return s.sql("admin", "store_admin", query).stdout.split()
 
-    def arguments():
-        """Of every process on this host, containers included."""
-        text = b""
-        for pid in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                with open(f"/proc/{pid}/cmdline", "rb") as f:
-                    text += f.read()
-            except OSError:
-                pass  # it has ended
-        return text
-
     def stored():
         """Rows in the tables themselves, also those that reads hide."""
         return ask("SELECT (SELECT count() FROM flowwatch.hourly), (SELECT count() FROM flowwatch.daily)")
@@ -683,16 +687,9 @@ def gateway(c, number):
         first = span(range(1, 501))
         s.expect_flows("details", first)
         time.sleep(11)  # one more maintenance run, which is when totals would be stored
+        c.same("a real query is answered", ask("SELECT currentUser(), 6 * 7"), ["admin", "42"])
         c.same("totals stored without verification", stored(), ["0", "0"])
         c.same("the unverified exporter's are only calculated", totals(), [none, none, *first])
-
-        with ThreadPoolExecutor() as pool, open(s.dir + "/secrets/store_admin", "rb") as f:
-            slow, key, seen = pool.submit(ask, "SELECT sleep(2) AS probe"), f.read().strip(), []
-            while not slow.done():
-                seen.append(arguments())
-                time.sleep(.1)
-        c.same("these queries show in process arguments, their password does not",
-               (any(b"https://clickhouse:8443/" in x and b"AS probe" in x for x in seen), any(key in x for x in seen)), (True, False))
 
         good = dict(s.env)
         for change in ({"FLOWWATCH_DETAIL_STORAGE": "off"}, {"FLOWWATCH_FLOW_OUTPUT": "off"}):
