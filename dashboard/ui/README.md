@@ -54,6 +54,7 @@ Sort buttons are styled only. The working table is issue #13, and the chart is i
 | `data-fw-open="ID"`, `data-fw-close` | open and close a dialog |
 | `data-fw-icon="NAME"` | replaced by a decorative icon |
 | `FlowUI.openDialog(dialog, opener)` | opens it, then returns focus to the opener, or to `<main>` if the opener is gone |
+| `FlowUI.setFallback(dialog, find)` | sets where focus goes if the opener cannot take it: `find()` runs when the dialog closes and returns a control, or nothing for `<main>`. Focus that has already moved on to a usable control stays there |
 | `FlowUI.setBusy(button, on, label)` | loading state that keeps focus and ignores repeat presses |
 | `FlowUI.setError(input, message)` | shows a field error linked to its input; an empty message clears it |
 | `FlowUI.format` | `count`, `rate`, `bytes`, `percent`, `duration` and `time` (UTC) |
