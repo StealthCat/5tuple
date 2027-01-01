@@ -11,28 +11,51 @@ It is not connected to anything yet. The collector does not produce flow v1, and
 1. `FLOWWATCH_FLOW_OUTPUT=on` and `FLOWWATCH_DETAIL_STORAGE=on`. Otherwise it exits without contacting the database.
 2. Someone ran `enable` with all three limits.
 3. The [detail record](../../storage/clickhouse/README.md#the-detail-record) permits exactly the policy that the database has.
-4. `maintain` finished a run in the last 5 minutes.
+4. `maintain` finished a run in the last 5 minutes, and after this opt-in.
+5. The [grant service](#grant-service) confirms this opt-in.
 
-The last three are checked again before every batch.
+The last four are checked again before every batch.
+
+**Disposable labs only.** The grant service, its roles and keys are approved for synthetic tests. There is no set-up for anything else.
 
 ## Use
 
 Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` and `FLOWWATCH_CLICKHOUSE_PASSWORD_FILE`. The URL must use `https` unless it is loopback. Run each command as a user with the [matching role](../../storage/clickhouse/README.md#accounts).
 
-`FLOWWATCH_DETAIL_RECORD` is the absolute path of the directory with the [detail record](../../storage/clickhouse/README.md#the-detail-record). `enable` and `disable` must be able to write there, `write` and `maintain` only read. Without it, `enable` and `write` refuse, and `disable` still deletes but fails.
+`FLOWWATCH_DETAIL_RECORD` is the absolute path of the directory with the [detail record](../../storage/clickhouse/README.md#the-detail-record). `enable` and `disable` must be able to write there, `write`, `maintain` and `grant-service` only read. Without it, `enable` and `write` refuse, and `disable` still deletes but fails.
+
+`FLOWWATCH_DETAIL_LIVE` is the live folder, on a temporary file system (tmpfs). Only `enable`, `disable` and `grant-service` get it. `write` and `maintain` never do.
+
+`FLOWWATCH_GRANT_ADDRESS` is where the grant service listens (default `:9443`) and where the others ask it (default `grant:9443`). Each finds its keys in its own folder in `/run`, or in `FLOWWATCH_GRANT_KEYS`.
 
 | Command | Role | What it does |
 |---|---|---|
 | `migrate` | administrator | Creates or updates the schema. Safe to repeat |
-| `enable -raw-hours 24 -hourly-days 30 -daily-days 30` | policy | [Turns storage on, or changes the limits](#turning-on-and-changing-limits) |
+| `grant-service` | none | [Says whether detail may be used right now](#grant-service). Run exactly one |
+| `enable -raw-hours 24 -hourly-days 30 -daily-days 30` | policy | [Turns storage on](#turning-on-and-changing-limits), from off and empty |
 | `gateway -verify ID` or `-remove ID` | policy | Says whether an exporter is a [shared gateway](../../storage/clickhouse/README.md#exporters). Without this it gets no stored totals |
 | `maintain` | maintenance | Deletes expired data and updates totals every 10 seconds. Run exactly one |
 | `write` | writer | Stores flow v1 JSON Lines from standard input, or from the collector with [`-socket PATH`](#socket) |
 | `reconcile` | maintenance | Compares totals between tiers; exits 1 if they differ. Stop the writer and run `maintain -once` first |
 | `disable` | policy | Blocks all use at once, [also while the database is away](#withdrawal-during-an-outage), then deletes the data. Repeat it if it fails |
+| `disable-durable` | policy | The same without live folder and keys, if those are gone. It always ends with an error, because it cannot confirm that nobody uses detail any more |
 | `size` | none | [Estimates disk space](../../storage/clickhouse/README.md#sizing) |
 
 Turning storage on starts empty and refuses anything observed earlier, so old data cannot be replayed. Keep `maintain` running after `disable`: it also deletes a batch that was still on its way.
+
+**The first minute is discarded.** After every start, `write` waits for a maintenance run that is later than all it finds, also if those lie in the future. From then on it still reads and drops everything for 60 seconds, and counts all of that in `dropped_at_start`. So nothing from before the opt-in waits in the socket, and a run from before it never counts, also if the clock was set back. In that case, nothing is stored until the clock has passed the old run.
+
+## Grant service
+
+`grant-service` is the only program that may say "detail is allowed now". It reads the record and the live folder again for every question, and answers only if it has seen this opt-in from the beginning: first off and empty, then the preparation, then the grant. The [contract with all cases](testdata/grant/README.md) has the details.
+
+- **Who may ask what:** five roles, each with its own issuer, name and folder of keys. A key of one role gets no answer to the questions of another.
+- **Limits:** 16 connections in all. A question takes at most 1 second in all.
+- **The API's answers** must be completed within 45 seconds. Otherwise the service keeps the admission lock until it exits, and no drain can succeed before.
+- **If the service is not there,** nothing is stored, promoted or shown. Expiry and deletion go on.
+- **If it dies during an opt-in,** nothing replaces it for that opt-in. `disable` still blocks and deletes, but never confirms that nobody uses detail any more. In a disposable lab: throw the lab away.
+
+**Keys** are only for tests, which make them, keep them in memory and delete them. Tests that need files use `/dev/shm`, and a second process deletes those even after a hard kill.
 
 ## Withdrawal during an outage
 
@@ -42,13 +65,21 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 2. Once the database is back, `maintain` deletes everything, without waiting for anyone. Until then it prints an error on every run. It reports `"detail_record":"withdrawn"`, and `"withdrawal_overdue":true` if anything was still stored 24 hours after the withdrawal, also if this run deleted it.
 3. Run `disable` again until it exits with 0. That turns the policy in the database off too, and ends the withdrawal.
 
+**In order, `disable`:**
+1. marks the live folder, which needs no lock, and then the record
+2. waits for the exclusive admission lock and asks the grant service, [within 60 seconds in all](testdata/grant/README.md#enable-and-disable), and deletes meanwhile
+3. writes `off` only if all three steps below are confirmed
+
 **`disable` prints a report**, also when it fails:
 
 | Field | Meaning |
 |---|---|
+| `request_recorded` | The withdrawal is in the record and survives a restart |
+| `access_fenced` | No API answer holds detail any more, and no new one can begin |
+| `purge_verified` | Every table is empty, the policy is off, and nothing can arrive late |
 | `requested_at`, `delete_by` | When the withdrawal was first asked for, and 24 hours later. Trying again changes neither |
-| `blocked_by` | `detail record`: holds through outages and restarts. `database`: only this database blocks, so an old copy of it would not. `NOTHING`: detail can be used |
-| `deletion_confirmed` | Every table is empty and the policy is off |
+| `blocked_by` | `detail record`: holds through outages and restarts. `live folder`: only until a restart. `database`: only this database blocks, so an old copy of it would not. `NOTHING`: detail can be used |
+| `deletion_confirmed` | The same as `purge_verified` |
 | `deadline` | What became of `delete_by`, judged after the deletion: `open`, `met`, or `missed` if data was still there later. `unproven` if it was too late to tell when the data went, or if the record of an earlier withdrawal may be lost |
 
 `deadline` is only about those 24 hours. Every event and total also has its own earlier or later limit, which `maintain` enforces. The report says nothing about that one: if `maintain` was stopped as well, data may have stayed beyond its own limit although `deadline` is `met`.
@@ -66,21 +97,43 @@ Until step 3 succeeds, data expires by its normal limits only, so the 24 hours c
 
 ## Turning on and changing limits
 
-Only `enable` permits detail, and it never decides to delete. It needs one of these:
+Only `enable` permits detail, and it never decides to delete. It needs a complete withdrawal first: the record is `off` and newer than every opt-in in the database, the live folder and all tables are empty, and no answer holds the admission lock.
 
-- **A valid record for the database's policy:** it changes the limits and keeps the data. Detail is blocked until the database has confirmed the change. If `enable` fails, run it again. The old limits apply until then.
-- **A database that is off and empty:** it starts from nothing.
+**To change a limit, run `disable` and then `enable`. That deletes everything.** Limits cannot change while storage is on. If somebody changes them in the database anyway, the writer ends, nothing more is promoted, and the shorter limits count.
 
-It refuses everything else and changes nothing in the database: a missing, damaged or unreadable record with data present, a record for another policy, an old copy of the database, or an unfinished withdrawal. Detail stays blocked, and the data expires on time. To delete it, run `disable`, and then `enable`. **This includes every store from before this record existed.**
+If `enable` fails, it says which of these holds:
 
-If the very first `enable` is interrupted, it may refuse as well. Run `disable` and then `enable`.
+| Message | Meaning |
+|---|---|
+| Anything else | Refused. Nothing was changed |
+| `not confirmed` | Nothing is permitted. Run `disable` before the next try |
+| `may be active` | Detail may be in use. Run `disable` now |
+
+**An existing store from before the grant service** has a record without a matching live folder. `disable` blocks and deletes it, but cannot confirm the drain.
+
+**A new lab** has no record yet. Its test harness runs `disable -fresh-lab` once, after it has made the folders and the database itself. That flag and empty folders prove nothing by themselves: a restored, empty target looks the same. So never use it to repair a failed withdrawal or recovery.
 
 `gateway -remove` is not covered: if it fails, the totals of that exporter stay readable until it is repeated.
+
+At the highest possible revision, `gateway` refuses to verify, and reports a removal as not confirmed. `maintain` still removes the totals.
+
+## Late statements
+
+A program can be paused just before it sends a statement, and go on after a withdrawal and a new opt-in. So that old rows never come back and new ones are never lost:
+
+- **Every INSERT** carries the policy: its revision, start and limits must still be the newest. Otherwise it stores nothing.
+- **Every other change,** such as emptying, moving or dropping a partition, runs in a database session. Its name comes from the newest opt-in, so a later one can ask for it. The program opens the session, checks that the change is still right, and then sends it. Waiting for a fixed time instead would not be enough, because an accepted request can take any time.
+- **A new opt-in first asks for all old sessions,** each account for its own: `enable` before it turns the policy on, `maintain` before its first promotion and after every restart. An unused session is closed, and its late statement refused. Only if the database then says that it is gone, the opt-in goes on. **If one is still in use, nothing new is stored:** `enable` fails, or `maintain` completes no run. It works again by itself once the old request has ended.
+- **Expiry and every purge** have sessions of their own, so an old promotion does not stop them. If one of them is itself held, the run fails and says so.
+- **At most 100 opt-ins,** because all of their names are asked for, within 5 seconds. After that, make a new lab.
+- **What is already running** holds one of three fixed query IDs. `disable` waits until all three are free, deletes, and does both again.
 
 ## When things go wrong
 
 - **Database slow, full or down:** the writer retries with growing pauses of up to 10 seconds, until the [deadline](#deadlines) of each event. Retries are safe to repeat.
 - **Queue full:** after 50,000 events, new ones are dropped. `-block` slows standard input down instead, until the event that waits for room reaches its deadline.
+- **Grant service away:** the writer keeps asking and sends nothing. Each event is dropped at its [deadline](#deadlines). `maintain` still deletes what is due, then reports `promotion_refused` and fails, so the writer stops after 5 minutes.
+- **Rows that cannot be promoted or counted** go 5 minutes before their deadline like all others, and are counted in `rows_expired_before_rollup` or `events_expired_before_check`.
 - **Storage disabled, or maintenance stale:** the writer checks every 3 seconds, also without input, drops what it holds and exits. If it cannot reach the database, it exits once the last known maintenance run is 5 minutes old.
 - **Database refuses a batch** for another reason: the writer counts it and exits.
 - **Writer stopped or crashed:** queued events are lost. Nothing is written to disk. A normal stop allows 5 seconds to finish.
@@ -149,7 +202,7 @@ Each event ends in exactly one of them. `connections`, `refused_connections` and
 go vet ./... && go test -race -count=1 ./...
 ```
 
-With Docker, this also tests against disposable ClickHouse containers on loopback. It takes 2 to 3 minutes. The image is pinned by digest:
+With Docker, this also tests against disposable ClickHouse containers on loopback. It takes about 10 minutes. The image is pinned by digest:
 
 ```bash
 FLOWWATCH_INTEGRATION=1 go test -count=1 -v ./...
@@ -171,7 +224,7 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Conflict across hours | The first delivery still counts alone after its hour is deleted, with maintenance restarted every 20 seconds through the last 9 minutes. A repeat arriving later is refused |
 | Maintenance down through an expiry | The TTL deletes the first delivery's hour. Events, hourly and daily totals stay right before and after maintenance returns, whether the conflict came before or during the outage |
 | Check interrupted | Same result after stopping behind each step, with more deliveries arriving before the next run |
-| Deadlines in the writer | Exact limits for the receipt time. An event leaves on time from the queue, batch wait, policy check, request and pause, while a younger one in the same batch is stored. A shorter policy applies between two tries |
+| Deadlines in the writer | Exact limits for the receipt time. An event leaves on time from the queue, batch wait, policy check, request and pause, while a younger one in the same batch is stored. Limits that change between two tries end the writer |
 | Host clock set back 30 minutes | Neither deadline gets longer, also with a full queue and `-block` |
 | Input split anywhere | Same rows for a cut at every byte. On a connection, a row cut at any byte and sent again is received once |
 | Input buffer | Marked bytes of valid, invalid, oversized and unfinished rows are gone while the reader waits; the start of the next row is kept |
@@ -189,8 +242,20 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Withdrawal during an outage | With the database stopped, `disable` fails and blocks. After the database and the programs return, the writer refuses, maintenance deletes everything, and only `enable` permits again, from empty. Before this change, both the old and a new event were readable |
 | Record cannot be written | The old permission is gone and the time of the withdrawal is kept, on a full disk too. On a read-only one the report says that nothing blocks |
 | `enable` without proof | With a missing, damaged, unreadable or mismatched record, or an old copy of the database, it refuses and the stored data is unchanged |
-| Detail record | A missing, damaged, repeated-field, linked or contradicting record, or one for another policy, permits nothing. A change interrupted before or after the database has it blocks and keeps the data. An old copy of the database stays blocked. A withdrawal during `enable` wins |
+| Detail record | A missing, damaged, repeated-field, linked or contradicting record, or one for another policy, permits nothing. An old copy of the database stays blocked. A withdrawal during `enable` wins |
 | Withdrawal | Reads stop, a batch landing afterwards is deleted, and old events are refused after turning storage on again |
+| Grant service | All 45 service cases play against the real program, and one wrong answer fails them. 41 client and 18 service identities, for every role. 16 connections in all |
+| Lost API answers | 10,000 in a row leave one descriptor, no task, and never a free lock. An answer held for 90 (scaled) seconds counts as lost after 45, and its late completion changes nothing |
+| Interrupted opt-in | Stopped at every step, `disable` always wins and never confirms a drain that it cannot prove |
+| Late statements | Each of 7 inserts, held back or caught while it runs, stores nothing after a withdrawal and a new opt-in. Without its rule, it does |
+| Requests that hold their session | The database has accepted an old purge, emptying, move, partition or totals deletion, but not its last byte. The new opt-in takes no row until it has ended, and expiry goes on, also right after the withdrawal and after a restart. Without asking for the session, new rows are lost |
+| Two old programs with the same session name | The second cannot revive the statement of the first |
+| Session answers | Only code 372 counts as proof. A 200 with a missing, other or cut body, a session that does not close, no answer, or more than 100 opt-ins stop the opt-in |
+| Clock set back before an opt-in | A run from before it that looks later opens the writer only if the rule is left out. Neither does a new run in the same millisecond |
+| Two `maintain` processes | Only one gets the lock, also across containers with a read-only folder, and it is free again after a kill |
+| Early expiry | Each of the 6 tables with a deadline is empty 4 minutes before it and not yet 6 minutes before, also without the grant service and for rows that were never counted |
+| Withdrawal under load | 15 seconds of repeated opt-ins with writer and maintenance running: nothing is left, right away or later |
+| Keys for tests | Gone after success, failure, an interrupt and a hard kill |
 | Files | Gone from disk about 60 seconds after deletion |
 | Database killed during writing | All 20,000 events stored and counted once after a restart |
 | Disk full | Events refused, retried and counted as dropped; totals and deletion still work; writing resumes when space returns |
@@ -202,10 +267,18 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 ## Not tested
 
 - Waiting out a real 24 hours or 30 days. Tests move the program's clock. The views use the database's real clock, and are tested with older data and shorter limits. The TTL test uses a deadline seconds away.
-- Power loss, damaged files, TLS, replicas, several writers and long runs at high rates.
+- Power loss, damaged files, TLS to the database, replicas, several writers and long runs at high rates.
 - Real records, which may be larger or compress differently.
 
+- The grant service with the API, in containers, and with real tmpfs volumes of 64 KB.
+
 ## Known limits
+
+- **A copied or restored environment** has its own record and grant service. Nothing here can tell it from the original.
+- **If the grant service ends during an opt-in,** or an API answer is lost, no later drain can be confirmed. That lab needs to be replaced. The same holds for an old `off` record.
+- **A statement that was permitted just before** the service ended can still run. The purge deals with it.
+- **Only one `maintain` promotes.** It locks the folder of the record, which it can only read. A second one deletes what is due and reports an error. This works if both see the same folder on the same host.
+- `enable` cannot read the time of the last maintenance run. If the clock was set back, a run may lie in the future. Then nothing is stored until the clock has passed it.
 
 - The monotonic clock stands still while the host is suspended. Events in memory then stay for that time too.
 - "First" is the first delivery that maintenance checked. Within one maintenance run it follows the writer's clock, so if that was set back between two starts, a later conflicting delivery can win.

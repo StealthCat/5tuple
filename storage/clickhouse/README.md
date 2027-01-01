@@ -33,23 +33,34 @@ It is the file `detail.json` in the directory `FLOWWATCH_DETAIL_RECORD`:
 | `state` | Meaning | `revision`, `enabled_since_ms` | `withdrawn_at_ms` |
 |---|---|---|---|
 | `enabled` | Permits exactly this revision of the policy | That policy's | 0 |
-| `changing` | `enable` has begun and the database has not confirmed it | The last confirmed policy's, or both 0 | 0 |
-| `withdrawn` | `disable` was asked for, and deletion is not confirmed | 0 | When it was first asked for, above 0 |
-| `off` | `disable` has emptied every table, and the database has confirmed that its policy is off | 0 | The same |
+| `prepared` | `enable` has begun. Permits nothing | Those of the coming policy | 0 |
+| `withdrawn` | `disable` was asked for, and is not complete | 0 | When it was first asked for, above 0 |
+| `off` | `disable` has emptied every table, the database has confirmed that its policy is off, and nobody uses detail any more | 0 | The same, or right after the last opt-in began if that is later |
+| `changing` | From an older version, no longer written. Permits nothing | The last confirmed policy's, or both 0 | 0 |
+
+**`generation`** is an extra field at the end, only in these two states. It is the SHA-256 of the whole `enabled` line with its line ending, as 64 lowercase hex digits, and so names one opt-in exactly:
+- `prepared` always has it, for the `enabled` line that will follow with the same `token`.
+- `withdrawn` has it if the withdrawn opt-in is known.
+
+**The live folder** `FLOWWATCH_DETAIL_LIVE` holds the same bytes under the same name, on a temporary file system. Only the [grant service](../../services/writer/README.md#grant-service) compares the two. A permission needs both, and the service's answer.
 
 **For every reader**, such as the API:
 
 1. Read the file again for each use, also just before sending an answer. Never keep an earlier result.
-2. Look at the names in the directory. If any matches `^withdrawn-([1-9][0-9]{12})$`, refuse, even if `detail.json` permits: a marker always counts more. Its type and contents do not matter. Refuse too if the names cannot be listed.
+2. Look at the names in the directory. If any matches `^withdrawn-([1-9][0-9]{12})$`, refuse, even if `detail.json` permits: a marker always counts more. Its type and contents do not matter. Refuse too if the names cannot be listed, or if any other name starts with `withdrawn-`.
 3. Continue only with a whole, valid record of version 1 in the state `enabled`. Anything else means no, without contacting the database: no file, no access to it, more than 1024 bytes, not a regular file, a missing, unknown or repeated field, an empty `token`, text after it, or values that do not fit the table.
    A negative number is never valid. [`detail-record-cases.json`](detail-record-cases.json) has 32 files and whether each permits. Every reader should pass them.
 4. Compare `revision` with the one from `read_policy`. If they differ, refuse.
 
-`token` is new with every change. Only `enable` and `disable` use it, to notice that another command came in between, so that an older command cannot undo a withdrawal. Readers need not compare it.
+`token` is new with every change, except from `prepared` to `enabled`. Only `enable` and `disable` use it, to notice that another command came in between, so that an older command cannot undo a withdrawal. Readers need not compare it.
 
-Every change of the limits gets a new revision, so an older record never permits a newer policy.
+Limits change only through `disable` and a new `enable`. The record does not contain them, so the writer and `maintain` remember the first ones they saw for an opt-in, and stop storing and promoting if those change.
 
-Only `disable` writes `off`, after the database has answered. `maintain` never changes the file. If the file cannot be written, `disable` renames it to `withdrawn-` and the time in milliseconds. That is a marker, and means `withdrawn`.
+**An opt-in never has a revision above 9223372036854775807** (2^63 - 1), so that a withdrawal always has a higher one left. This program refuses such a record. `detail-record-cases.json` still has one, as valid for the older format.
+
+**An old `off` proves nothing.** It counts only if it is later than the start of every opt-in in the database's policy table.
+
+Only `disable` writes `off`, after the database has answered. `maintain` never changes the file. If the file cannot be written, `disable` renames it to `withdrawn-` and the time in milliseconds. That is a marker, and means `withdrawn`. It keeps the line, so it still names the opt-in. If there is no file to rename, the marker is empty and names none.
 
 `maintain` deletes on its own while the state is `withdrawn` or `off`, and checks on every run that no rows are left. Repeating `disable` keeps `withdrawn_at_ms` until `off`.
 
