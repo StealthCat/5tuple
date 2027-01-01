@@ -1,0 +1,489 @@
+package unifi
+
+import (
+	"context"
+	"errors"
+	"net/netip"
+	"slices"
+	"sync"
+	"time"
+)
+
+type State string
+
+const (
+	Disabled    State = "disabled"
+	Unavailable State = "unavailable"
+	None        State = "none"
+	Resolved    State = "resolved"
+	Conflict    State = "conflict"
+)
+
+// Basis says how a statement is known. There is no basis for a switch port: the API names none.
+type Basis string
+
+const (
+	Reported Basis = "reported" // the controller said so, at the times given
+	Inferred Basis = "inferred" // 5Tuple concluded it from an address range or a VLAN number
+)
+
+// Kind says what a name is. The client list has one field, "name", and its documentation does
+// not say whether that is the hostname or a nickname given by an operator. So it is Unclear.
+type Kind string
+
+const (
+	Unclear  Kind = "unclear"
+	Nickname Kind = "nickname"
+	Hostname Kind = "hostname"
+)
+
+// Name has the fields of Identity.names in the read API.
+type Name struct {
+	Name       string    `json:"name"`
+	Evidence   string    `json:"evidence"`   // always "inventory"
+	Confidence string    `json:"confidence"` // "medium" if seen around the whole time, else "low"; never "high"
+	From       time.Time `json:"valid_from_utc"`
+	To         time.Time `json:"valid_to_utc"`
+	Kind       Kind      `json:"-"`
+}
+
+// Attachment is the device that the controller reported as the client's uplink. An unmanaged
+// switch may sit between them, so it is a hint. It never names a port.
+type Attachment struct {
+	Kind     string // wired, wireless, vpn or teleport
+	Device   string // empty if not given or not known
+	Basis    Basis
+	Port     string    // always "unknown": the API does not say
+	From, To time.Time // first and last seen
+}
+
+// Label is the configured network that fits the address or VLAN number as of AsOf.
+type Label struct {
+	State State
+	Names []string
+	Basis Basis
+	AsOf  time.Time
+}
+
+type Answer struct {
+	State       State
+	Holders     int // clients that had the address in that time
+	Names       []Name
+	Attachments []Attachment // several: the client moved
+	Network     Label
+}
+
+// Health holds counts and fixed words only.
+type Health struct {
+	State              State
+	Reason             Reason
+	Whole              bool // the last list had no gap
+	Observed, NextTry  time.Time
+	Clients, Addressed int
+}
+
+// Switches are the three gates in docs/architecture/privacy.md. All are needed.
+type Switches struct{ Detail, Identity, Inventory bool }
+
+type Options struct {
+	Switches Switches
+	Networks []netip.Prefix // the approved networks; nothing else is kept or answered
+	now      func() time.Time
+}
+
+const (
+	maxNames  = 20               // as in the read API
+	keep      = 14 * time.Minute // below the 15 minutes in the privacy policy
+	sweep     = 30 * time.Second
+	refresh   = time.Minute
+	slow      = 10 * time.Minute // networks and devices change rarely
+	bridge    = 3 * time.Minute  // two sightings further apart are not joined
+	deadline  = 10 * time.Second
+	firstWait = 10 * time.Second
+	maxWait   = 10 * time.Minute
+	authWait  = 5 * time.Minute
+	maxPause  = time.Hour // also if the controller asks for more
+)
+
+// sighting is one client with one address on one uplink, seen without a gap.
+type sighting struct {
+	client
+	from, to time.Time
+}
+
+type Inventory struct {
+	c      *controller
+	o      Options
+	ctx    context.Context
+	cancel context.CancelFunc
+	busy   chan struct{}
+
+	mu                 sync.Mutex
+	closed             bool
+	seen               []sighting
+	networks           []network
+	devices            map[string]string
+	at, netAt          time.Time
+	whole, netWhole    bool
+	reason             Reason
+	next               time.Time
+	failures           int
+	clients, addressed int
+}
+
+// New returns an inventory that asks nobody unless every switch is on.
+func New(c Config, o Options) (*Inventory, error) {
+	if o.now == nil {
+		o.now = time.Now
+	}
+	clock := o.now
+	o.now = func() time.Time { return clock().UTC().Truncate(time.Millisecond) }
+	v := &Inventory{o: o, busy: make(chan struct{}, 1)}
+	v.ctx, v.cancel = context.WithCancel(context.Background())
+	if !o.Switches.Detail || !o.Switches.Identity || !o.Switches.Inventory {
+		v.closed = true
+		return v, nil
+	}
+	if len(o.Networks) == 0 {
+		return nil, errors.New("the inventory needs approved networks")
+	}
+	for _, p := range o.Networks {
+		if !p.IsValid() || p != p.Masked() || p.Addr().Is4In6() || p.Bits() < 8 || p.Addr().Is6() && p.Bits() < 32 {
+			return nil, errors.New("approved networks must be exact prefixes, at least /8 for IPv4 and /32 for IPv6")
+		}
+	}
+	var err error
+	if v.c, err = newController(c); err != nil {
+		return nil, err
+	}
+	go func() {
+		t := time.NewTicker(sweep)
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				v.purge()
+			case <-v.ctx.Done():
+				return
+			}
+		}
+	}()
+	return v, nil
+}
+
+// Close stops a running request and forgets everything. It then acts as disabled.
+func (v *Inventory) Close() {
+	v.cancel()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.closed = true
+	v.forget()
+}
+
+func (v *Inventory) forget() {
+	v.seen, v.networks, v.devices = nil, nil, nil
+	v.at, v.netAt, v.whole, v.netWhole, v.clients, v.addressed = time.Time{}, time.Time{}, false, false, 0, 0
+}
+
+func (v *Inventory) purge() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.expire(v.o.now())
+}
+
+// expire drops what is too old, including the early part of a long sighting. If the clock was set
+// back, the age of the evidence is unknown, so all of it goes.
+func (v *Inventory) expire(now time.Time) {
+	if now.Before(v.at) || now.Before(v.netAt) {
+		v.forget()
+	}
+	if latest := now.Add(maxPause); v.next.After(latest) {
+		v.next = latest
+	}
+	cut := now.Add(-keep)
+	v.seen = slices.DeleteFunc(v.seen, func(s sighting) bool { return !s.to.After(cut) })
+	for i := range v.seen {
+		if v.seen[i].from.Before(cut) {
+			v.seen[i].from = cut
+		}
+	}
+	if !v.netAt.After(cut) {
+		v.networks, v.devices, v.netAt = nil, nil, time.Time{}
+	}
+	if !v.at.After(cut) {
+		v.at, v.whole, v.clients, v.addressed = time.Time{}, false, 0, 0
+	}
+}
+
+func (v *Inventory) Health() Health {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return Health{State: Disabled}
+	}
+	v.expire(v.o.now())
+	h := Health{State: Resolved, Reason: v.reason, Whole: v.whole, Observed: v.at, NextTry: v.next, Clients: v.clients, Addressed: v.addressed}
+	if v.at.IsZero() {
+		h.State = Unavailable
+	}
+	return h
+}
+
+func (v *Inventory) approved(a netip.Addr) bool {
+	return a.Zone() == "" && slices.ContainsFunc(v.o.Networks, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// Lookup describes an address during from..to. vlan is the number seen in the flow, or 0.
+// The caller must have checked that the user may read identities.
+func (v *Inventory) Lookup(ctx context.Context, a netip.Addr, vlan int, from, to time.Time) Answer {
+	off := Answer{State: Disabled, Names: []Name{}, Network: Label{State: Disabled}}
+	v.mu.Lock()
+	closed := v.closed
+	v.mu.Unlock()
+	if closed || !v.approved(a) || to.Before(from) {
+		return off
+	}
+	ctx, cancel := context.WithTimeout(ctx, deadline)
+	defer cancel()
+	defer context.AfterFunc(v.ctx, cancel)()
+	v.update(ctx)
+
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return off
+	}
+	now := v.o.now()
+	v.expire(now)
+	out := Answer{State: None, Names: []Name{}, Network: v.label(a, vlan, from, to)}
+	var holders, names []string
+	for _, s := range v.seen {
+		if s.address != a {
+			continue
+		}
+		// After the last look a client may have left, so the next minute is only a guess.
+		if s.from.After(to) || s.to.Add(refresh).Before(from) || s.to.Before(from) && !s.to.Equal(v.at) {
+			continue
+		}
+		if !slices.Contains(holders, s.id) {
+			holders = append(holders, s.id)
+		}
+		if k := len(out.Attachments) - 1; k < 0 || out.Attachments[k].Kind != s.kind || out.Attachments[k].Device != v.devices[s.uplink] || !out.Attachments[k].To.Equal(s.from) {
+			out.Attachments = append(out.Attachments, Attachment{s.kind, v.devices[s.uplink], Reported, "unknown", s.from, s.to})
+		} else {
+			out.Attachments[k].To = s.to
+		}
+		if s.name == "" {
+			continue
+		}
+		if !slices.Contains(names, s.name) {
+			names = append(names, s.name)
+		}
+		if len(out.Names) == maxNames {
+			continue
+		}
+		n := Name{s.name, "inventory", "low", s.from, s.to, Unclear}
+		if !s.from.After(from) && !s.to.Before(to) {
+			n.Confidence = "medium"
+		}
+		out.Names = append(out.Names, n)
+	}
+	out.Holders = len(holders)
+	switch {
+	case len(holders) > 1 || len(names) > 1:
+		out.State = Conflict
+		for i := range out.Names {
+			out.Names[i].Confidence = "low"
+		}
+	case len(names) == 1:
+		out.State = Resolved
+	case len(holders) == 0 && !v.looked(from, to):
+		out.State = Unavailable
+	}
+	return out
+}
+
+// looked reports whether the last list was complete and the whole time lies within a minute of it.
+// Only then does a missing client mean that the controller had none. Earlier holders are forgotten.
+func (v *Inventory) looked(from, to time.Time) bool {
+	return v.whole && !from.Before(v.at.Add(-refresh)) && !to.After(v.at.Add(refresh))
+}
+
+// label concludes the network from the address, and checks it against the VLAN number. The
+// configuration says nothing about a time before it was read.
+func (v *Inventory) label(a netip.Addr, vlan int, from, to time.Time) Label {
+	l := Label{State: None, Basis: Inferred, AsOf: v.netAt}
+	if v.netAt.IsZero() || from.Before(v.netAt.Add(-refresh)) || to.After(v.netAt.Add(slow+refresh)) {
+		return Label{State: Unavailable, Basis: Inferred}
+	}
+	var fit, numbered []network
+	bits := -1
+	for _, n := range v.networks {
+		if n.vlan == 0 {
+			continue
+		}
+		if vlan != 0 && n.vlan == vlan {
+			numbered = append(numbered, n)
+		}
+		for _, p := range n.prefixes {
+			if p.Contains(a) && p.Bits() >= bits {
+				if p.Bits() > bits {
+					fit, bits = nil, p.Bits()
+				}
+				if !slices.ContainsFunc(fit, func(x network) bool { return x.id == n.id }) {
+					fit = append(fit, n)
+				}
+			}
+		}
+	}
+	all := fit
+	for _, n := range numbered {
+		if !slices.ContainsFunc(all, func(x network) bool { return x.id == n.id }) {
+			all = append(all, n)
+		}
+	}
+	for _, n := range all {
+		l.Names = append(l.Names, n.name)
+	}
+	switch {
+	case len(all) > 1, len(fit) == 1 && vlan != 0 && fit[0].vlan != vlan:
+		l.State = Conflict
+	case len(all) == 1:
+		l.State = Resolved
+	case !v.netWhole:
+		l.State = Unavailable
+	}
+	return l
+}
+
+// update asks the controller when that is due. There is one attempt and no retry loop.
+func (v *Inventory) update(ctx context.Context) {
+	select {
+	case v.busy <- struct{}{}:
+		defer func() { <-v.busy }()
+	case <-ctx.Done():
+		return
+	}
+	v.mu.Lock()
+	now := v.o.now()
+	v.expire(now)
+	due := !v.closed && !now.Before(v.next) && (v.at.IsZero() || now.Sub(v.at) >= refresh)
+	slowDue := v.netAt.IsZero() || now.Sub(v.netAt) >= slow
+	v.mu.Unlock()
+	if !due {
+		return
+	}
+	budget := maxRequests
+	list1, whole, err := list(ctx, v.c, &budget, now, "/clients", maxClients, parseClient)
+	if err == nil {
+		v.mu.Lock()
+		v.merge(list1, whole, now)
+		v.mu.Unlock()
+		if slowDue {
+			err = v.slowPart(ctx, &budget, now)
+		}
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.closed {
+		return
+	}
+	if err == nil {
+		v.reason, v.failures, v.next = OK, 0, time.Time{}
+		return
+	}
+	v.failed(err, ctx.Err())
+}
+
+// failed notes a failed read. left is set if the caller did not wait for it.
+func (v *Inventory) failed(err, left error) {
+	f := &failure{reason: Unreachable}
+	errors.As(err, &f)
+	if f.reason == Unreachable && errors.Is(left, context.Canceled) {
+		return // that says nothing about the controller, unlike an answer that did arrive
+	}
+	v.reason = f.reason
+	v.failures++
+	wait := min(firstWait<<min(v.failures-1, 6), maxWait)
+	switch f.reason {
+	case Auth, Denied: // access was withdrawn
+		v.forget()
+		wait = authWait
+	case RateLimited:
+		wait = min(max(f.wait, wait, refresh), maxPause)
+	}
+	v.next = v.o.now().Add(wait)
+}
+
+// merge adds a list that was asked for at now.
+func (v *Inventory) merge(found []client, whole bool, now time.Time) {
+	if v.closed { // the answer came too late
+		return
+	}
+	v.clients, v.addressed = len(found), 0
+	for _, c := range found {
+		if !c.address.IsValid() || !v.approved(c.address) {
+			continue
+		}
+		v.addressed++
+		// connectedAt tells whether the connection lasted. It does not say how long the address
+		// was held, so nothing starts before the first sighting.
+		i := slices.IndexFunc(v.seen, func(s sighting) bool {
+			return s.client == c && !c.connected.IsZero() && now.Sub(s.to) <= bridge
+		})
+		if i >= 0 {
+			v.seen[i].to = now
+		} else {
+			v.seen = append(v.seen, sighting{client: c, from: now, to: now})
+		}
+	}
+	slices.SortStableFunc(v.seen, func(a, b sighting) int { return a.from.Compare(b.from) })
+	// Forget a client that left, and whoever held an address before its present holder.
+	holders := map[netip.Addr][]string{}
+	present := map[string]netip.Addr{}
+	for _, s := range v.seen {
+		if s.to.Equal(now) {
+			holders[s.address] = append(holders[s.address], s.id)
+			present[s.id] = s.address
+		}
+	}
+	v.seen = slices.DeleteFunc(v.seen, func(s sighting) bool {
+		if h := holders[s.address]; h != nil {
+			return !slices.Contains(h, s.id)
+		}
+		_, moved := present[s.id]
+		return whole || moved
+	})
+	v.at, v.whole = now, whole
+}
+
+func (v *Inventory) slowPart(ctx context.Context, budget *int, now time.Time) error {
+	nets, whole, err := list(ctx, v.c, budget, now, "/networks", maxNetworks, parseNetwork)
+	if err != nil {
+		return err
+	}
+	for i := range nets {
+		if nets[i].vlan == 0 {
+			continue
+		}
+		p, ok, err := v.c.subnets(ctx, budget, now, nets[i].id)
+		if err != nil {
+			return err
+		}
+		nets[i].prefixes, whole = p, whole && ok
+	}
+	devs, _, err := list(ctx, v.c, budget, now, "/devices", maxDevices, parseDevice)
+	if err != nil {
+		return err
+	}
+	m := map[string]string{}
+	for _, d := range devs {
+		m[d[0]] = d[1]
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.closed {
+		v.networks, v.netWhole, v.devices, v.netAt = nets, whole, m, now
+	}
+	return nil
+}

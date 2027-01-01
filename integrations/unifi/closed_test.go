@@ -1,0 +1,167 @@
+package unifi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/netip"
+	"strings"
+	"testing"
+	"time"
+)
+
+func answer(code int, body string) func(http.ResponseWriter, *http.Request) bool {
+	return func(w http.ResponseWriter, _ *http.Request) bool {
+		w.WriteHeader(code)
+		io.WriteString(w, body)
+		return true
+	}
+}
+
+// Access can be withdrawn at any request of a refresh, also after the clients were read.
+func TestAccessLostDuringARefresh(t *testing.T) {
+	for _, part := range []string{"/clients?offset=200", "/networks?", "/networks/", "/devices"} {
+		for _, code := range []int{401, 403} {
+			k := start36(t)
+			for i := range 250 {
+				k.clients = append(k.clients, wired(1000+i, "c", "", 901))
+			}
+			v := k.inventory()
+			want(t, k.at(v, "192.0.2.10", 0), Resolved, "nas")
+			k.pass(slow)
+			k.set(func() {
+				k.hook = func(w http.ResponseWriter, r *http.Request) bool {
+					return strings.Contains(r.URL.RequestURI(), part) && answer(code, "")(w, r)
+				}
+			})
+			if a := k.at(v, "192.0.2.10", 0); a.State != Unavailable || a.Network.State != Unavailable || len(a.Names)+len(a.Attachments) != 0 {
+				t.Errorf("%s %d: %+v", part, code, a)
+			}
+			if len(v.seen)+len(v.networks)+len(v.devices) != 0 {
+				t.Error(part, code, "kept evidence")
+			}
+		}
+	}
+}
+
+// A caller that leaves says nothing about the controller, but a refusal that did arrive counts.
+func TestRefusalCountsWhenTheCallerLeaves(t *testing.T) {
+	k := start36(t)
+	v := k.inventory()
+	k.at(v, "192.0.2.10", 0)
+	v.mu.Lock()
+	v.failed(&failure{reason: Auth}, context.Canceled)
+	kept := len(v.seen)
+	v.mu.Unlock()
+	if kept != 0 || v.Health().Reason != Auth {
+		t.Error("kept after a refusal", kept)
+	}
+	k = start36(t)
+	v = k.inventory()
+	k.at(v, "192.0.2.10", 0)
+	v.mu.Lock()
+	v.failed(&failure{reason: Unreachable}, context.Canceled)
+	v.mu.Unlock()
+	if h := v.Health(); h.Reason != OK || !h.NextTry.IsZero() {
+		t.Errorf("a caller that left counts as a failure: %+v", h)
+	}
+}
+
+// If the clock is set back, the age of the evidence is unknown.
+func TestClockSetBack(t *testing.T) {
+	k := start36(t)
+	v := k.inventory()
+	k.at(v, "192.0.2.10", 0)
+	k.pass(-time.Hour)
+	v.purge()
+	if len(v.seen)+len(v.networks) != 0 {
+		t.Error("kept evidence from the future")
+	}
+	want(t, k.at(v, "192.0.2.10", 0), Resolved, "nas") // asked anew
+	k.pass(time.Minute)
+	k.set(func() { k.hook = answer(401, "") })
+	k.at(v, "192.0.2.10", 0)
+	k.set(func() { k.hook = nil })
+	k.pass(-24 * time.Hour)
+	k.at(v, "192.0.2.10", 0)
+	if n := v.Health().NextTry.Sub(k.clock()); n > time.Hour {
+		t.Error("waits for", n)
+	}
+}
+
+// Evidence can run out while a slow request is on its way.
+func TestExpiryDuringARequest(t *testing.T) {
+	k := start36(t)
+	v := k.inventory()
+	k.at(v, "192.0.2.10", 0)
+	k.pass(keep - time.Second)
+	k.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		k.now = k.now.Add(5 * time.Second)
+		return answer(503, "")(w, r)
+	}
+	a := v.Lookup(context.Background(), netip.MustParseAddr("192.0.2.10"), 0, start, start)
+	if a.State != Unavailable || len(a.Names) != 0 || a.Network.State != Unavailable {
+		t.Errorf("%+v", a)
+	}
+}
+
+// What is not clearly as documented proves nothing, whatever a lenient reader could make of it.
+func TestUnclearAnswersProveNothing(t *testing.T) {
+	entry := `{"type":"WIRED","id":"` + id(1) + `","name":"nas","ipAddress":"192.0.2.10"`
+	page := func(count, total int, data string) string {
+		return fmt.Sprintf(`{"offset":0,"limit":200,"count":%d,"totalCount":%d,"data":[%s]}`, count, total, data)
+	}
+	for name, x := range map[string]struct {
+		body   string
+		reason Reason
+	}{
+		"empty body":            {"", Schema},
+		"null":                  {"null", Schema},
+		"an array":              {"[]", Schema},
+		"a list, not an object": {`["offset",0,"count",0,"totalCount",0,"data",[]]`, Schema},
+		"null data":             {`{"offset":0,"count":0,"totalCount":0,"data":null}`, Schema},
+		"cut short":             {page(1, 1, entry), Schema},
+		"two documents":         {page(0, 0, "") + page(0, 0, ""), Schema},
+		"total below the count": {page(1, 0, entry+"}"), Schema},
+		"total is negative":     {page(0, -1, ""), Schema},
+		"total is a fraction":   {`{"offset":0,"count":0,"totalCount":0.5,"data":[]}`, Schema},
+		"address given twice":   {page(1, 1, entry+`,"ipAddress":"192.0.2.11"}`), Schema},
+		"other spelling":        {page(1, 1, strings.Replace(entry, "ipAddress", "ipaddress", 1)+`}`), OK},
+		"both spellings":        {page(1, 1, entry+`,"IPADDRESS":"192.0.2.11"}`), OK},
+	} {
+		k := start36(t)
+		k.hook = func(w http.ResponseWriter, r *http.Request) bool {
+			return strings.Contains(r.URL.Path, "/clients") && answer(200, x.body)(w, r)
+		}
+		v := k.inventory()
+		b := k.at(v, "192.0.2.11", 0)
+		if a := k.at(v, "192.0.2.10", 0); name == "both spellings" {
+			want(t, a, Resolved, "nas") // only the documented spelling counts
+		} else if a.State == Resolved || a.State == Conflict || x.reason != OK && a.State != Unavailable {
+			t.Errorf("%s: %+v", name, a)
+		}
+		if b.State == Resolved || v.Health().Reason != x.reason {
+			t.Errorf("%s: %s %+v", name, v.Health().Reason, b)
+		}
+	}
+	for _, code := range []int{201, 204, 206, 304, 418} {
+		k := start36(t)
+		k.hook = answer(code, "")
+		if a := k.at(k.inventory(), "192.0.2.10", 0); a.State != Unavailable {
+			t.Error(code, a)
+		}
+	}
+}
+
+// Nothing in the configuration is printed by accident.
+func TestConfigHidesTheKey(t *testing.T) {
+	c := Config{Server: server, Name: "example.com", Key: key, Site: site}
+	j, _ := json.Marshal(c)
+	for _, s := range []string{string(j), fmt.Sprint(c), fmt.Sprintf("%+v %#v %v", c, c, &c), fmt.Sprintf("%+v", struct{ C Config }{c})} {
+		if strings.Contains(s, key) {
+			t.Error(s)
+		}
+	}
+}

@@ -1,0 +1,115 @@
+# UniFi inventory
+
+A Go package that reads client names, uplink devices and networks from a UniFi Network controller. It changes nothing there.
+
+It is off by default, and nothing in 5Tuple uses it yet. Until the site owner approves this source, use synthetic data only. See the [privacy policy](../../docs/architecture/privacy.md).
+
+> [!IMPORTANT]
+> Nothing here was tried against a real controller. The endpoints and fields below come from a copy of the Network API 11.1.61 schema in the third-party package `unifi-official-api` 3.11.1. They are **not yet checked against Ubiquiti's official reference**.
+
+## What it reads
+
+| `GET` under `/proxy/network/integration/v1/sites/{site}` | Fields | Becomes |
+| --- | --- | --- |
+| `/clients` | `id`, `type`, `name`, `ipAddress`, `connectedAt`, `uplinkDeviceId` | Name and uplink device |
+| `/networks`, `/networks/{id}` | `id`, `name`, `vlanId`, `enabled`, IPv4 and IPv6 ranges | Network label |
+| `/devices` | `id`, `name` | Name of the uplink device |
+
+In that schema a client has no switch port, SSID, VLAN or network. The hardware address is not read.
+
+## What counts as evidence
+
+| Statement | Basis | Rule |
+| --- | --- | --- |
+| Name | `reported` by the controller | Valid only from the first to the last sighting. The schema does not say whether it is a hostname or a nickname, so its kind is `unclear`. |
+| Uplink device | `reported` | A hint, because an unmanaged switch may sit between. A client that roamed has several, and the time between them stays open. |
+| Network | `inferred` from the address range | Only for times close to when the configuration was read. The longest matching range wins. |
+| Switch port | None | Always `unknown`, even if a port field appears |
+
+| State | Meaning |
+| --- | --- |
+| `resolved` | One holder and one name |
+| `conflict` | Two holders or two names at that time. For a network: equal ranges, or the flow's VLAN number disagrees. |
+| `none` | Complete lists from around that time did not have the address |
+| `unavailable` | Nobody looked then, the list had gaps, or the read failed |
+| `disabled` | A switch is off, or the address is outside the approved networks. Nothing was asked. |
+
+When an address moves to another client, the earlier holder is forgotten, and the new one is never shown for the earlier time.
+
+## Beside the device identity
+
+`Enrich` takes an answer from [`integrations/identity`](../identity/README.md) and returns it with the inventory beside it.
+
+- An unclear name or a nickname is only a label with its own times, in `Labels`. It gives, confirms and contradicts nothing, and no confidence changes. "Living room TV" can stand beside `lgwebostv`.
+- Two clients holding the address at once make the answer a `conflict`.
+- Only a name known to be a hostname is compared with a lease or PTR name of the same time. No UniFi field counts as one today.
+- Devices are never joined. That still needs a lease for both addresses.
+
+## Use it
+
+```go
+v, err := unifi.New(unifi.Config{
+	Server: netip.MustParseAddrPort("10.0.0.1:443"),
+	Name:   "unifi.example", // the host name in its certificate
+	CA:     pool,
+	Key:    key,
+	Site:   "00000000-0000-4000-8000-000000000001",
+}, unifi.Options{
+	Switches: unifi.Switches{Detail: true, Identity: true, Inventory: true},
+	Networks: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
+})
+defer v.Close()
+
+seen := v.Lookup(ctx, address, vlan, from, to) // vlan is 0 if the flow had none
+both := unifi.Enrich(who, seen)                // who comes from integrations/identity
+```
+
+- Check the user's permission first. This package does not.
+- Treat names as untrusted text.
+- Use a key that can only read. Which role gives that is not confirmed yet, and the package cannot see what else a key allows.
+- TLS is always verified. For a self-signed certificate, pass its authority in `CA`.
+
+## When something is wrong
+
+There is one attempt and no retry loop. The next attempt comes only when someone asks, after the wait below.
+
+| Answer | Effect | Wait |
+| --- | --- | --- |
+| 401, 403 | Everything is forgotten at once | 5 minutes |
+| 429 | Earlier evidence stays until it expires | As `Retry-After` says, from 1 minute to 1 hour |
+| 5xx, other codes, TLS, redirect, no answer | The same | 10 seconds, doubling up to 10 minutes |
+| Changed path or envelope, too much data | The same. Nothing is guessed. | The same |
+| Changed or unknown entry, or a field given twice | The entry is skipped. The list counts as incomplete, so a missing client proves nothing. | None |
+
+Only the documented spelling of a field counts. Errors are fixed text without names, addresses, keys or server responses.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| Clients | Read at most once a minute, only when someone asks |
+| Networks and devices | Read at most every 10 minutes |
+| One refresh | 90 requests, 10 seconds, 4 MB for each answer |
+| Entries | 5,000 clients, 50 networks, 1,000 devices |
+| Evidence, also of missing clients | 14 minutes, in memory only |
+
+If the clock is set back, everything is forgotten, because its age is then unknown. `Close` stops a running request and forgets everything.
+
+## Checks
+
+```sh
+go mod verify
+go vet ./...
+go test -race -count=1 ./...
+```
+
+The tests use invented data and a controller in memory. They open no network connection. Identities are checked against the [read API contract](../../contracts/api/README.md).
+
+Hosted CI does not run this module yet, because its module list is in `.github/workflows/ci.yml`.
+
+## Not covered yet
+
+- The official reference for endpoints, fields and the meaning of `name`
+- The role that makes a key read-only
+- The rate limit of a local controller, and whether it sends `Retry-After`
+- A real controller, its certificate and its speed
