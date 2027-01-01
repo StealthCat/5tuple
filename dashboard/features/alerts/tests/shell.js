@@ -47,7 +47,7 @@ module.exports = async ({ browser, contrast, only, update, shots }) => {
   const tests = {
     'navigation, title, address and range controls': async open => {
       const t = await open({ page: 'overview' }), p = t.p; await p.waitForSelector('#overview .ov-page'); await p.waitForSelector('.controls:not([hidden])'); assert.equal(t.count('GET /api/alerts'), 0); // asked only when shown
-      assert.deepEqual(await p.locator('.fw-nav a').allInnerTexts(), ['Overview', 'Investigate', 'Devices', 'Networks', 'Alerts', 'Collector']); await t.go('alerts'); await p.waitForSelector('.al-row');
+      assert.deepEqual(await p.locator('.fw-nav a').allInnerTexts(), ['Overview', 'Investigate', 'Devices', 'Networks', 'Conversations', 'Alerts', 'Collector']); await t.go('alerts'); await p.waitForSelector('.al-row');
       assert.deepEqual([await p.title(), await p.innerText('h1'), await t.focus(), await p.locator('.fw-nav [aria-current=page]').innerText()], ['Alerts · 5Tuple', 'Alerts', 'title', 'Alerts']);
       assert.equal(new URL(p.url()).hash, '#page=alerts&minutes=1440&zone=UTC'); assert.equal(await p.getByRole('link', { name: '5Tuple', exact: true }).count(), 1); assert.equal(await p.getByRole('link', { name: 'Account' }).count(), 1);
       await p.keyboard.press('Alt+Shift+T'); await p.selectOption('#preset', '15'); await p.click('#picker [type=submit]'); await t.says(/1 alert\b[\s\S]*1 open alert is outside this time range|0 alerts|alerts/); assert.match(p.url(), /minutes=15/);
@@ -153,7 +153,7 @@ module.exports = async ({ browser, contrast, only, update, shots }) => {
       const t = await open(); for (const width of [320, 355, 360, 390, 660, 768, 801, 960, 961, 1024, 1100, 1280, 1440]) {
         await t.p.setViewportSize({ width, height: 800 }); await t.fits(String(width)); const boxes = await t.p.locator('.fw-header :is(a, button):visible').evaluateAll(n => n.map(x => { const r = x.getBoundingClientRect(); return [x.textContent.trim() || x.ariaLabel, r.left, r.top, r.right, r.bottom, r.height]; }));
         for (const [i, a] of boxes.entries()) { assert.ok(a[5] >= 24, a[0]); for (const b of boxes.slice(i + 1)) assert.ok(a[3] <= b[1] + .5 || b[3] <= a[1] + .5 || a[4] <= b[2] + .5 || b[4] <= a[2] + .5, width + ': ' + a[0] + ' over ' + b[0]); }
-        if (width > 960) assert.equal(new Set(boxes.filter(b => /^(Overview|Investigate|Devices|Networks|Alerts|Collector)$/.test(b[0])).map(b => Math.round(b[2]))).size, 1, 'one line at ' + width);
+        if (width > 960) assert.equal(new Set(boxes.filter(b => /^(Overview|Investigate|Devices|Networks|Conversations|Alerts|Collector)$/.test(b[0])).map(b => Math.round(b[2]))).size, 1, 'one line at ' + width);
       }
     },
     'all four themes: text contrast of the page, its dialogs and the off state': async open => {

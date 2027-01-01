@@ -46,8 +46,29 @@ check('exact numbers, unreported is not zero', async () => {
 });
 check('keyboard, focus and a private hand-over', async () => {
   const p = await open(), b = p.getByRole('button', { name: 'Clients → Servers', exact: true });
-  await b.focus(); await p.keyboard.press('Enter'); await p.keyboard.press('Escape'); assert.ok(await b.evaluate(n => n === document.activeElement));
-  await p.keyboard.press('Enter'); await click(p, 'Open in flow list');
+  // The dialog closes before its queued close handler restores focus. Let that
+  // handler run before checking focus or replacing the opener with the VLAN view.
+  async function dismiss(action) {
+    const signal = await p.evaluateHandle(() => {
+      const dialog = document.querySelector('dialog[open]');
+      const controller = new AbortController();
+      const state = { controller, closed: false };
+      dialog.addEventListener('close', () => { state.closed = true; }, { once: true, signal: controller.signal });
+      return state;
+    });
+    try {
+      await action();
+      await p.waitForFunction(state => state.closed, signal, { timeout: 3000 });
+    } finally {
+      await signal.evaluate(state => state.controller.abort());
+      await signal.dispose();
+    }
+  }
+  await b.focus(); await p.keyboard.press('Enter');
+  await dismiss(() => p.keyboard.press('Escape'));
+  assert.ok(await b.evaluate(n => n === document.activeElement));
+  await p.keyboard.press('Enter');
+  await dismiss(() => click(p, 'Open in flow list'));
   const o = await p.evaluate(() => ({ opened, kept: JSON.stringify([location.href, document.title, history.state, { ...localStorage }, { ...sessionStorage }]) }));
   assert.deepEqual(o.opened.filter, { src_addr: ['192.0.2.0/24', '2001:db8:10::/48'], dst_addr: ['198.51.100.0/24', '2001:db8:20::/64'] });
   assert.equal(o.opened.source, null); assert.match(o.opened.reason, /^Shows more than the chosen networks\./);
@@ -223,6 +244,7 @@ check('live shell: navigation, hand-over, Back, and sign-out on another page', a
   const nav = name => p.locator('.fw-nav').getByRole('link', { name, exact: true }).click(), end = Date.parse(M.response.range.to_utc) / 60000;
   const clean = async () => assert.doesNotMatch(await p.evaluate(() => JSON.stringify([location.href, document.title, history.state, { ...localStorage }, { ...sessionStorage }])), /192\.0|2001:|198\.51|Clients/);
   await p.goto(origin + '/shell/live.html#page=networks&minutes=60&zone=UTC&end=' + end); await p.getByText('No networks listed yet').waitFor();
+  assert.deepEqual(await p.locator('.fw-nav a').allInnerTexts(), ['Overview', 'Investigate', 'Devices', 'Networks', 'Conversations', 'Alerts', 'Collector']);
   assert.equal(await p.innerText('h1'), 'Networks'); assert.equal(await p.locator('.fw-nav [aria-current]').innerText(), 'Networks'); assert.deepEqual(bodies.at(-1).range, M.response.range);
   await click(p, 'List networks'); await p.fill('#nw-list', M.text); await click(p, 'Use this list'); await p.getByText('What crossed a boundary').waitFor();
   for (const width of [1280, 768, 390, 320]) { await p.setViewportSize({ width, height: 900 }); await fits(p); if (width === 1280) await shot(p, 'live'); }
