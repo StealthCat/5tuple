@@ -7,9 +7,35 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 const maxRecord = 1024
+
+// Match services/writer records.markers. The name alone records withdrawal.
+// A fallback rename can leave an enabled record inside the marker itself.
+var withdrawalMarker = regexp.MustCompile(`^withdrawn-[1-9][0-9]{12}$`)
+
+func clearOfWithdrawals(ctx context.Context, dir string) bool {
+	d, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer d.Close()
+	// Bound memory and require a complete listing, even on the final check.
+	for ctx.Err() == nil {
+		names, err := d.Readdirnames(64)
+		for _, name := range names {
+			if withdrawalMarker.MatchString(name) {
+				return false
+			}
+		}
+		if err != nil {
+			return err == io.EOF
+		}
+	}
+	return false
+}
 
 // RecordRevision reads the local withdrawal record, independently of ClickHouse.
 // Keep only the directory name. A cached descriptor would miss atomic replacements.
@@ -37,7 +63,7 @@ func RecordRevision(dir string) DetailRevision {
 			return 0, unavailable
 		}
 		rev, err := grantRevision(data)
-		if err != nil {
+		if err != nil || !clearOfWithdrawals(ctx, dir) {
 			return 0, unavailable
 		}
 		after, err := os.Lstat(path)
