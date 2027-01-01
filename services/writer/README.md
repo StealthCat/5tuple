@@ -10,13 +10,16 @@ It is not connected to anything yet. The collector does not produce flow v1, and
 
 1. `FLOWWATCH_FLOW_OUTPUT=on` and `FLOWWATCH_DETAIL_STORAGE=on`. Otherwise it exits without contacting the database.
 2. Someone ran `enable` with all three limits.
-3. `maintain` finished a run in the last 5 minutes.
+3. The [detail record](../../storage/clickhouse/README.md#the-detail-record) permits exactly the policy that the database has.
+4. `maintain` finished a run in the last 5 minutes.
 
-The last two are checked again before every batch.
+The last three are checked again before every batch.
 
 ## Use
 
 Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` and `FLOWWATCH_CLICKHOUSE_PASSWORD_FILE`. The URL must use `https` unless it is loopback. Run each command as a user with the [matching role](../../storage/clickhouse/README.md#accounts).
+
+`FLOWWATCH_DETAIL_RECORD` is the absolute path of the directory with the [detail record](../../storage/clickhouse/README.md#the-detail-record). `enable` and `disable` must be able to write there, `write` and `maintain` only read. Without it, `enable` and `write` refuse, and `disable` still deletes but fails.
 
 | Command | Role | What it does |
 |---|---|---|
@@ -26,10 +29,28 @@ Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` 
 | `maintain` | maintenance | Deletes expired data and updates totals every 10 seconds. Run exactly one |
 | `write` | writer | Stores flow v1 JSON Lines from standard input, or from the collector with [`-socket PATH`](#socket) |
 | `reconcile` | maintenance | Compares totals between tiers; exits 1 if they differ. Stop the writer and run `maintain -once` first |
-| `disable` | policy | Hides all data at once, then deletes it. Repeat it if it fails |
+| `disable` | policy | Blocks all use at once, [also while the database is away](#withdrawal-during-an-outage), then deletes the data. Repeat it if it fails |
 | `size` | none | [Estimates disk space](../../storage/clickhouse/README.md#sizing) |
 
 Turning storage on starts empty and refuses anything observed earlier, so old data cannot be replayed. Keep `maintain` running after `disable`: it also deletes a batch that was still on its way.
+
+## Withdrawal during an outage
+
+`disable` first records the withdrawal outside the database. If it then fails, detail is already blocked and stays blocked, through any restart of the database and the programs:
+
+1. The writer drops what it holds and exits within a few seconds.
+2. Once the database is back, `maintain` deletes everything, without waiting for anyone. Until then it prints an error on every run. It reports `"detail_record":"withdrawn"`, and `"withdrawal_overdue":true` if the deletion fails for more than 24 hours.
+3. Run `disable` again. That turns the policy in the database off too, and ends the withdrawal.
+
+**If the record cannot be written**, for example on a full or read-only disk, `disable` removes it instead. That blocks as well, but maintenance does not delete early, so repeat `disable`. If removing fails too and the database is away, nothing blocks: the error says `DETAIL IS NOT BLOCKED`. Stop the API, the writer and the collector then.
+
+Nothing turns detail on again except `enable`, which finishes an open withdrawal first and starts empty.
+
+**Changing the limits** blocks in the same way until the database has confirmed the change. If `enable` fails, run it again. The data is kept, and its old limits apply until then.
+
+**Record missing, damaged or for another policy**, for example with an old copy of the database: detail is blocked. Data still expires on time, but is not deleted early, because nothing says that it was withdrawn. `maintain` reports it. Nothing proves that it was not withdrawn either, so `enable` deletes it before it starts again.
+
+`gateway -remove` is not covered: if it fails, the totals of that exporter stay readable until it is repeated.
 
 ## When things go wrong
 
@@ -140,11 +161,13 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Changing limits | Without any maintenance run, 24 → 2 → 24 hours hides a three-hour-old event at once and for good, and 30 → 3 → 30 days does the same to totals. New events for the expired hour are refused |
 | Deadlines | The database and the program agree for 10 random policy histories and every hour or day in range |
 | Expiry by the database alone | TTL deletes the row without maintenance |
+| Withdrawal during an outage | With the database stopped, `disable` fails and blocks. After the database and the programs return, the writer refuses, maintenance deletes everything, and only `enable` permits again, from empty. Before this change, both the old and a new event were readable |
+| Detail record | A missing, damaged, repeated-field, linked or contradicting record, or one for another policy, permits nothing. A change interrupted before or after the database has it blocks and keeps the data. An old copy of the database stays blocked. A withdrawal during `enable` wins |
 | Withdrawal | Reads stop, a batch landing afterwards is deleted, and old events are refused after turning storage on again |
 | Files | Gone from disk about 60 seconds after deletion |
 | Database killed during writing | All 20,000 events stored and counted once after a restart |
 | Disk full | Events refused, retried and counted as dropped; totals and deletion still work; writing resumes when space returns |
-| Migrations | Same schema and grants after stopping behind each of 59 statements and running again |
+| Migrations | Same schema and grants after stopping behind each of 62 statements and running again |
 | Access | Each role is denied everything outside its job |
 | Logs | A marker address is in no log or text file, even after a failing query that names it |
 | Size and speed | 57 bytes per event; about 12,000 events per second for one writer; 2.4 seconds to check and total 500,000 events, 22 to 28 seconds for 4 million |

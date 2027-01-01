@@ -144,8 +144,11 @@ func setGateway(ctx context.Context, db *client, id string, verified bool, now t
 		params{"revision": revision, "id": uuid(id), "verified": verified})
 }
 
+// activityTables are all tables that describe traffic.
+var activityTables = []string{"incoming", "checking", "events", "conflicts", "hourly", "daily", "hours"}
+
 func purge(ctx context.Context, db *client) error {
-	for _, table := range []string{"incoming", "checking", "events", "conflicts", "hourly", "daily", "hours"} {
+	for _, table := range activityTables {
 		if err := db.exec(ctx, "TRUNCATE TABLE flowwatch."+table, nil); err != nil {
 			return err
 		}

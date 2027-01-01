@@ -40,7 +40,7 @@ func TestDiscardedEventsAreReleased(t *testing.T) {
 			{"all", []bool{true, true}, nil},
 		} {
 			for _, sent := range []bool{false, true} { // an earlier try may have stored them
-				w, err := newWriter(nil)
+				w, err := newWriter(nil, anyPolicy{})
 				if err != nil {
 					t.Fatal(err)
 				}

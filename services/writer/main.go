@@ -97,6 +97,17 @@ func run(ctx context.Context, args []string) error {
 		s.policy = p
 		return s.print(os.Stdout)
 	}
+	d := recordsFromEnv()
+	switch args[0] { // these block detail before they need the database
+	case "enable":
+		return d.enable(ctx, clientFromEnv, p, time.Now())
+	case "disable":
+		return d.disable(ctx, clientFromEnv, time.Now())
+	case "write":
+		if _, err := d.permits(); err != nil {
+			return err
+		}
+	}
 	db, err := clientFromEnv()
 	if err != nil {
 		return err
@@ -110,14 +121,10 @@ func run(ctx context.Context, args []string) error {
 		applied, err := migrate(ctx, db, migrations)
 		report("migrated", applied)
 		return err
-	case "enable":
-		return enable(ctx, db, p, time.Now())
 	case "gateway":
 		return setGateway(ctx, db, verify+remove, verify != "", time.Now())
-	case "disable":
-		return disable(ctx, db, time.Now())
 	case "reconcile":
-		compared, bad, err := newMaintainer(db).reconcile(ctx)
+		compared, bad, err := newMaintainer(db, d).reconcile(ctx)
 		if err != nil {
 			return err
 		}
@@ -127,9 +134,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	case "maintain":
-		return maintainLoop(ctx, newMaintainer(db), once)
+		return maintainLoop(ctx, newMaintainer(db, d), once)
 	}
-	return write(ctx, db, block, path)
+	return write(ctx, db, d, block, path)
 }
 
 func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
@@ -137,7 +144,7 @@ func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
 		attempt, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		r, err := m.run(attempt)
 		cancel()
-		if once || err != nil || r != (maintenanceResult{}) && !r.Purged {
+		if once || err != nil || r != (maintenanceResult{}) && (!r.Purged || r.Record != "") {
 			report("maintenance", r)
 		}
 		if once {
@@ -155,8 +162,8 @@ func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
 }
 
 // write stores rows from standard input, or from the socket if path is set.
-func write(ctx context.Context, db *client, block bool, path string) error {
-	w, err := newWriter(db)
+func write(ctx context.Context, db *client, d detailRecord, block bool, path string) error {
+	w, err := newWriter(db, d)
 	if err != nil {
 		return err
 	}
