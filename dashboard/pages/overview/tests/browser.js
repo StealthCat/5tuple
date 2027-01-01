@@ -347,10 +347,10 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       t.api.down = false; await t.page.clock.runFor(16000); await t.settled(); assert.ok(await t.page.isVisible('.controls')); assert.match(await t.lead(), /Nothing unusual/);
     }],
     ['live shell: drill-down and Back keep filter, range and other history keys', async open => {
-      const t = await open({ url: LIVE }), p = t.page, state = () => p.evaluate(() => history.state);
+      const t = await open({ url: LIVE, edit: (op, body, ask) => op === 'flows/query' ? { status: 503, data: { error: 'unavailable' } } : ask() }), p = t.page, state = () => p.evaluate(() => history.state);
       await p.evaluate(() => history.replaceState({ ...history.state, other: 7 }, ''));
       await p.click('.ov-item:has-text("192.0.2.14")'); await t.settled(); assert.equal((await state()).other, 7);
-      const target = await p.getAttribute('#drill', 'href'); await p.click('#drill'); await until(async () => /not connected yet/.test(await t.text()), 'other page');
+      const target = await p.getAttribute('#drill', 'href'); await p.click('#drill'); await p.waitForSelector('#flows .flow-message button');
       assert.ok(p.url().endsWith(target)); assert.doesNotMatch(p.url() + JSON.stringify(await state()), /192\.0/);
       const n = t.api.calls.length; await t.pass(2); assert.equal(t.api.calls.length, n, 'other pages ask nothing');
       await p.goBack(); await t.settled(); assert.match(await t.text('.top'), /192\.0\.2\.14 ✕/); assert.match(await t.text('#period'), /Paused.*13:00–14:00/); assert.equal((await state()).other, 7);
