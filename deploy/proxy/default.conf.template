@@ -1,0 +1,39 @@
+# No access log, and no error log: both hold client addresses.
+access_log off;
+error_log /dev/null emerg;
+
+server {
+    listen 8443 ssl;
+    server_tokens off;
+    ssl_certificate /run/secrets/ui_cert;
+    ssl_certificate_key /run/secrets/ui_key;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    absolute_redirect off;
+    client_max_body_size 64k;
+    root /srv;
+
+    add_header Cache-Control no-store always;
+    add_header Content-Security-Policy "connect-src ${FLOWWATCH_ORIGIN}/api/; frame-ancestors 'none'" always;
+    add_header Referrer-Policy no-referrer always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+
+    location = / { return 302 /shell/live.html; }
+    # The simulated account page is not in this image. Older links to it lead to the real one.
+    location = /account/index.html { return 302 /account/live/index.html; }
+    location = /account/ { return 302 /account/live/index.html; }
+    location / { limit_except GET { deny all; } }
+
+    location /api/ {
+        proxy_pass https://${API_ADDRESS}:8443;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /run/secrets/api_ca;
+        proxy_ssl_name api;
+        proxy_ssl_protocols TLSv1.3;
+        proxy_set_header Host $http_host;
+        # Replaces whatever the client sent. The API trusts only this proxy's address.
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 35s;
+    }
+}

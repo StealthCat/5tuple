@@ -1,0 +1,116 @@
+# Private live monitoring, summaries only. See README.md.
+# Nothing in this file can produce, carry or store flow details. That needs compose.detail.yaml as well.
+name: flowwatch-private
+
+x-safe: &safe
+  pull_policy: never # images are built here, see README.md
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: unless-stopped
+  pids_limit: 64
+  mem_limit: 256m
+  cpus: 1
+  logging: {driver: json-file, options: {max-size: "5m", max-file: "3"}}
+
+services:
+  preflight: # refuses incomplete or unsafe settings; everything else waits for it
+    <<: *safe
+    image: flowwatch-private/preflight:${FLOWWATCH_TAG:-local}
+    build: {context: .., dockerfile: deploy/Dockerfile, target: preflight}
+    restart: "no"
+    network_mode: none
+    environment:
+      UI_BIND: ${FLOWWATCH_UI_BIND:?Set the private address of the web page}
+      UI_PORT: ${FLOWWATCH_UI_PORT:-8443}
+      ORIGIN: ${FLOWWATCH_ORIGIN:?Set the https address that people open}
+      SOURCE: ${FLOWWATCH_SOURCE:?Set the random source alias}
+      RETAIN: ${FLOWWATCH_SUMMARY_RETENTION:?Set how long to keep summaries}
+
+  history: # stores summary windows; no network
+    <<: *safe
+    image: flowwatch-private/history:${FLOWWATCH_TAG:-local}
+    build: {context: .., dockerfile: deploy/Dockerfile, target: history}
+    network_mode: none
+    command: [-source, "${FLOWWATCH_SOURCE:?}", -retain, "${FLOWWATCH_SUMMARY_RETENTION:?}"]
+    volumes: ["history:/var/lib/flowwatch", "summary-pipe:/run/summary"]
+    healthcheck:
+      test: [CMD, /flowwatch-relay, check-pipe, /run/summary/pipe, /flowwatch-history, check, -db, /var/lib/flowwatch/history.db]
+      interval: 15s
+      start_period: 20s
+      start_interval: 500ms
+    depends_on: {preflight: {condition: service_completed_successfully}}
+
+  collector: # receives IPFIX on the host's network and passes summary windows on through the relay
+    <<: *safe
+    image: flowwatch-private/collector:${FLOWWATCH_TAG:-local}
+    build: {context: .., dockerfile: deploy/Dockerfile, target: collector}
+    network_mode: host
+    environment:
+      FLOWWATCH_BIND: ${FLOWWATCH_BIND:?Set the collector host private IPv4}
+      FLOWWATCH_EXPORTER: ${FLOWWATCH_EXPORTER:?Set the gateway source IPv4}
+      FLOWWATCH_INTERVAL: ${FLOWWATCH_INTERVAL:?Set the summary interval (for example 60s)}
+    volumes: ["summary-pipe:/run/summary"]
+    depends_on: {history: {condition: service_healthy}}
+
+  api: # private read API; only the proxy may connect
+    <<: *safe
+    image: flowwatch-private/api:${FLOWWATCH_TAG:-local}
+    build: {context: .., dockerfile: deploy/Dockerfile, target: api}
+    networks: {api: {ipv4_address: "${FLOWWATCH_API_NET:-172.31.26}.3"}}
+    command:
+      - -listen=${FLOWWATCH_API_NET:-172.31.26}.3:8443
+      - -proxy=${FLOWWATCH_API_NET:-172.31.26}.2
+      - -origin=${FLOWWATCH_ORIGIN:?}
+      - -cert=/run/secrets/api_cert
+      - -key=/run/secrets/api_key
+      - -accounts=/var/lib/accounts/accounts.json
+      - -history=/var/lib/flowwatch/history.db
+      - -source=${FLOWWATCH_SOURCE:?}
+      - -summary-retention=${FLOWWATCH_SUMMARY_RETENTION:?}
+    volumes: ["history:/var/lib/flowwatch:ro", "accounts:/var/lib/accounts"]
+    secrets: [api_cert, api_key]
+    depends_on: {history: {condition: service_healthy}}
+
+  proxy: # the only published port; serves the pages and /api/
+    <<: *safe
+    image: flowwatch-private/proxy:${FLOWWATCH_TAG:-local}
+    build: {context: .., dockerfile: deploy/Dockerfile, target: proxy}
+    environment:
+      FLOWWATCH_ORIGIN: ${FLOWWATCH_ORIGIN:?}
+      API_ADDRESS: ${FLOWWATCH_API_NET:-172.31.26}.3
+    networks: {front: {}, api: {ipv4_address: "${FLOWWATCH_API_NET:-172.31.26}.2"}}
+    ports: ["${FLOWWATCH_UI_BIND:?}:${FLOWWATCH_UI_PORT:-8443}:8443"]
+    secrets: [ui_cert, ui_key, api_ca]
+    tmpfs: ["/tmp:size=16m", "/etc/nginx/conf.d:size=1m,uid=65530,mode=0700"]
+    healthcheck: # the API refuses everyone but the proxy, so it is checked through here; signed out means 401
+      test: [CMD-SHELL, 'test "$$(curl -sk -m 4 -o /dev/null -w "%{http_code}" --connect-to ::127.0.0.1:8443 "$$FLOWWATCH_ORIGIN/api/v1/status")" = 401']
+      interval: 15s
+      start_period: 20s
+      start_interval: 500ms
+    depends_on: {api: {condition: service_started}}
+
+  accounts: # docker compose run --rm accounts bootstrap ...
+    <<: *safe
+    profiles: [tools]
+    restart: "no"
+    image: flowwatch-private/api:${FLOWWATCH_TAG:-local}
+    network_mode: none
+    entrypoint: [/flowwatch-accounts]
+    volumes: ["accounts:/var/lib/accounts"]
+
+networks:
+  front: {}
+  api: {internal: true, ipam: {config: [{subnet: "${FLOWWATCH_API_NET:-172.31.26}.0/29"}]}}
+
+volumes:
+  history: {}
+  accounts: {}
+  summary-pipe: {driver_opts: {type: tmpfs, device: tmpfs, o: "size=1m,uid=65531,gid=65532,mode=0750"}}
+
+secrets: # made by secrets.sh, each readable by one service only
+  ui_cert: {file: "${FLOWWATCH_SECRETS:?Set the absolute path of the secrets directory}/ui_cert"}
+  ui_key: {file: "${FLOWWATCH_SECRETS:?}/ui_key"}
+  api_ca: {file: "${FLOWWATCH_SECRETS:?}/api_ca"}
+  api_cert: {file: "${FLOWWATCH_SECRETS:?}/api_cert"}
+  api_key: {file: "${FLOWWATCH_SECRETS:?}/api_key"}

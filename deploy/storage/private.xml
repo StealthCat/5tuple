@@ -1,0 +1,18 @@
+<clickhouse>
+    <listen_host replace="1">0.0.0.0</listen_host>
+    <!-- HTTPS only. No native, plain HTTP, MySQL, PostgreSQL or replication port. -->
+    <http_port remove="1"/>
+    <tcp_port remove="1"/>
+    <mysql_port remove="1"/>
+    <postgresql_port remove="1"/>
+    <interserver_http_port remove="1"/>
+    <https_port>8443</https_port>
+    <openSSL>
+        <server>
+            <certificateFile>/run/secrets/store_cert</certificateFile>
+            <privateKeyFile>/run/secrets/store_key</privateKeyFile>
+            <dhParamsFile remove="1"/>
+            <verificationMode>none</verificationMode>
+        </server>
+    </openSSL>
+</clickhouse>
