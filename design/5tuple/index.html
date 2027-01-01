@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<title>5Tuple · Dark theme comparison</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="navy.css">
+<link rel="stylesheet" href="oxblood.css">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    color-scheme: dark;
+    margin: auto;
+    max-width: 1660px;
+    padding: clamp(12px, 2.4vw, 40px);
+    font: 16px/1.45 "Segoe UI", system-ui, sans-serif;
+    color: #f5f6f8;
+    background: #101115;
+  }
+  header, h1, fieldset, footer { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; }
+  header, footer { justify-content: space-between; }
+  header { margin-bottom: 28px; }
+  h1, h2, fieldset, p, dl, dd { margin: 0; }
+  h1 { font-size: 2rem; line-height: 1; letter-spacing: -.05em; gap: 9px; }
+  h1 span { color: #c5c8d0; font-size: 1rem; font-weight: 400; letter-spacing: 0; margin-inline-start: 12px; }
+  fieldset { border: 0; padding: 0; gap: 6px; }
+  label { display: flex; align-items: center; gap: 7px; padding: 10px; border-radius: 10px; cursor: pointer; }
+  input { accent-color: #95f2da; width: 17px; height: 17px; margin: 0; }
+  label:has(:checked) { background: #303238; }
+  label:has(:focus-visible), a:focus-visible { outline: 3px solid #ffdd8a; outline-offset: 3px; }
+  body:has(#blue:checked) [data-study="oxblood"], body:has(#red:checked) [data-study="navy"] { display: none; }
+  section {
+    display: grid;
+    grid-template-columns: minmax(225px, 1.2fr) 3.47fr 1fr;
+    gap: clamp(18px, 2.2vw, 36px);
+    align-items: center;
+    background: var(--fw-page);
+    color: var(--fw-text);
+    border: 1px solid var(--fw-rule);
+    border-radius: 22px;
+    margin-bottom: 22px;
+    padding: clamp(18px, 2.4vw, 40px);
+  }
+  .eyebrow { color: var(--fw-action); text-transform: uppercase; font-size: .8rem; font-weight: 700; letter-spacing: .15em; }
+  h2 { font-size: clamp(2rem, 3vw, 3.25rem); line-height: 1.15; letter-spacing: -.05em; margin-block: 6px 14px; }
+  .description p { font-size: clamp(1rem, 1.15vw, 1.2rem); color: var(--fw-text-2); max-width: 36ch; }
+  dl { margin-top: 25px; max-width: 255px; }
+  dl div, dt { display: flex; align-items: center; gap: 10px; }
+  dl div { justify-content: space-between; padding-block: 5px; }
+  dt::before {
+    content: ""; width: 32px; height: 19px; background: var(--sample);
+    border: 1px solid var(--fw-control); border-radius: 5px;
+  }
+  dd { font: .9rem Consolas, monospace; color: var(--fw-text-2); }
+  a { display: block; border: 1px solid var(--fw-rule); border-radius: 14px; overflow: hidden; }
+  a:hover { border-color: var(--fw-action); }
+  a img { display: block; width: 100%; height: auto; }
+  footer { font-size: .92rem; color: #ced1d9; }
+  @media (max-width: 980px) {
+    section { grid-template-columns: 3.47fr 1fr; }
+    .description { grid-column: 1 / -1; }
+    .description p { max-width: 60ch; }
+    dl { display: flex; flex-wrap: wrap; gap: 8px 24px; max-width: none; margin-top: 12px; }
+    dl div { display: block; }
+    dd { margin-top: 3px; }
+  }
+  @media (max-width: 640px) {
+    section { grid-template-columns: 1fr; }
+    a:last-child { width: min(100%, 390px); justify-self: center; }
+    h1 span { margin: 0; }
+  }
+</style>
+</head>
+<body>
+  <header>
+    <h1><img src="mark.svg" width="44" height="44" alt="">5Tuple <span>See every flow</span></h1>
+    <fieldset aria-label="Show themes">
+      <label><input type="radio" name="view" checked>Both</label>
+      <label><input type="radio" id="blue" name="view">Navy</label>
+      <label><input type="radio" id="red" name="view">Oxblood</label>
+    </fieldset>
+  </header>
+  <main>
+    <section data-study="navy" aria-labelledby="navy-title">
+      <div class="description">
+        <div class="eyebrow">A · Dark blue</div>
+        <h2 id="navy-title">Navy</h2>
+        <p>Blue traces show activity. Violet marks the average. Warm colors draw attention to missing or invalid data.</p>
+        <dl>
+          <div style="--sample: var(--fw-page)"><dt>Page</dt><dd>#081327</dd></div>
+          <div style="--sample: var(--fw-panel)"><dt>Panel</dt><dd>#10223E</dd></div>
+          <div style="--sample: var(--fw-observed)"><dt>Traffic</dt><dd>#61B1FF</dd></div>
+          <div style="--sample: var(--fw-prior)"><dt>Average</dt><dd>#C8A7FF</dd></div>
+          <div style="--sample: var(--fw-warn)"><dt>Gap</dt><dd>#FFDA91</dd></div>
+        </dl>
+      </div>
+      <a href="navy-desktop.png"><img src="navy-desktop.png" width="1280" height="832" alt="Navy desktop. The chart shows 9,324 synthetic records, a stretch of zero activity and two hatched gaps."></a>
+      <a href="navy-mobile.png"><img src="navy-mobile.png" width="390" height="880" alt="Navy phone. The selected gap reads five minutes without a usable window."></a>
+    </section>
+    <section data-study="oxblood" aria-labelledby="oxblood-title">
+      <div class="description">
+        <div class="eyebrow">B · Dark red</div>
+        <h2 id="oxblood-title">Oxblood</h2>
+        <p>A deep red header frames charcoal panels. The coral trace stands out against a pale blue average.</p>
+        <dl>
+          <div style="--sample: var(--fw-page)"><dt>Page</dt><dd>#180E14</dd></div>
+          <div style="--sample: var(--fw-panel)"><dt>Panel</dt><dd>#251D24</dd></div>
+          <div style="--sample: var(--fw-observed)"><dt>Traffic</dt><dd>#FF737A</dd></div>
+          <div style="--sample: var(--fw-prior)"><dt>Average</dt><dd>#A4CFFE</dd></div>
+          <div style="--sample: var(--fw-warn)"><dt>Gap</dt><dd>#FFDA91</dd></div>
+        </dl>
+      </div>
+      <a href="oxblood-desktop.png"><img src="oxblood-desktop.png" width="1280" height="832" alt="Oxblood desktop. The chart shows 9,324 synthetic records, a stretch of zero activity and two hatched gaps."></a>
+      <a href="oxblood-mobile.png"><img src="oxblood-mobile.png" width="390" height="880" alt="Oxblood phone. The selected gap reads five minutes without a usable window."></a>
+    </section>
+  </main>
+  <footer><span>Offline viewer · Synthetic demo · Same 84 windows</span><span>Open any image at full size.</span></footer>
+</body>
+</html>
