@@ -22,10 +22,13 @@ const usage = `usage:
   flowwatch-history report -db FILE -source ID [-last DURATION]
   flowwatch-history expire -db FILE [-lead DURATION]
   flowwatch-history check -db FILE [-margin DURATION]
+  flowwatch-history withdraw -db FILE -until TIME
 
 ingest stores windows until its input ends. report prints totals, gaps and freshness as JSON.
 expire deletes data that is past its retention, or will be within the lead. ingest does this every minute.
-check fails if anything in the file is past its retention, or will be within the margin.`
+check fails if anything in the file is past its retention, or will be within the margin.
+withdraw deletes everything that ended by TIME and keeps it out. Use it only on a fresh restored copy
+that nothing else uses. It cannot check that.`
 
 func ingest(ctx context.Context, args []string, in io.Reader) error {
 	f := flag.NewFlagSet("ingest", flag.ExitOnError)
@@ -164,6 +167,26 @@ func check(ctx context.Context, args []string) error {
 	return nil
 }
 
+func withdraw(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("withdraw", flag.ExitOnError)
+	db := f.String("db", "", "history file: a fresh restored copy that nothing else uses, which is not checked")
+	until := f.String("until", "", "delete windows that ended at or before this time, such as 2026-12-01T12:00:00Z; not in the future")
+	f.Parse(args)
+	if f.NArg() > 0 || *db == "" || *until == "" {
+		return errors.New(usage)
+	}
+	t, err := time.Parse(time.RFC3339Nano, *until)
+	if err != nil {
+		return errors.New("withdraw failed: -until must be a time such as 2026-12-01T12:00:00Z")
+	}
+	mark, n, err := summary.Withdraw(ctx, *db, t)
+	if err != nil {
+		return fmt.Errorf("withdraw failed: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "deleted=%d expired_until=%s\n", n, stamp(mark))
+	return nil
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -178,6 +201,8 @@ func main() {
 			err = expire(ctx, os.Args[2:])
 		case "check":
 			err = check(ctx, os.Args[2:])
+		case "withdraw":
+			err = withdraw(ctx, os.Args[2:])
 		}
 	}
 	if err != nil {

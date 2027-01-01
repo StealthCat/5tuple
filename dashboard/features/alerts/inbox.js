@@ -212,9 +212,9 @@ const AlertInbox = (() => {
       kids = kids.filter(Boolean);
       modal.replaceChildren(el('div', { className: 'fw-row fw-row--between' }, el('h2', { id: 'al-dialog-title' }, title), button(FlowUI.icon('close'), 'fw-button--icon', () => modal.close(), { 'aria-label': 'Close' })), ...kids);
       const key = opener.dataset.key;
-      FlowUI.openDialog(modal, opener);
       // A refresh replaces the opener while the dialog is open.
-      modal.addEventListener('close', () => { if (!opener.isConnected) [...body.querySelectorAll('[data-key]')].find(n => n.dataset.key === key)?.focus(); }, { once: true });
+      FlowUI.setFallback(modal, () => [...body.querySelectorAll('[data-key]')].find(n => n.dataset.key === key));
+      FlowUI.openDialog(modal, opener);
     }
     const up = control => modal.open && control.isConnected; // the dialog that asked is still the one on screen
     const field = (label, control) => el('div', { className: 'fw-field' }, el('label', { htmlFor: control.id }, label), control);

@@ -46,8 +46,10 @@ process.on('uncaughtException', () => fail('unexpected error')); // rejections t
     await choose(a, 'Decoding problems'); await choose(b, 'Decoding problems');
     await a.click('[data-key=acknowledge]'); await has(a, 'stays open until it recovers');
     await b.click('[data-key=acknowledge]'); await has(b, 'changed before your action'); await has(b, 'Acknowledged'); ok('the second of two administrators is told, and nothing is applied twice');
-    await a.selectOption('#al-snooze', '60'); await a.click('[data-key=snooze]'); await has(a, 'Snoozed until'); await a.click('[data-key=unsnooze]'); await has(a, 'Snooze ended'); ok('snooze and end snooze');
-    await a.click('[data-key$="a1"]'); await a.waitForFunction(() => /Would have opened 1 alert/.test(document.querySelector('#al-dialog').innerText));
+    await a.selectOption('#al-snooze', '60'); await a.click('[data-key=snooze]'); await has(a, 'Snoozed until'); await a.click('[data-key=unsnooze]'); await has(a, 'Snooze ended');
+    await a.waitForFunction(() => document.activeElement.dataset.key === 'heading'); ok('snooze and end snooze');
+    // By its whole key. Alert ids are random, and one that ends in a1 would come first.
+    await a.click(`[data-key="rule-${'0'.repeat(30)}a1"]`); await a.waitForFunction(() => /Would have opened 1 alert/.test(document.querySelector('#al-dialog').innerText));
     await a.selectOption('#al-limit', '0.05'); await a.selectOption('#al-hold', '0'); await a.waitForFunction(() => /Would have opened 2 alerts/.test(document.querySelector('#al-dialog').innerText));
     await a.click('#al-dialog .fw-button--primary'); await has(a, 'Limits changed'); ok('preview past data and change the limits');
     await a.click('[data-key=maintenance]'); await a.selectOption('#al-which', { label: 'Source 0002' }); await a.click('#al-dialog .fw-button--primary'); await has(a, 'Maintenance updated'); ok('maintenance');

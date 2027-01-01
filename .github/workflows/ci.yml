@@ -173,6 +173,14 @@ jobs:
               TestUnavailableSources TestCacheAndLimits TestNothingIsKeptTooLong
               TestOffByDefault TestReassignedDuringLookup TestExpiredDuringLookup
               TestDNSQueriesStayLocal TestSourcesMustBePrivate TestTechnitium
+          - module: integrations/unifi
+            required: >-
+              TestAccessLostDuringARefresh TestBadRequestIsNotRetried TestBudget TestPageSize
+              TestFailures TestDrift TestUnclearAnswersProveNothing TestDisabled TestConfigAndTLS
+              TestNothingLeaks TestConfigHidesTheKey TestNoPortIsEverClaimed TestRoaming
+              TestAddressReuse TestExpiry TestClockSetBack TestAbsenceIsNotClaimedForEarlier
+              TestNetworkLabelsKeepToTheirTime TestFailedRefreshExtendsNothing
+              TestEnrichWithTheRealResolver TestRandomHistories
           - module: services/writer
             required: >-
               TestDiscardedEventsAreReleased TestDeadlineStartsAtReceipt TestReceiptBeforeEnable

@@ -164,7 +164,8 @@ func TestCleanupExample(t *testing.T) {
 func TestNothingRunsWithoutLimits(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "history.db")
 	for _, args := range [][]string{{}, {"ingest"}, {"ingest", "-db", db, "-source", src}, {"ingest", "-db", db, "-retain", "24h"},
-		{"ingest", "-db", db, "-source", src, "-retain", "721h"}, {"report", "-db", db, "-source", src}, {"expire", "-db", db}, {"check", "-db", db}, {"check"}} {
+		{"ingest", "-db", db, "-source", src, "-retain", "721h"}, {"report", "-db", db, "-source", src}, {"expire", "-db", db}, {"check", "-db", db}, {"check"},
+		{"withdraw"}, {"withdraw", "-db", db}, {"withdraw", "-until", "2026-12-01T12:00:00Z"}, {"withdraw", "-db", db, "-until", "2026-12-01T12:00:00Z"}} {
 		c := command(args...)
 		var out bytes.Buffer
 		c.Stderr = &out
@@ -174,5 +175,97 @@ func TestNothingRunsWithoutLimits(t *testing.T) {
 	}
 	if _, err := os.Stat(db); err == nil {
 		t.Error("a refused command created a file")
+	}
+}
+
+// Kills withdraw at many points. Each time the copy is either as before or finished.
+func TestWithdrawKilled(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db := filepath.Join(dir, "history.db")
+	const total, old = 5000, 4000
+	end := time.Now().UTC().Truncate(time.Minute)
+	c := command("ingest", "-db", db, "-source", src, "-retain", "720h")
+	c.Stdin = strings.NewReader(rows(0, total, end))
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%s", out)
+	}
+	until := end.Add((old - 1 - total) * time.Minute).Format(time.RFC3339) // the last of the old windows
+	data, err := os.ReadFile(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := func(name string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	look := func(path string) (mark int64, n int) {
+		t.Helper()
+		d, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		if err := d.QueryRow("SELECT floor_ns, (SELECT count(*) FROM windows) FROM policy").Scan(&mark, &n); err != nil {
+			t.Fatal(err)
+		}
+		return mark, n
+	}
+	before, _ := look(db)
+	control := fresh("control.db")
+	began := time.Now()
+	out, err := command("withdraw", "-db", control, "-until", until).CombinedOutput()
+	took := time.Since(began)
+	if want := fmt.Sprintf("deleted=%d expired_until=%s\n", old, until); err != nil || string(out) != want {
+		t.Fatalf("%v %q, want %q", err, out, want)
+	}
+	after, _ := look(control)
+	partial := 0
+	const kills = 10
+	for i := range kills {
+		path := fresh(fmt.Sprintf("%d.db", i))
+		c := command("withdraw", "-db", path, "-until", until)
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(took * time.Duration(i+1) / kills)
+		c.Process.Kill()
+		c.Wait()
+		if j, err := os.Stat(path + "-journal"); err == nil && j.Size() > 0 {
+			partial++ // the next open has to repair the file
+		}
+		mark, n := look(path)
+		if !(mark == before && n == total) && !(mark == after && n == total-old) {
+			t.Errorf("kill %d: mark %d, %d windows", i, mark, n)
+		}
+		if out, err := command("withdraw", "-db", path, "-until", until).CombinedOutput(); err != nil {
+			t.Errorf("kill %d, second run: %s", i, out)
+		}
+		if mark, n := look(path); mark != after || n != total-old {
+			t.Errorf("kill %d, second run: %d windows", i, n)
+		}
+	}
+	t.Logf("%d of %d kills left a journal", partial, kills)
+}
+
+func TestWithdrawRefusesFuture(t *testing.T) {
+	t.Parallel()
+	db := filepath.Join(t.TempDir(), "history.db")
+	c := command("ingest", "-db", db, "-source", src, "-retain", "24h")
+	c.Stdin = strings.NewReader(rows(0, 10, time.Now().UTC()))
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("%s", out)
+	}
+	for until, want := range map[string]string{time.Now().Add(time.Hour).Format(time.RFC3339): "future", "2026-12-01": "such as", "1h": "such as"} {
+		if out, err := command("withdraw", "-db", db, "-until", until).CombinedOutput(); err == nil || !strings.Contains(string(out), want) {
+			t.Errorf("%s: %v %q", until, err, out)
+		}
+	}
+	if n := stored(t, db).Windows; n != 10 {
+		t.Errorf("%d windows left", n)
 	}
 }
