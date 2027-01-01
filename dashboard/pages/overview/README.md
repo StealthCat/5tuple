@@ -50,8 +50,9 @@ These are starting points, not proof of a fault. Equal sampling can't be proven 
 `read-api/decode.js` holds the rule for decoding problems, for this page and the collector page. It uses no DOM and no network.
 
 ```js
-FlowDecode.DEFAULTS            // { decodeShare: 0.05, decodeDatagrams: 100, decodeSeconds: 600, decodeWindows: 3 }
-FlowDecode.judge(rows, limits) // window rows, oldest first; to judge an earlier time, pass the rows up to it
+FlowDecode.DEFAULTS              // { decodeShare: 0.05, decodeDatagrams: 100, decodeSeconds: 600, decodeWindows: 3 }
+FlowDecode.judge(rows, limits)   // window rows, oldest first
+FlowDecode.history(rows, limits) // the same for every row, each judged with the rows up to it, in one pass
 // null                                   too little evidence
 // { inconsistent: true, from, to }       a row reports more problems than accepted datagrams
 // { share, sustained, templates, seconds, from, to, last }

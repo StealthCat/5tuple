@@ -284,6 +284,8 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       const t = await live(open), p = t.page; await go(p, 'overview'); await p.waitForSelector('#overview .ov-item');
       const lead = await t.text('.ov-lead'); assert.match(lead, /Nothing unusual at the end of this range/); assert.match(lead, /No limit was crossed between .*13:\d\d.* and .*14:00/); assert.match(lead, /Earlier, too many datagrams could not be decoded, the last by .*13:35/); assert.doesNotMatch(lead, /in this range/);
       await p.click('.ov-lead a'); await t.settled(); assert.match(await t.lead(), /Recovered after a decode problem/); assert.match(p.url(), /page=collector&minutes=60/);
+      // Eight good minutes are less than the rule asks.
+      const soon = await live(open, { name: 'recovered', hash: '#page=overview&minutes=43&zone=UTC&end=' + (fixtures.FROM / MIN + 43), ready: false }); await until(async () => /not confirmed as over/.test(await soon.text('.ov-lead')), 'unconfirmed'); assert.match(await soon.text('.ov-lead'), /the last by .*13:35.*not enough data since then/); assert.equal(await soon.page.locator('.ov-lead a').innerText(), 'Collection details');
       const calm = await live(open, { name: 'healthy' }); await go(calm.page, 'overview'); await calm.page.waitForSelector('#overview .ov-item'); assert.match(await calm.text('.ov-lead'), /Nothing unusual in this range/);
     }],
     ['live shell: layout holds on a phone', async open => {

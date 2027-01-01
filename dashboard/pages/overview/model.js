@@ -67,15 +67,13 @@ const OverviewModel = (() => {
     return { ratio: perSecond(now.data.totals) / perSecond(before.data.totals) };
   }
 
-  // A sustained decode problem that is over. The newest evidence is then fine, but not the whole range.
-  function earlier(rows, now, o) {
-    for (let i = rows.length - 1; i >= 0; i--) {
-      const c = rows[i].counts;
-      if (BigInt(c.invalid) + BigInt(c.missing_template) === 0n) continue;
-      const d = Decode.judge(rows.slice(0, i + 1), o);
-      if (d?.sustained) return { ended: d.last, from: now?.from ?? null, to: now?.to ?? null };
-    }
-    return {};
+  /* The last sustained decode problem before the newest judgement, or null. It is confirmed as over only by enough evidence from
+     after it. Silence, missing time and too little data confirm nothing. */
+  function earlier(history, o) {
+    const at = history.findLastIndex(d => d?.sustained);
+    if (at < 0) return null;
+    const ended = history[at].last;
+    return { ended, over: history.slice(at + 1).some(d => d && !d.inconsistent && d.from >= ended && d.share < o.decodeShare) };
   }
 
   /* What to look at, most urgent first. The first entry leads the page.
@@ -91,7 +89,7 @@ const OverviewModel = (() => {
       if (!(live && freshness.state === 'stale')) add('warn', 'range_unknown');
       return out;
     }
-    const d = Decode.judge(data.rows, o);
+    const history = Decode.history(data.rows, o), d = history.at(-1) ?? null, past = d?.sustained || d?.inconsistent ? null : earlier(history, o);
     // Evidence older than the newest window: nothing usable has arrived since, so it may or may not continue.
     if (d?.inconsistent) add('warn', 'inconsistent_counts', d);
     else if (d?.sustained) add('warn', d.templates ? 'missing_templates' : 'unreadable_input', { ...d, quiet: Date.parse(data.rows.at(-1).end_utc) > d.to });
@@ -102,7 +100,9 @@ const OverviewModel = (() => {
       const c = change(now, before, o);
       if (c.why === 'was_idle' || c.ratio && (c.ratio >= o.volumeRatio || c.ratio <= 1 / o.volumeRatio)) add('info', 'volume_changed', c);
     }
-    if (!out.length) add('good', 'nothing_unusual', earlier(data.rows, d, o));
+    // An all-clear needs newest evidence of its own. Otherwise say what is not known.
+    if (past && !(past.over && (d || out.length))) out.push({ level: 'warn', code: 'recovery_unknown', ended: past.ended });
+    if (!out.length) add('good', 'nothing_unusual', past ? { ended: past.ended, from: d.from, to: d.to } : {});
     return out;
   }
 

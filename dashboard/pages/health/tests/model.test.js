@@ -158,3 +158,31 @@ test('the overview speaks only for the newest evidence after a problem that is o
   assert.equal(look('stale')[0].code, 'data_stopped');
   assert.ok(look('warmup').some(f => f.code === 'time_missing')); assert.ok(look('gapafter').every(f => f.code !== 'nothing_unusual'));
 });
+
+test('the overview calls nothing recovered without enough evidence from after the problem', () => {
+  const look = (name, change) => { const data = build(name), q = O.windowsQuery(FROM, TO, data.rows[0].source_id, status(name)); change(data); return O.findings({ freshness: data.freshness, now: { data, q }, before: null, live: true }); };
+  const since = (data, from, counts) => data.rows.filter(r => hm(Date.parse(r.start_utc)) >= from).forEach(r => Object.assign(r.counts, counts));
+  const few = { datagrams: '1', rejected: '0', invalid: '0', missing_template: '0' };
+  // The stretch after the gap has 10 datagrams. The newest judgement is null, which proves nothing.
+  const little = look('gapafter', d => since(d, '13:50', few));
+  assert.deepEqual(little.map(f => f.code), ['time_missing', 'recovery_unknown']); assert.equal(hm(little[1].ended), '13:40');
+  // Enough good datagrams, but for a shorter time than the rule asks.
+  assert.deepEqual(look('gapafter', d => d.rows.splice(-3)).map(f => f.code), ['time_missing', 'recovery_unknown']);
+  // Without a gap, the newest evidence can still reach back into the problem. That is no all-clear either.
+  // At 13:44 its share is already below the limit, and at 13:45 it is all from after the problem.
+  const until = minute => look('recovered', d => { d.rows = d.rows.filter(r => Date.parse(r.start_utc) < FROM + minute * MIN); }).map(f => f.code);
+  assert.deepEqual([43, 44, 45].map(until), [['recovery_unknown'], ['recovery_unknown'], ['nothing_unusual']]);
+  // Silence after the problem keeps the problem itself in front.
+  assert.equal(look('recovered', d => since(d, '13:35', { ...few, datagrams: '0' }))[0].code, 'missing_templates');
+});
+
+test('the largest answer is read a fixed number of times, not once per earlier row', () => {
+  for (const problem of [() => 1, i => i % 2 * 2, i => i % 800 < 80 ? 90 : 0]) {
+    const data = build('healthy'), { counts } = data.rows[0], iso = t => new Date(t).toISOString().replace('.000Z', 'Z'), n = 5000;
+    let reads = 0;
+    data.rows = Array.from({ length: n }, (_, i) => ({ source_id: data.rows[0].source_id, start_utc: iso(FROM + i * 1000), end_utc: iso(FROM + i * 1000 + 1000), covered_seconds: 1, get counts() { reads++; return { ...counts, datagrams: '100', invalid: String(problem(i)), missing_template: '0', rejected: '0' }; } }));
+    H.events(data, FROM + n * 1000); const health = reads; reads = 0;
+    O.findings({ freshness: data.freshness, now: { data, q: { from: FROM, to: FROM + n * 1000, body: {} } }, before: null, live: true });
+    assert.ok(health < 150 * n && reads < 10 * n, 'reads per row: ' + health / n + ' and ' + reads / n);
+  }
+});

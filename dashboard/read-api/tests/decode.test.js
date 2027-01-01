@@ -56,3 +56,39 @@ test('decode: exact with counters beyond a number', () => {
   big[9].counts.missing_template = '18014398509481985';
   assert.equal(FlowDecode.judge(big).inconsistent, true);
 });
+
+test('the history judges every row as if it were the newest, in one pass', () => {
+  // The rule written out the slow way: backwards from the newest row, until there is enough evidence.
+  function slow(list) {
+    let accepted = 0, bad = 0, missing = 0, seconds = 0, n = 0, affected = 0, to = null, last = null;
+    for (let i = list.length - 1; i >= 0; i--) {
+      const r = list[i], next = list[i + 1], from = Date.parse(r.start_utc), end = Date.parse(r.end_utc), [d, rejected, invalid, templates] = ['datagrams', 'rejected', 'invalid', 'missing_template'].map(k => Number(r.counts[k]));
+      if (next && (next.source_id !== r.source_id || Date.parse(next.start_utc) - end >= 1000)) return null;
+      if (d < rejected || invalid + templates > d - rejected) return { inconsistent: true, from, to: end };
+      if (d === rejected) continue;
+      to ??= end; accepted += d - rejected; bad += invalid + templates; missing += templates; seconds += r.covered_seconds; n++;
+      if (invalid + templates) { affected++; last ??= end; }
+      if (accepted >= 100 && seconds >= 600 && n >= 3) return { share: bad / accepted, sustained: bad / accepted >= .05 && affected >= 3, templates: missing * 2 >= bad, seconds, from, to, last };
+    }
+    return null;
+  }
+  const good = all(12, [20, 0]), bad = all(12, [20, 4]), none = all(15, [0, 0]), few = all(15, [1, 0]);
+  const cases = {
+    gaps: [...bad, [20, 0, { gap: 3 }], ...good, [20, 4, { gap: 1 }], ...bad], sources: [...bad, ...all(12, [20, 0, { source: 'b' }]), ...bad],
+    'low counts': [...bad, ...few, ...few, ...good], silence: [...bad, ...none, ...good, ...none, ...bad], refused: [...bad, ...all(5, [0, 0, { rejected: 9 }]), ...good],
+    inconsistent: [...bad, [5, 9], ...good, [-1, 0], ...bad, [5, 9], [20, 0, { gap: 1 }], ...good], invalid: [...good, ...all(12, [20, 1, { invalid: 2 }]), ...good]
+  };
+  for (const [name, list] of Object.entries(cases)) {
+    const made = rows(list), history = FlowDecode.history(made);
+    assert.equal(history.length, made.length);
+    made.forEach((_, i) => assert.deepEqual(history[i], slow(made.slice(0, i + 1)), name + ', row ' + i));
+    assert.deepEqual(FlowDecode.judge(made), history.at(-1));
+  }
+  assert.deepEqual(FlowDecode.history([]), []);
+});
+
+test('parts of a second leave no remainder behind', () => {
+  const made = Array.from({ length: 9000 }, (_, i) => ({ source_id: 'a', start_utc: new Date(T + i * 1100).toISOString(), end_utc: new Date(T + i * 1100 + 1100).toISOString(), covered_seconds: 1.1,
+    counts: { datagrams: '1', rejected: '0', invalid: '0', missing_template: '0' } })), history = FlowDecode.history(made);
+  assert.equal(history[544], null); assert.equal(history[545].seconds, 600.6); assert.equal(history.at(-1).seconds, 600.6);
+});

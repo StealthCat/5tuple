@@ -39,32 +39,36 @@ const HealthModel = (() => {
        more        still at or above the limit, but too little unbroken data to call it sustained
        silent      nothing accepted since, so unknown
        unknown     nothing stored since */
+  // Rows come oldest first. The rows that start from a on, and before b.
+  function first(rows, t) { let a = 0, b = rows.length; while (a < b) { const m = (a + b) >> 1; if (from(rows[m]) < t) a = m + 1; else b = m; } return a; }
+  const between = (rows, a, b) => rows.slice(first(rows, a), first(rows, b));
+
   function periods(rows, gaps, o = DEFAULTS) {
-    const found = [], whole = evidence(rows, gaps);
+    const found = [], whole = evidence(rows, gaps), history = Decode.history(whole, o);
     let judged = false, last = null;
     whole.forEach((r, i) => {
       if (accepted(r) === 0n) return;                      // adds no evidence
-      const d = Decode.judge(whole.slice(0, i + 1), o);
+      const d = history[i];
       if (d && !d.inconsistent) judged = true;
       if (!d?.sustained) return;
       if (last && d.from < last.to) last.to = Math.max(last.to, d.last);
-      else found.push(last = { from: from(whole.find(x => from(x) >= d.from && problems(x) > 0n)), to: d.last });
+      else found.push(last = { from: from(whole.slice(first(whole, d.from), i + 1).find(x => problems(x) > 0n)), to: d.last });
     });
     const newest = rows.length ? to(rows.at(-1)) : 0;
     found.forEach((p, n) => {
-      const limit = found[n + 1]?.from ?? Infinity, later = whole.filter(r => from(r) >= p.to && from(r) < limit);
+      const limit = found[n + 1]?.from ?? Infinity, start = first(whole, p.to), stop = first(whole, limit);
       let good = 0;
       p.recovered = null;
-      for (let i = 0; i < later.length && p.recovered === null; i++) {
-        if (accepted(later[i]) === 0n) continue;
-        good += later[i].covered_seconds;
-        const d = Decode.judge(later.slice(0, i + 1), o);
-        if (d && !d.inconsistent && d.share < o.decodeShare) p.recovered = d.to;
+      for (let i = start; i < stop && p.recovered === null; i++) {
+        if (accepted(whole[i]) === 0n) continue;
+        good += whole[i].covered_seconds;
+        const d = history[i];                                // only evidence from after the period counts
+        if (d && !d.inconsistent && d.from >= p.to && d.share < o.decodeShare) p.recovered = d.to;
       }
       p.good = good;
-      const since = sum(rows.filter(r => from(r) >= p.to && from(r) < limit && !contradicting(r)));
+      const since = sum(between(rows, p.to, limit).filter(r => !contradicting(r)));
       const still = since.bad > 0n && Number(since.bad) / Number(since.accepted) >= o.decodeShare;
-      p.after = p.recovered !== null ? 'recovered' : limit < Infinity ? 'again' : p.to >= newest ? 'continues' : still ? 'more' : good ? 'better' : rows.some(r => from(r) >= p.to) ? 'silent' : 'unknown';
+      p.after = p.recovered !== null ? 'recovered' : limit < Infinity ? 'again' : p.to >= newest ? 'continues' : still ? 'more' : good ? 'better' : first(rows, p.to) < rows.length ? 'silent' : 'unknown';
     });
     return { periods: found, judged };
   }
@@ -89,10 +93,10 @@ const HealthModel = (() => {
     const { rows } = data, gaps = data.coverage.gaps.filter(g => Date.parse(g.start_utc) < end);
     const { periods: found, judged } = periods(rows, gaps, o), out = [], add = (type, list) => list.forEach(x => out.push({ type, ...x }));
     const inside = x => found.some(p => x.from < p.to && x.to > p.from);
-    const templates = x => { const t = sum(rows.filter(r => from(r) >= x.from && from(r) < x.to)); return t.missing_template * 2n >= t.invalid + t.missing_template; };
+    const templates = x => { const t = sum(between(rows, x.from, x.to)); return t.missing_template * 2n >= t.invalid + t.missing_template; };
     // Right after missing time, and nothing was wrong before it. That fits a restart, and proves none.
     const warmup = x => {
-      const i = rows.findIndex(r => from(r) === x.from), before = rows[i - 1];
+      const before = rows[first(rows, x.from) - 1];
       const gap = gaps.some(g => g.reason === 'missing' && Math.abs(Date.parse(g.end_utc) - x.from) < 1000);
       return gap && templates(x) && x.to - x.from <= o.warmupSeconds * 1000 && !(before && problems(before) > 0n);
     };
