@@ -151,6 +151,20 @@ for (const state of ['not_permitted', 'disabled']) check('withdrawn (' + state +
   await click(p, 'List networks'); assert.equal(await p.inputValue('#nw-list'), ''); await p.keyboard.press('Escape');
   await p.goBack(); await p.evaluate(() => show(20)); await settled(p); assert.deepEqual(await kept(), empty); await done(p); // nor through history
 });
+// Every filter the page gets from the hand-over is watched. After a clear and a garbage collection none may be left.
+for (const how of ['another page', 'not_permitted', 'disabled', '401']) check('no copy of a filter stays in memory: ' + how, async () => {
+  const p = await open({ init: access }), cdp = await p.context().newCDPSession(p);
+  await p.evaluate(() => { window.calls = { push() {} }; window.seen = []; const get = handoff.get; handoff.get = () => { const h = get(); if (Object.keys(h.filter).length) seen.push(new WeakRef(h.filter)); return h; };
+    handoff.set({ filter: { protocol: [6] } }); show(50); });
+  await settled(p); await click(p, 'Clients → Servers'); await p.keyboard.press('Escape');
+  const left = async () => { await cdp.send('HeapProfiler.collectGarbage'); return p.evaluate(() => seen.filter(r => r.deref()).length); };
+  assert.ok(await left() > 0); // in use, so the check can see it
+  if (how === 'another page') await p.evaluate(() => handoff.clear()); else await seeAccess(p, how, 40);
+  if (how === 'another page') assert.equal(await all(p), ''); else await p.getByText(how === '401' ? 'You are signed out' : 'With a VLAN field').waitFor();
+  await p.waitForTimeout(50); assert.equal(await left(), 0);
+  if (how === 'another page') { await seeAccess(p, 'not_permitted', 40); await p.getByText('With a VLAN field').waitFor(); }
+  await done(p);
+});
 check('a late summary does not replace a newer answer', async () => {
   const p = await open({ init: access }); await withEdits(p); await p.evaluate(() => { window.hold = true; });
   await seeAccess(p, 'not_permitted', 40); await p.waitForFunction(() => window.release);

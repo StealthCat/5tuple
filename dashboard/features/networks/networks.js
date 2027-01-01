@@ -267,7 +267,8 @@ const FlowNetworksPage = (() => {
       FlowUI.openDialog(dialog, opener);
     }
 
-    function leave() { runs.stop(); checks.stop(); wipe(); can = null; shown = null; body.replaceChildren(); status.textContent = ''; }
+    // The range alone stays, for the message or summary that may follow.
+    function leave() { runs.stop(); checks.stop(); wipe(); can = null; shown = null; request = request && { range: request.range }; body.replaceChildren(); status.textContent = ''; }
     handoff.onClear(() => { leave(); typed = ''; config = read('').config; }); // the list goes with the session
     return { draw: follow, leave };
   }
