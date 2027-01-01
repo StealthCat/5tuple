@@ -244,7 +244,7 @@ const FlowNetworks = (() => {
   // One cursor chain, one page at a time. halt() ends it early; what was read so far is then an honest part, like the limit.
   async function collect(api, request, { signal, max = LIMITS.records, halt = () => false, progress = () => {}, ask = patient({ signal }) } = {}) {
     for (let attempt = 0; ; attempt++) {
-      const rows = new Map(); // a restart begins with none
+      const rows = new Map(), tokens = new Set(); // a restart begins with none
       let cursor = null, data, kind = null;
       do {
         const r = await ask(() => api.flows({ ...request, limit: LIMITS.page, ...(cursor && { cursor }) }, signal));
@@ -254,7 +254,8 @@ const FlowNetworks = (() => {
         data = r.data; cursor = data.next_cursor;
         const before = rows.size;
         for (const f of data.flows) rows.set(f.id, f);
-        if (cursor && rows.size === before) { kind = 'broken'; break; } // no progress, so this would never end
+        if (cursor && (rows.size === before || tokens.has(cursor))) { kind = 'broken'; break; } // no progress, or a circle: this would never end
+        tokens.add(cursor);
         progress(rows.size, BigInt(data.totals.records));
       } while (cursor && rows.size < max && !halt());
       if (!kind) return { ok: true, rows: [...rows.values()], complete: !cursor, totals: data.totals, sampling: data.sampling, coverage: data.coverage, freshness: data.freshness };

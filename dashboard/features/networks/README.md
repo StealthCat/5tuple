@@ -47,7 +47,7 @@ The page reads at most the newest 5,000 records, 200 at a time. You can stop ear
 - **Large ranges are slow.** The service reads the whole range again for every page.
 - **Minutes without a record** are reported as missing. That can also be a quiet time.
 - If records expire while loading, the page drops everything and starts once more.
-- If the service returns the same page twice, loading stops and nothing is shown.
+- If the service sends the same page or the same page token twice, loading stops and nothing is shown.
 
 ## Opening the flow list
 

@@ -145,6 +145,21 @@ test('paging: bounded, one snapshot, one restart, nothing partial', async () => 
   assert.deepEqual([r.rows.length, r.complete, api.calls], [5000, false, 25]);
   let asked = 0; const stuck = { flows: async () => { assert.ok(++asked < 5, 'asks for ever'); return { ok: true, data: { flows: [{ id: 'same' }], totals: { records: '42' }, next_cursor: 'same' } }; } };
   assert.deepEqual([await N.collect(stuck, {}), asked], [{ ok: false, kind: 'broken' }, 2]); // the same page again and again
+  asked = 0; const idle = { flows: async b => { const r = await stuck.flows(b); r.data.next_cursor = 'token ' + asked; return r; } };
+  assert.deepEqual([await N.collect(idle, {}), asked], [{ ok: false, kind: 'broken' }, 2]); // also under a new token each time
+  // A token that comes back is a circle, also when every page has new records. Each step is the next token or a failure.
+  const walk = async steps => {
+    const sent = []; let n = 0, options = { ask: N.patient({ wait: async () => {} }) };
+    const api = { async flows(body) { const step = steps[sent.push(body.cursor ?? null) - 1]; assert.notEqual(step, undefined, 'asked too often'); return step?.kind ? { ok: false, ...step } : { ok: true, data: { flows: [{ id: 'new' + n++ }], totals: { records: '9' }, next_cursor: step } }; } };
+    const r = await N.collect(api, {}, options); return [r.ok ? r.rows.length : r, sent];
+  };
+  const broken = { ok: false, kind: 'broken' }, busy1 = { kind: 'throttled', retryAfter: 1 }, gone = { kind: 'expired' };
+  assert.deepEqual(await walk(['A', 'A', null]), [broken, [null, 'A']]);
+  assert.deepEqual(await walk(['A', 'B', 'A', null]), [broken, [null, 'A', 'B']]);
+  assert.deepEqual(await walk(['A', 'B', 'C', null]), [4, [null, 'A', 'B', 'C']]);
+  assert.deepEqual(await walk(['A', busy1, 'B', null]), [3, [null, 'A', 'A', 'B']]); // the same request again after a short refusal
+  assert.deepEqual(await walk(['A', 'B', gone, 'A', 'B', null]), [3, [null, 'A', 'B', null, 'A', 'B']]); // the one restart begins anew
+  assert.deepEqual(await walk(['A', gone, 'A', 'A', null]), [broken, [null, 'A', null, 'A']]);
   api = pages(3, { breakAt: 2 }); r = await N.collect(api, {});
   assert.deepEqual([r.rows.length, api.calls], [600, 5]);
   api = pages(3, { totals: n => ({ records: String(n) }) }); r = await N.collect(api, {});
