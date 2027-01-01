@@ -2,7 +2,7 @@
    See README.md for the interface the shell uses. */
 const FlowOverview = (() => {
   'use strict';
-  const M = OverviewModel, UI = FlowUI, F = FlowUI.format, KEY = 'flowFilter', CLEAR = ['signed_out', 'denied'];
+  const M = OverviewModel, UI = FlowUI, F = FlowUI.format, CLEAR = ['signed_out', 'denied'];
 
   function el(tag, cls, ...children) {
     const n = document.createElement(tag);
@@ -65,8 +65,8 @@ const FlowOverview = (() => {
   const ICON = { good: 'check', warn: 'alert', bad: 'error', info: 'info' };
 
   /* options: api (FlowApi.create()), thresholds, ticks (elapsed ms), links {signin, setup} */
-  function create(host, { api, thresholds, ticks = () => performance.now(), links = {} }) {
-    const limits = { ...M.DEFAULTS, ...thresholds }, clock = FlowApi.clock(ticks), jobs = FlowApi.latest(), memory = M.memory();
+  function create(host, { api, thresholds, ticks = () => performance.now(), links = {}, handoff = FlowHandoff.create() }) {
+    const limits = { ...M.DEFAULTS, ...thresholds }, clock = FlowApi.clock(ticks), jobs = FlowApi.latest();
     let view = null, filter = {}, lost = false, source = null, compare = 'previous', dead = false;
     let shown = null, loaded = null, failures = 0, notBefore = 0, retry = 0, due = false, begin = null;
     let status = null, statusAt = -Infinity, chart = null, chartKey = '', zoom = null;
@@ -114,9 +114,10 @@ const FlowOverview = (() => {
       });
     }
 
-    async function readStatus(signal) {
-      if (status && ticks() - statusAt < 5000) return { ok: true, data: status };
+    async function readStatus(signal, fresh = false) {
+      if (!fresh && status && ticks() - statusAt < 5000) return { ok: true, data: status };
       const r = await api.status(signal);
+      if (signal?.aborted) return { ok: false, kind: 'superseded' };
       if (r.ok && Number.isNaN(Date.parse(r.data.now_utc))) return { ok: false, kind: 'broken', retryAfter: null };
       if (r.ok) { status = r.data; statusAt = ticks(); clock.set(status.now_utc); }
       return r;
@@ -171,7 +172,11 @@ const FlowOverview = (() => {
       const state = status.capabilities.summary_windows;
       if (state !== 'available') return failed({ kind: state === 'not_permitted' ? 'denied' : 'unavailable', retryAfter: null });
       const sources = status.sources.map(x => x.source_id);
-      if (!sources.includes(source)) { source = sources[0] ?? null; mine.key = key(asked); }
+      if (!sources.includes(source)) {
+        source = sources[0] ?? null;
+        if (source) handoff.set({ ...handoff.get(), source }, { replace: true });
+        mine.key = key(asked);
+      }
       const origin = status.sources.find(x => x.source_id === source);
       Object.assign(mine, { sources, freshness: origin?.freshness ?? status.freshness, live: asked.end === null });
       const end = asked.end ?? now(), to = end * M.MIN, start = to - asked.minutes * M.MIN;
@@ -216,7 +221,12 @@ const FlowOverview = (() => {
     function failed({ kind, retryAfter }) {
       const clear = CLEAR.includes(kind);
       if (kind === 'signed_out') jobs.stop(); // cancels the other requests, and nothing they return counts
-      if (clear) { status = null; filter = {}; memory.clear(); zoom = null; }
+      if (clear) {
+        // A denied window can still have a sibling request reporting sign-out.
+        draining = kind === 'denied';
+        handoff.clear();
+        draining = false;
+      }
       if (retryAfter) notBefore = ticks() + retryAfter * 1000;
       statusAt = -Infinity;
       shown = clear || !shown?.now ? { key: view && key(view), filter, problem: kind } : { ...shown, problem: kind, complete: false }; // older data stays, marked
@@ -237,18 +247,21 @@ const FlowOverview = (() => {
     document.addEventListener('visibilitychange', onVisible);
 
     // --- Filters. Only a random number goes into history. ---
+    let draining = false;
+    const unsubscribe = handoff.onClear(() => {
+      status = null; filter = {}; source = null; zoom = null; lost = false;
+      from.replaceChildren();
+      if (!draining) leave();
+    });
     function restore() {
-      const id = history.state?.[KEY], old = filter;
-      if (id === undefined) { stamp(); return false; }  // a new entry carries the filter on
-      const found = memory.find(id);
-      if (!found) { lost = id !== 'none'; filter = {}; stamp(); } else filter = found;
+      const old = filter;
+      ({ filter, source, lost } = handoff.restore());
       return !M.same(old, filter);
     }
-    function stamp() { history.replaceState({ ...history.state, [KEY]: memory.keep(filter) }, ''); }
     function setFilter(next) {
       if (M.same(next, filter)) return;
       filter = next; lost = false;
-      history.pushState({ ...history.state, [KEY]: memory.keep(filter) }, '');
+      handoff.set({ ...handoff.get(), filter });
       load();
       (chips.querySelector('button') || top.querySelector('h2')).focus();
     }
@@ -350,7 +363,7 @@ const FlowOverview = (() => {
       if (focused) go.querySelector('a')?.focus();
     }
     pick.addEventListener('change', () => { compare = pick.value; load(); });
-    from.addEventListener('change', () => { source = from.value; load(); });
+    from.addEventListener('change', () => { source = from.value; handoff.set({ ...handoff.get(), source }); load(); });
 
     // Coverage uses the queried period, even when a still-filling bucket shortens the plot.
     function drawCoverage(s, c) {
@@ -431,7 +444,7 @@ const FlowOverview = (() => {
       ].filter(Boolean).join(' '));
       if (chips.dataset.for !== wanted) {
         chips.dataset.for = wanted; chips.hidden = !active.length;
-        chips.replaceChildren(...active.map(([k, v]) => button(M.label(k, v[0]) + ' ✕', () => setFilter(M.widen(filter, k)), 'ov-chip')));
+        chips.replaceChildren(...active.map(([k, v]) => button(v.map(value => M.label(k, value)).join(', ') + ' ✕', () => setFilter(M.widen(filter, k)), 'ov-chip')));
         for (const b of chips.children) b.setAttribute('aria-label', 'Remove filter ' + b.textContent.slice(0, -2));
       }
       if (r.problem) {
@@ -475,10 +488,10 @@ const FlowOverview = (() => {
 
     render();
     return {
-      start, now, draw, leave,
+      start, now, draw, leave, readStatus,
       filter: () => filter, // for the investigation page. Never put it in a URL or in storage.
       destroy() {
-        dead = true; jobs.stop(); clearTimeout(retry); chart?.destroy(); memory.clear();
+        dead = true; jobs.stop(); clearTimeout(retry); chart?.destroy(); unsubscribe();
         document.removeEventListener('visibilitychange', onVisible);
        
         host.replaceChildren();

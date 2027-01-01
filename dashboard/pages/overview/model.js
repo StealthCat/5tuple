@@ -164,23 +164,12 @@ const OverviewModel = (() => {
 
   // A ranked item narrows the rankings. The same key and value twice changes nothing.
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  function narrow(filter, key, value) { return { ...filter, [key]: [value] }; }
-  function widen(filter, key) { const { [key]: gone, ...rest } = filter; return rest; }
+  const { narrow, widen, memory } = typeof FlowHandoff === 'undefined' ? require('../../read-api/handoff.js') : FlowHandoff;
   function label(key, value) {
     if (key === 'protocol') return PROTOCOLS[value] ? PROTOCOLS[value] + ' (' + value + ')' : 'Protocol ' + value;
     return key === 'dst_port' ? 'Port ' + value : String(value);
   }
 
-  /* Filters can hold addresses, so they stay in memory. History gets only a random number to find them again.
-     After a reload the number leads nowhere, and the page says so. */
-  function memory(random = () => crypto.getRandomValues(new Uint32Array(2)).join('-')) {
-    const kept = new Map();
-    return {
-      keep(filter) { const id = random(); kept.set(id, filter); return id; },
-      find: id => kept.get(id) ?? null,
-      clear: () => kept.clear()
-    };
-  }
   return { MIN, HOUR, DAY, DEFAULTS, DIMENSIONS, COMPARE, utc, windowsQuery, priorQuery, rankings, timeCoverage, change, findings, perSecond, busiest, settled, backoff, same, narrow, widen, label, memory };
 })();
 if (typeof module !== 'undefined') module.exports = OverviewModel;

@@ -1,0 +1,34 @@
+#flows { min-width: 0; overflow-wrap: anywhere; }
+#flows .fw-stack { gap: 1rem; }
+#flows .flow-form { display: grid; grid-template-columns: minmax(10rem, 1fr) minmax(12rem, 2fr) auto auto; align-items: end; gap: .75rem; }
+#flows .flow-form > * { min-width: 0; }
+#flows .fw-card > .fw-field { max-width: 15rem; }
+#flows .flow-columns summary { color: var(--fw-action); font-weight: 600; padding: .5rem 0; cursor: pointer; }
+#flows .flow-columns label { display: inline-flex; align-items: center; min-height: 40px; padding-right: 1rem; gap: .375rem; }
+#flows .flow-message { font-weight: 600; }
+#flows .flow-message button { margin-left: .5rem; }
+#flows .flow-result button { white-space: nowrap; min-width: 4.5rem; }
+#flows #flow-error:empty, #flows .fw-row:empty { display: none; }
+#flows .fw-table-wrap { min-width: 0; }
+#flows .fw-table td { font-variant-numeric: tabular-nums; overflow-wrap: normal; }
+#flows .fw-table td.fw-long { min-width: 8rem; max-width: 16rem; overflow-wrap: anywhere; }
+#flows .flow-detail { text-align: left; width: min(42rem, 72vw); padding: .75rem 0; white-space: normal; }
+#flows .flow-facts { display: grid; grid-template-columns: minmax(6rem, 1fr) minmax(0, 2fr); gap: .5rem 1rem; overflow-wrap: anywhere; }
+#flows .flow-facts dt { text-transform: capitalize; }
+@media (max-width: 850px) {
+  #flows .flow-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #flows .flow-form label { grid-column: 1 / -1; }
+  #flows .flow-facts { grid-template-columns: 2fr 3fr; gap: .5rem; }
+  #flows .flow-facts dd { margin-bottom: .5rem; }
+}
+
+@media (max-width: 650px) {
+  #flows .fw-table, #flows tbody, #flows .flow-expanded, #flows .flow-expanded td { display: block; }
+  #flows .fw-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #flows .flow-result { display: flex; flex-direction: column; gap: .5rem; padding: .875rem 0; border-top: 1px solid var(--fw-rule); }
+  #flows .fw-table td, #flows .fw-table td.fw-long { display: flex; gap: .75rem; justify-content: space-between;
+    padding: 0; min-width: 0; max-width: none; height: auto; border: none; text-align: right; overflow-wrap: anywhere; }
+  #flows .flow-result td[data-label]::before { content: attr(data-label); color: var(--fw-text-2); text-align: left; flex: none; }
+  #flows .flow-result td:first-child { order: 1; }
+  #flows .flow-result button, #flows .flow-detail { width: 100%; }
+}

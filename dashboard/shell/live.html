@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="../charts/chart.css">
 <link rel="stylesheet" href="../pages/overview/overview.css">
+<link rel="stylesheet" href="../pages/flows/flows.css">
 <script src="../ui/ui.js"></script>
 <script defer src="../ui/graphics.js"></script>
 <script defer src="view.js"></script>
@@ -19,8 +20,11 @@
 <script defer src="../charts/chart.js"></script>
 <script defer src="../read-api/client.js"></script>
 <script defer src="../read-api/decode.js"></script>
+<script defer src="../read-api/handoff.js"></script>
 <script defer src="../pages/overview/model.js"></script>
 <script defer src="../pages/overview/overview.js"></script>
+<script defer src="../pages/flows/model.js"></script>
+<script defer src="../pages/flows/flows.js"></script>
 <script defer src="live.js"></script>
 <script defer src="shell.js"></script>
 </head>
@@ -65,6 +69,7 @@
   </div>
   <div id="announcement" class="fw-sr" role="status"></div>
   <div id="overview"></div>
+  <div id="flows" hidden></div>
   <p id="later" class="fw-card" hidden></p>
 </main>
 
