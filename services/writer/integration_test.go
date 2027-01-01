@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -866,8 +867,12 @@ func TestStore(t *testing.T) {
 		for until := time.Now().Add(3 * time.Second); time.Now().Before(until) && !t.Failed(); time.Sleep(50 * time.Millisecond) {
 			s.expect("test_admin", "SELECT count() FROM system.tables WHERE database = 'system' AND name LIKE '%\\_log'", "0")
 		}
-		if on := docker(t, "exec", s.container, "sh", "-c", "grep -Ec '^ *<[a-z0-9_]+_log[ />]' /var/lib/clickhouse/preprocessed_configs/config.xml || test $? = 1"); on != "0" {
-			t.Errorf("%s system logs are on", on)
+		// The output stays out of the test's, and so does any error about it.
+		settings, err := exec.Command("docker", "exec", s.container, "cat", "/var/lib/clickhouse/preprocessed_configs/config.xml").Output()
+		if err != nil {
+			t.Error("cannot read the effective settings")
+		} else if on, ok := logsOn(settings); !ok || on != 0 {
+			t.Errorf("effective settings: usable %t, system logs on: %d", ok, on)
 		}
 		out, err := exec.Command("docker", "logs", s.container).CombinedOutput()
 		if err != nil || bytes.Contains(out, []byte(marker)) {
@@ -877,6 +882,53 @@ func TestStore(t *testing.T) {
 			t.Errorf("marker in %s", files)
 		}
 	})
+}
+
+// logsOn counts the system logs in a server's effective settings. They are usable only as
+// a whole document that holds a value from our flowwatch.xml.
+func logsOn(settings []byte) (on int, usable bool) {
+	var doc struct {
+		XMLName xml.Name                     `xml:"clickhouse"`
+		Memory  string                       `xml:"max_server_memory_usage"`
+		Other   []struct{ XMLName xml.Name } `xml:",any"`
+	}
+	if xml.Unmarshal(settings, &doc) != nil || doc.Memory != "1500000000" {
+		return 0, false
+	}
+	for _, section := range doc.Other {
+		if strings.HasSuffix(section.XMLName.Local, "_log") {
+			on++
+		}
+	}
+	return on, true
+}
+
+func TestLogsOn(t *testing.T) {
+	const ours = "<max_server_memory_usage>1500000000</max_server_memory_usage>"
+	for _, c := range []struct {
+		name, settings string
+		on             int
+		usable         bool
+	}{
+		{"none", "<clickhouse>\n    " + ours + "\n</clickhouse>\n", 0, true},
+		{"commented out", "<!-- made by the server -->\n<clickhouse>" + ours + "<!--\n    <query_log><table>query_log</table></query_log>\n--></clickhouse>", 0, true},
+		{"not at the top", "<clickhouse>" + ours + "<a><b_log/></a></clickhouse>", 0, true},
+		{"spaces", "<clickhouse>\n    " + ours + "\n    <query_log>\n        <table>query_log</table>\n    </query_log>\n</clickhouse>", 1, true},
+		{"tabs", "<clickhouse>\n\t" + ours + "\n\t<query_log\n\t>\n\t</query_log>\n</clickhouse>", 1, true},
+		{"inline", "<clickhouse>" + ours + "<iceberg_metadata_log/><query_log a=\"1\"/></clickhouse>", 2, true},
+		{"empty", "", 0, false},
+		{"only a comment", "<!-- " + ours + " -->", 0, false},
+		{"truncated", "<clickhouse>" + ours + "<query_log>", 0, false},
+		{"truncated between sections", "<clickhouse>" + ours, 0, false},
+		{"not XML", "max_server_memory_usage: 1500000000", 0, false},
+		{"another document", "<users>" + ours + "</users>", 0, false},
+		{"without our settings", "<clickhouse><mark_cache_size>1</mark_cache_size></clickhouse>", 0, false},
+		{"another value", "<clickhouse><max_server_memory_usage>0</max_server_memory_usage></clickhouse>", 0, false},
+	} {
+		if on, usable := logsOn([]byte(c.settings)); on != c.on || usable != c.usable {
+			t.Errorf("%s: %d on, usable %t", c.name, on, usable)
+		}
+	}
 }
 
 func TestDatabaseCrash(t *testing.T) {
