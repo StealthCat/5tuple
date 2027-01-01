@@ -42,7 +42,11 @@
   {"name": "start changed under the same revision", "expect": "as another grant: nothing is stored or promoted"},
   {"name": "every hour nearly due and the service away", "expect": "expiry as in early_expiry, no promotion, no complete run"}],
  "deletion_session": {
-   "name": "5tuple-<revision of the newest opt-in in the policy table, or 0 without one>",
+   "names": {
+     "promotion": "5tuple-<N>",
+     "expiry and every purge": "5tuple-expiry-<N>",
+     "N": "revision of the newest opt-in in the policy table, or 0 without one"
+   },
    "seconds": 5,
    "steps": [
      "read the policy table for the name",
@@ -57,20 +61,28 @@
      "maintain, promotion": "the grant service answers 5tuple-promoting"
    },
    "ask": {
-     "request": "SELECT 1 with the session name, session_check=1 and close_session=1, by the same account",
-     "names": "one for 0 and for every opt-in in the policy table. maintain leaves out the one that is active",
+     "request": "SELECT 1 with the session name, session_check=1 and close_session=1, by the same account. After 200, again, until the answer is 372",
+     "names": "both names for 0 and for every opt-in in the policy table, also the active one",
      "enable": "for its account, after step 4 and before step 5",
-     "maintain": "for its account, once for each opt-in and process, before its first promotion. Without it no run is complete, so the writer discards everything",
-     "needs": "no new right, no lock while it asks, and no message to another program"
+     "maintain": "for its account, once for each opt-in and again after every start of the process, before its first promotion. Without it no run is complete, so the writer discards everything",
+     "needs": "no new right, no lock while it asks, and no message to another program",
+     "seconds_for_all_names": 5,
+     "opt_ins_at_most": 100,
+     "history": "The list must be complete: the answer has as many rows as the database counted. If not, or with more opt-ins than allowed, there is no opt-in and no promotion"
    },
+   "mutations_sync": 1,
    "idle_is_no_proof": "The 5 seconds end only a session that nobody holds. A request that holds it does not expire, and its query ID may not be visible yet. So neither they nor the writer's 60 seconds prove anything. Only asking does"
  },
  "session_answers": [
-  {"answer": "200", "means": "nobody held it, and it is closed", "fresh_opt_in": true},
-  {"answer": "372", "means": "there is none", "fresh_opt_in": true},
-  {"answer": "373, and 200 or 372 within 1 second", "means": "its statement has just ended", "fresh_opt_in": true},
-  {"answer": "373 for 1 second", "means": "an old request still holds it", "fresh_opt_in": false},
-  {"answer": "none, or any other", "means": "unknown", "fresh_opt_in": false}
+  {"answers": ["372"], "means": "there is none", "fresh_opt_in": true},
+  {"answers": ["200 with the body 1", "372"], "means": "nobody held it, and it is closed", "fresh_opt_in": true},
+  {"answers": ["373", "200 with the body 1", "372"], "means": "its statement has just ended", "fresh_opt_in": true},
+  {"answers": ["200 with the body 1", "200 with the body 1, and so on"], "means": "it does not close", "fresh_opt_in": false},
+  {"answers": ["200 with another or no body"], "means": "the answer failed late", "fresh_opt_in": false},
+  {"answers": ["200, cut short"], "means": "the answer failed late", "fresh_opt_in": false},
+  {"answers": ["373, and so on"], "means": "an old request still holds it", "fresh_opt_in": false},
+  {"answers": ["none"], "means": "unknown", "fresh_opt_in": false},
+  {"answers": ["any other code"], "means": "unknown", "fresh_opt_in": false}
  ],
  "late_deletions": [
   {"program": "maintain", "statement": "TRUNCATE checking after a complete admission", "stopped": "before it is sent, while the new opt-in asks", "meanwhile": "complete withdrawal, new opt-in, new rows in every table", "old_rows_in_seven_tables": 0, "new_rows_lost": 0, "control": {"without": "deletion session", "expect": "new rows are lost"}},
@@ -88,7 +100,10 @@
   {"program": "maintain", "statement": "ALTER TABLE incoming MOVE PARTITION TO checking", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "maintain expires and deletes, promotes nothing and records no complete run. The writer stores nothing. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "new rows are lost"}},
   {"program": "maintain", "statement": "ALTER TABLE hourly DELETE", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "maintain expires and deletes, promotes nothing and records no complete run. The writer stores nothing. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "the new opt-in takes rows while the old request is open"}},
   {"program": "maintain", "statement": "ALTER TABLE events DROP PARTITION", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "maintain expires and deletes, promotes nothing and records no complete run. The writer stores nothing. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "the new opt-in takes rows while the old request is open"}},
-  {"program": "disable", "statement": "purge after a withdrawal", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "enable fails after step 4: not confirmed, run disable. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "new rows are lost"}}
+  {"program": "disable", "statement": "purge after a withdrawal", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "complete withdrawal and a new opt-in", "expect": "enable fails after step 4: not confirmed, run disable. Once the request has ended, the next try succeeds", "control": {"without": "asking", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "TRUNCATE checking after a complete admission", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "withdrawal, and no new opt-in yet", "expect": "maintain and disable still delete everything, under the other name", "control": {"without": "a name of its own for expiry", "expect": "nothing is deleted until the request has ended"}},
+  {"program": "maintain", "statement": "TRUNCATE checking after a complete admission", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "maintain restarts, in the same opt-in", "expect": "the new process expires, promotes nothing and records no complete run until the request has ended", "control": {"without": "asking for the active name", "expect": "new rows are lost"}},
+  {"program": "maintain", "statement": "TRUNCATE checking once its oldest hour is due", "stopped": "the database has its session and the head of its request, but not all of the statement. Its query ID is not visible", "meanwhile": "another run", "expect": "the run fails and says so. It is not reported as a complete expiry"}
  ],
  "session_rules": [
   {"without": "asking only after prepared is recorded", "order": ["ask", "old program opens its session and looks", "prepared"], "expect": "new rows are lost"},
@@ -97,8 +112,125 @@
   {"without": "a name that can be known", "order": ["old program uses a random name"], "expect": "nobody can ask for it"},
   {"without": "the name of an earlier opt-in than the last one", "order": ["old program from opt-in A", "opt-in B, withdrawal", "C asks only for B"], "expect": "new rows are lost"},
   {"without": "the random parameter", "order": ["old maintain 1 opens its session and looks", "new maintain asks: 200", "old maintain 2, which was stopped before, opens the same name", "maintain 1 sends"], "expect": "new rows are lost. With it, the database refuses the statement (456)"},
-  {"without": "looking after the session is open", "order": ["new maintain asks", "old maintain opens its session and sends"], "expect": "new rows are lost"}
+  {"without": "looking after the session is open", "order": ["new maintain asks", "old maintain opens its session and sends"], "expect": "new rows are lost"},
+  {"without": "the second question after 200", "order": ["the database does not close the session", "200", "200"], "expect": "new rows are lost"},
+  {"without": "mutations_sync = 1", "order": ["ALTER TABLE hourly DELETE returns at once", "200 and 372"], "expect": "the deletion is not finished, although asking says so"}
  ],
+ "policy_history": [
+  {"name": "100 opt-ins", "fresh_opt_in": true},
+  {"name": "101 opt-ins", "fresh_opt_in": false},
+  {"name": "one row less than the database counted", "fresh_opt_in": false},
+  {"name": "unreadable", "fresh_opt_in": false},
+  {"name": "empty", "fresh_opt_in": false},
+  {"name": "questions for all names take longer than 5 s together", "fresh_opt_in": false}
+ ],
+ "first_run": {
+   "rule": "At its first permission, and again after every start, the writer reads the newest run in the maintenance table, also if it lies in the future. It accepts rows only after a run that is later than that, by at least 1 ms, and its minute of discarding begins with that run",
+   "why": "The time of a run says nothing about its opt-in if the clock was set back",
+   "cases": [
+     {
+       "name": "normal",
+       "opt_in_ms": 1798805100000,
+       "runs_found_ms": [
+         1798805090000
+       ],
+       "new_run_ms": 1798805103000,
+       "accepts": true
+     },
+     {
+       "name": "no run found",
+       "opt_in_ms": 1798805100000,
+       "runs_found_ms": [],
+       "new_run_ms": 1798805103000,
+       "accepts": true
+     },
+     {
+       "name": "clock set back, an old run is later than the opt-in",
+       "opt_in_ms": 1798804980000,
+       "runs_found_ms": [
+         1798805100000
+       ],
+       "new_run_ms": null,
+       "accepts": false,
+       "control": {
+         "without": "later than every run found",
+         "expect": "accepts, without a run of this opt-in"
+       }
+     },
+     {
+       "name": "clock set back, a new run is earlier than the old one",
+       "opt_in_ms": 1798804980000,
+       "runs_found_ms": [
+         1798805100000
+       ],
+       "new_run_ms": 1798805099999,
+       "accepts": false
+     },
+     {
+       "name": "clock set back, a new run in the same millisecond",
+       "opt_in_ms": 1798804980000,
+       "runs_found_ms": [
+         1798805100000
+       ],
+       "new_run_ms": 1798805100000,
+       "accepts": false
+     },
+     {
+       "name": "clock set back, and it has passed the old run",
+       "opt_in_ms": 1798804980000,
+       "runs_found_ms": [
+         1798805100000
+       ],
+       "new_run_ms": 1798805100001,
+       "accepts": true
+     },
+     {
+       "name": "old run far in the future",
+       "opt_in_ms": 1798805100000,
+       "runs_found_ms": [
+         1798891500000
+       ],
+       "new_run_ms": 1798805103000,
+       "accepts": false
+     },
+     {
+       "name": "writer restarts, no new run",
+       "opt_in_ms": 1798805040000,
+       "runs_found_ms": [
+         1798805095000
+       ],
+       "new_run_ms": null,
+       "accepts": false
+     }
+   ]
+ },
+ "one_maintain": {
+   "lock": "exclusive, without waiting, on the read-only folder of the record itself, until the process ends. Close-on-exec. No other program locks that folder",
+   "without_it": "expires and deletes, promotes nothing, records no complete run, and ends each run with an error",
+   "proves": "only that two live processes never promote at the same time. Database work that outlives its process is found by asking",
+   "cases": [
+     {
+       "name": "first process",
+       "promotes": true
+     },
+     {
+       "name": "second process",
+       "promotes": false
+     },
+     {
+       "name": "second process after the first was killed",
+       "promotes": true
+     },
+     {
+       "name": "second process, while the first has started a child process and was killed",
+       "promotes": true
+     },
+     {
+       "name": "disable and enable while it is held",
+       "expect": "not disturbed"
+     }
+   ]
+ },
  "early_expiry":[
   {"table": "incoming", "rows": "not promoted", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},
   {"table": "checking", "rows": "promotion stopped halfway", "grant_service": "refuses or away", "gone_before_deadline_minutes": 5, "control": {"without": "early expiry of this table", "expect": "rows are still there 4 minutes before the deadline"}},

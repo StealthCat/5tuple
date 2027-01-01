@@ -89,7 +89,8 @@
   {"name": "start changed under the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
   {"name": "second row with the same revision", "when": "right before step 7", "expect": "detail may be active, run disable now"},
   {"name": "newer policy", "when": "right before step 7", "expect": "detail may be active, run disable now"},
-  {"name": "an old statement of disable still holds its session", "when": "after step 4", "expect": "not confirmed, run disable", "control": {"without": "asking for old sessions", "expect": "the old statement empties a table of the new opt-in"}}
+  {"name": "an old statement of disable still holds its session", "when": "after step 4", "expect": "not confirmed, run disable", "control": {"without": "asking for old sessions", "expect": "the old statement empties a table of the new opt-in"}},
+  {"name": "100 opt-ins are in the policy table", "when": "step 1", "expect": "refused, nothing changed", "control": {"without": "the limit", "expect": "an opt-in that maintain never promotes"}}
  ],
  "drain":[
   {"name": "at once", "lock_free_after_s": 0, "answer_after_s": 0.1, "confirmed": true, "ends_after_s": 0.1},

@@ -124,10 +124,14 @@ So 10,000 losses leave one descriptor and no task, and nobody gets the exclusive
 - **Its first 60 seconds:** it reads and drops everything from its first permission on. It never pauses, because then old rows would wait in the socket.
 - **Each insert carries the policy condition:** the newest revision is unique, on, and the one of this generation, with its start and its three limits.
 - **Every other statement that changes rows cannot carry a condition.** A free query ID does not help against one that the database has not read completely, and no waiting time does. So it runs in a database session whose name comes from the newest opt-in, and **a new opt-in asks for every old session by name before it takes any row:**
-  - `enable` asks for its own account after step 4, `maintain` for its own before its first promotion.
-  - 200 and 372 mean that no old statement can come through any more. **373, or no answer, stops the opt-in,** while expiry and deletion go on.
+  - `enable` asks for its own account after step 4, `maintain` for its own before its first promotion and after every restart, then also for the active name.
+  - Only 372 means that no old statement can come through any more. After 200 comes a second question, which must give 372. **373, any other answer or none stops the opt-in.**
+  - **Expiry and every purge have their own name.** So they go on while an old promotion is held. If one of them is held itself, the run fails and says so.
+  - **At most 100 opt-ins and 5 seconds for all questions.** An incomplete list of names stops the opt-in too. The policy table never shrinks, so a lab ends after 100 opt-ins.
   - Two old programs can share a name. So each also sets a random parameter in its session, and its statement cannot run without it. Opening the name again does not bring that back.
-  - See `deletion_session`, `session_answers`, `late_deletions`, `held_deletions` and `session_rules`.
+  - See `deletion_session`, `session_answers`, `late_deletions`, `held_deletions`, `session_rules` and `policy_history`.
+- **The writer needs a run of its own opt-in,** later than every run that it found at its first permission, also in the future. See `first_run`.
+- **Only one `maintain` promotes.** It holds a lock on the folder of the record, which it has anyway. See `one_maintain`.
 - **`maintain` deletes first.** It asks before each statement that moves or adds rows, and never for expiry.
 - **Expiry is 5 minutes early in every table,** also for rows that were never promoted or counted, and also without the service.
 - **A purge is verified** only after the policy is off, all three query IDs were free, the seven tables were emptied, all of that twice, and a final count of 0.
