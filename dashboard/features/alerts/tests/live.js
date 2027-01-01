@@ -4,19 +4,25 @@ const assert = require('node:assert/strict'), { chromium } = require('playwright
 const { ALERTS_URL: origin, ALERTS_ADMIN: admin, ALERTS_VIEWER: viewer } = process.env;
 const reads = require('../../../account/live/tests/reads.js');
 // The real shell, account page, sign-in and alert service. Only the read API is made up, because this test service does not have one.
+// Failures are reported by fixed labels only. The texts of Playwright's errors can hold a session cookie.
+const errors = [], answers = new Set(); // answers: made-up ones still being prepared
+const fail = label => { errors.push(label); process.exitCode = 1; };
+process.on('uncaughtException', () => fail('unexpected error')); // rejections too
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.FW_BROWSER, args: ['--no-proxy-server'] });
-  const errors = [];
   async function person(name, password) {
     const context = await browser.newContext({ ignoreHTTPSErrors: true }); // the test certificate is self-signed
-    await context.route('**/api/v1/**', async route => {
-      const q = route.request(), signedIn = (await context.request.get(origin + '/api/session')).ok();
-      await route.fulfill(signedIn ? { json: reads(new URL(q.url()).pathname, q.postDataJSON(), Date.now()) } : { status: 401, json: { error: 'sign_in_required' } });
+    await context.route('**/api/v1/**', route => {
+      const answer = (async () => {
+        const q = route.request(), signedIn = (await context.request.get(origin + '/api/session')).ok();
+        await route.fulfill(signedIn ? { json: reads(new URL(q.url()).pathname, q.postDataJSON(), Date.now()) } : { status: 401, json: { error: 'sign_in_required' } });
+      })().catch(() => fail('a made-up answer failed')).finally(() => answers.delete(answer));
+      answers.add(answer); return answer;
     });
     const p = await context.newPage();
     p.setDefaultTimeout(6000);
-    p.on('request', r => { if (!r.url().startsWith(origin + '/')) errors.push('request outside the service'); });
-    p.on('pageerror', e => errors.push(e.message));
+    p.on('request', r => { if (!r.url().startsWith(origin + '/')) fail('request outside the service'); });
+    p.on('pageerror', () => fail('error in the page'));
     await p.goto(origin + '/shell/live.html#page=alerts'); await p.getByRole('link', { name: 'Sign in' }).click();
     await p.fill('#username', name); await p.fill('#password', password); await p.press('#password', 'Enter'); await p.waitForURL(/shell\/live\.html/);
     await p.goto(origin + '/shell/live.html#page=alerts&minutes=1440&zone=UTC'); await p.waitForSelector('.al-row');
@@ -24,7 +30,12 @@ const reads = require('../../../account/live/tests/reads.js');
   }
   const has = (p, text) => p.waitForFunction(t => document.querySelector('#alerts').innerText.includes(t), text);
   const choose = (p, kind) => p.locator('.al-row', { hasText: kind }).click();
-  const ok = text => console.log('ok - ' + text);
+  let done = 0;
+  const ok = text => { done++; console.log('ok - ' + text); };
+  // Closing the browser while an answer looks up the session would fail that answer. So let the answers finish, close the pages
+  // so that nothing new is asked, and wait once more. With two open, unrouteAll() in Playwright 1.63 releases one when the other ends.
+  const idle = async () => { while (answers.size) await Promise.all(answers); };
+  const drain = async () => { await idle(); await Promise.all(browser.contexts().flatMap(c => c.pages()).map(p => p.close())); await idle(); };
   try {
     const a = await person('operator', admin), b = await person('operator', admin), v = await person('reader', viewer);
     assert.equal(await a.locator('.al-row').count(), 2); ok('signed-out page shows nothing, signed-in page lists the alerts');
@@ -45,6 +56,10 @@ const reads = require('../../../account/live/tests/reads.js');
     await b.click('[data-key=back]', { force: true }).catch(() => {}); await b.keyboard.press('Escape');
     await b.selectOption('#al-show', 'resolved'); await b.locator('.al-row', { hasText: 'Unusual volume' }).click(); await b.click('[data-key=pivot]');
     await b.waitForURL(/shell\/live\.html#page=overview&minutes=\d+&zone=UTC&end=\d{8}$/); await b.waitForSelector('#overview:not([hidden])'); assert.equal(await b.textContent('#alerts'), ''); ok('the pivot opens the live overview for that period');
-    assert.deepEqual(errors, []);
-  } finally { await browser.close(); }
-})().catch(e => { console.error(e.message); process.exit(1); });
+  } catch (e) {
+    errors.unshift(`failed after ${done} of 8 steps: ${{ AssertionError: 'wrong result', TimeoutError: 'timeout' }[e?.name] ?? 'error'}, line ${/live\.js:(\d+)/.exec(e?.stack)?.[1] ?? 'unknown'}`); // first, before what it led to
+    process.exitCode = 1;
+  }
+  await drain().catch(() => fail('open answers or pages did not finish'));
+  await browser.close().catch(() => fail('the browser did not close'));
+})().catch(() => fail('the browser did not start')).finally(() => { for (const label of new Set(errors)) console.error(label); process.exit(); });
