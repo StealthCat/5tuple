@@ -16,10 +16,10 @@ git rev-parse HEAD
 
 Open `dashboard/index.html` from the checkout using your browser's **Open file** command. Choose **Load synthetic demo** and leave the time range at **All data in file**. You should see **Synthetic demo**, **9,324** decoded records and **84** usable windows. The demo clock follows your browser, so the timestamps may differ.
 
-![Offline viewer with numbered markers for loading synthetic data, inspecting the first gap, the flat zero interval and the peak control.](images/setup/read-the-demo.png)
+![Offline viewer showing Gap 1 of 2. Markers identify Load synthetic demo, Previous gap and Next gap, the flat zero interval and Inspect peak.](images/setup/read-the-demo.png)
 
 1. **Load synthetic demo** starts with invented counts. The two gaps and one partial row are deliberate. Expand **Line issues** to see what the viewer left out.
-2. **Inspect first gap** highlights five minutes with no usable window. The chart cannot say how much traffic there was.
+2. Choose **First gap** to highlight five minutes with no usable window. The same button now reads **Next gap**. Choose it to see the one-minute gap, then **Previous gap** to return. Both gaps mean the count is unknown.
 3. **The flat blue line at zero** means the collector supplied windows with zero decoded records. In this stretch the receipt strip also shows no datagrams. That alone cannot prove the network was quiet.
 4. **Inspect peak** selects the highest reported rate, 3.42 records per second. Use the arrow keys to inspect adjacent windows. Open **Window table** below the chart for exact counts.
 
