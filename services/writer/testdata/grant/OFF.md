@@ -1,6 +1,6 @@
-# The service sees off before the next opt-in: contract, version 1
+# The service sees off before the next opt-in: contract, version 1, revision 2
 
-For [issue 266](https://github.com/StealthCat/5tuple/issues/266), from the [design](https://github.com/StealthCat/5tuple/issues/266#issuecomment-8315201245) and the [lead's decisions](https://github.com/StealthCat/5tuple/issues/266#issuecomment-8315314005). Cases: [`off-v1.json`](off-v1.json). All records, tokens and attempts are made up.
+For [issue 266](https://github.com/StealthCat/5tuple/issues/266), from the [design](https://github.com/StealthCat/5tuple/issues/266#issuecomment-8315201245) and the [lead's decisions](https://github.com/StealthCat/5tuple/issues/266#issuecomment-8315314005). Cases: [`off-v1.json`](off-v1.json). All records, tokens and attempts are made up. Revision 1 is commit `14a664b`, and [what changed](#changed-in-revision-2) is at the end.
 
 **Fixtures only. Nothing here is implemented. For disposable labs with synthetic data only.** All other files in this folder stay valid and unchanged, among them [`PROOF.md`](PROOF.md) with its 30 and 150 seconds.
 
@@ -49,21 +49,35 @@ It looks at both folders for this question. Under the same lock, **all of this**
 
 **A passing no is possible,** if the API asks something in that moment. Off stays, and the next `enable` works.
 
+**Run only one `enable` at a time.** The role has one place. A second `enable` that is already past step 1 can hold it with its question while the first one needs it:
+
+| The first is in | It ends with | New policy row that is on | Grant |
+|---|---|---|---|
+| Step 4 | `not confirmed` | none | none |
+| Step 8 | `DETAIL MAY BE ACTIVE` | one | **active** |
+
+The second is refused and has written nothing, so there is never more than one grant. Both results of the first need an explicit `disable`. There is no retry and no further place for this.
+
 **`disable`, expiry, deletion and drain never ask this** and do not wait for it. See `independence`.
 
 **Mixed versions:** an old service gives no byte to this question, so a new `enable` stops in step 1a. An old `enable` behaves as today.
 
-## Two cases that stay as they are
-The question cannot help once step 2 has written. In both cases nothing is permitted, and `disable` reports two separate results: `deletion_confirmed` true and `access_fenced` **false**.
+## Three cases without a confirmed drain
+The question cannot help in these cases. In all three nothing is permitted, and `disable` reports two separate results: `deletion_confirmed` true and `access_fenced` **false**. A repeated `disable` reports the same.
 
 | | What happened | Why there is no drain |
 |---|---|---|
 | **A** | `enable` was killed after step 2 or 3, and the withdrawal came before the service looked | The service never saw this preparation |
 | **B** | The service was replaced after step 2 | The new one never saw off |
+| **C** | A temporary file, an unknown file or a preparation is in the live folder, although the record says off. Step 2 or step 1 of `enable` refuses and writes nothing | Nobody can say where it came from, and off names no grant to ask about |
+
+**In case C, an empty withdrawal marker is different.** If everything else says off, it only repeats that. `disable` confirms both results and clears it, and the next `enable` works.
 
 **The service must never invent a drain here.** That it has permitted nothing so far is no reason, and neither is a finished deletion.
 
-**Replace the lab if** `disable` confirms the deletion but not the drain, and the service was replaced since step 2 or never saw the preparation. Repeating `disable` does not help then: make new folders and a new database. If the service did look once, the drain is confirmed and the lab stays usable.
+**Replace the lab in A, B and C.** Repeating `disable` does not help: keep the lab closed, and make new folders and a new database. In case A, if the service did look once, the drain is confirmed and the lab stays usable.
+
+**There is no repair by hand.** An empty folder proves no drain, whoever emptied it.
 
 If nobody knows which case it is, repeat `disable` once, with the same service running and reachable and no API answer open. If it still does not confirm the drain, replace the lab.
 
@@ -96,3 +110,9 @@ If nobody knows which case it is, repeat `disable` once, with the same service r
 **Controls:** `without` names a rule that is taken away, and the rule's text says what happens instead. `wrong_step` is the first step, counted from 0, whose answer must then be wrong. Every rule has at least one control. In `enable_cases`, `expect` says what must then go wrong.
 
 **Cases marked `only_as`** need root, or must not run as root. A test report names them as skipped otherwise.
+
+## Changed in revision 2
+After the [review of the order](https://github.com/StealthCat/5tuple/issues/266#issuecomment-8315860624) and the [lead's decision](https://github.com/StealthCat/5tuple/issues/266#issuecomment-8315885449). Only `enable_cases` and this text changed. Questions, answers, roles, rules, scenarios and folder cases are the same.
+
+- **"Something appears in the live folder"** is now four cases. Only the empty marker allows another opt-in after `disable`. The other three are the new case C.
+- **Two cases with a second `enable`** that holds the place during step 4 or step 8 of the first. The case "two enable ask at the same moment" now allows for them.
