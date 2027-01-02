@@ -281,7 +281,7 @@ jobs:
           missing = required.copy()
           skipped = failed = unknown = packages = malformed = 0
           actions = {"start", "run", "pause", "cont", "pass", "bench", "fail",
-                     "output", "skip", "build-output", "build-fail"}
+                     "output", "skip", "attr", "artifacts", "build-output", "build-fail"}
 
           def unique_fields(pairs):
               fields = dict(pairs)
