@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -278,6 +279,7 @@ type labClock struct {
 	reads, at   int
 	by          time.Duration
 	onlyAwake   bool // control: the wrong clock
+	broken      bool // it cannot be read, and goes on
 }
 
 func newLabClock() *labClock { return &labClock{boot: 5000 * time.Second, awake: 5000 * time.Second} }
@@ -287,6 +289,9 @@ func (c *labClock) now() time.Duration {
 	defer c.Unlock()
 	if c.reads++; c.at > 0 && c.reads == c.at {
 		c.boot, c.awake, c.at = c.boot+c.by, c.awake+c.by, 0
+	}
+	if c.broken {
+		return -1
 	}
 	if c.onlyAwake {
 		return c.awake
@@ -306,6 +311,12 @@ func (c *labClock) pass(d time.Duration, asleep bool) {
 	if c.boot += d; !asleep {
 		c.awake += d
 	}
+}
+
+func (c *labClock) readable(yes bool) {
+	c.Lock()
+	defer c.Unlock()
+	c.broken = !yes
 }
 
 func (c *labClock) hold(n int, by time.Duration) {
@@ -406,6 +417,8 @@ func playProof(t *testing.T, l *lab, known map[string]record, bindings map[strin
 		case "wait", "suspend":
 			clock.pass(seconds(), arg(0) == "suspend")
 			look = true
+		case "clock":
+			clock.readable(step[1].(bool))
 		case "pause_in_look":
 			clock.hold(1, seconds())
 		case "pause_in_proof":
@@ -449,6 +462,13 @@ func playProof(t *testing.T, l *lab, known map[string]record, bindings map[strin
 			got = ask("enable", askActive, known[arg(2)].generation())
 		case "store":
 			got = ask("writer", askStore, known[arg(2)].generation())
+		case "promote":
+			got = ask("maintain", askPromote, known[arg(2)].generation())
+		case "detail":
+			a, err := askAllow(s.addr, l.clients["api"])
+			if got = err == nil; err == nil {
+				a.complete()
+			}
 		case "drained":
 			got = ask("disable", askDrained, known[arg(2)].generation())
 		default:
@@ -486,16 +506,20 @@ func TestProofCases(t *testing.T) {
 	}
 }
 
-// Cases that the reviewers of the fixtures asked for, in the same form.
-func TestProofMoreCases(t *testing.T) {
-	f, l := proofCases(t), newLab(t)
-	var cases map[string][][]any
+// moreCases are others that the reviewers asked for, in the same form.
+func moreCases(t *testing.T) (cases map[string][][]any) {
+	t.Helper()
 	// s1 has answered step 4, and c1 is a consumed phase off of this moment.
+	proofs := `OFF("c1",true), FETCH("c1",true), PROVE("c1","A off",true), CONSUME("c1","consumed"), ON("c2",true), FETCH("c2",true), PROVE("c2","A on",true), CONSUME("c2","consumed")`
+	late := `PREPARED, WAIT(140), ` + proofs + `, ["asleep","s1"], GRANT` // nobody looks until the next question
+	none := `["store","s1","A",false], ["promote","s1","A",false], ["detail","s1",false], SERVING(false),
+		["kill","s1"], ["start","s2"], ["store","s2","A",false], ["promote","s2","A",false], ["detail","s2",false], ["serving","s2","A",false]`
+	long := strings.NewReplacer("BOTH", "PREPARED, "+proofs, "LATE", late, "NONE", none)
 	text := strings.NewReplacer(
 		"PREPARED", `["start","s1"],["record","prepared A"],["live","prepared A"],["ready","s1","A",true]`,
 		"OFF(", `["issue","s1","off","A","A off",`, "ON(", `["issue","s1","on","A","A on",`, "FETCH(", `["fetch","s1","A",`,
 		"PROVE(", `["prove","s1",`, "CONSUME(", `["consume","s1",`, "WAIT(", `["wait",`, "GRANT", `["live","grant A"],["record","grant A"]`,
-		"SERVING(", `["serving","s1","A",`, ")", "]").Replace(`{
+		"SERVING(", `["serving","s1","A",`, ")", "]").Replace(long.Replace(`{
 	"a proof stalls from 149 s to exactly 150 s": [PREPARED, WAIT(125), OFF("c1",true), FETCH("c1",true), PROVE("c1","A off",true), CONSUME("c1","consumed"),
 		WAIT(15), ON("c2",true), FETCH("c2",true), ["asleep","s1"], WAIT(9), ["pause_in_proof",1], PROVE("c2","A on",false), CONSUME("c2","refused"), GRANT, SERVING(false)],
 	"the same, and it ends 1 ms before": [PREPARED, WAIT(125), OFF("c1",true), FETCH("c1",true), PROVE("c1","A off",true), CONSUME("c1","consumed"),
@@ -518,11 +542,32 @@ func TestProofMoreCases(t *testing.T) {
 		ON("c2",true), CONSUME("c1","refused"), PROVE("c1","A off",false), FETCH("c2",true), PROVE("c2","A off",false), PROVE("c2","A on",false), CONSUME("c2","refused"), ON("c3",true), FETCH("c3",true), PROVE("c3","A on",true), CONSUME("c3","consumed"), CONSUME("c3","refused"), GRANT, SERVING(true)],
 	"lost replies in both phases": [PREPARED, OFF("c1",true), FETCH("c1",true), PROVE("c1","A off",true), CONSUME("c1","consumed"), WAIT(10), OFF("c2",true), FETCH("c2",true), PROVE("c2","A off",true), CONSUME("c2","consumed"), WAIT(10), OFF("c3",true), FETCH("c3",true), PROVE("c3","A off",true), CONSUME("c3","consumed"),
 		WAIT(5), ON("c4",true), FETCH("c4",true), PROVE("c4","A on",true), CONSUME("c4","consumed"), ON("c5",true), FETCH("c5",true), WAIT(4.999), PROVE("c5","A on",true), CONSUME("c5","consumed"), GRANT, SERVING(true)],
-	"the clock cannot be read": [PREPARED, OFF("c1",true), FETCH("c1",true), ["wait",-10000], PROVE("c1","A off",false), CONSUME("c1","refused"), OFF("c2",false)]
-	}`)
+	"the clock cannot be read": [PREPARED, OFF("c1",true), FETCH("c1",true), ["wait",-10000], PROVE("c1","A off",false), CONSUME("c1","refused"), OFF("c2",false)],
+	"step 4 is first asked with an unreadable clock": [["start","s1"], ["record","prepared A"], ["live","prepared A"], ["clock",false], ["ready","s1","A",false], ["ready","s1","A",false], OFF("c1",false), ["clock",true],
+		OFF("c1",false), WAIT(200), ["ready","s1","A",true], OFF("c2",true), FETCH("c2",true), PROVE("c2","A off",true), CONSUME("c2","consumed"), ON("c3",true), FETCH("c3",true), PROVE("c3","A on",true), CONSUME("c3","consumed"), GRANT, SERVING(true)],
+	"step 4 is asked again with an unreadable clock, 1 ms before the 150 s": [PREPARED, WAIT(60), ["clock",false], ["ready","s1","A",false], OFF("c1",false), WAIT(30), ["ready","s1","A",false], ["clock",true],
+		["ready","s1","A",true], WAIT(59.999), OFF("c2",true), FETCH("c2",true), PROVE("c2","A off",true), CONSUME("c2","consumed")],
+	"the same at exactly 150 s": [PREPARED, WAIT(60), ["clock",false], ["ready","s1","A",false], WAIT(30), ["clock",true], ["ready","s1","A",true], WAIT(60), OFF("c1",false), ["ready","s1","A",true], OFF("c1",false)],
+	"a challenge over an unreadable clock": [PREPARED, OFF("c1",true), ["clock",false], FETCH(null,false), ["ready","s1","A",false], ["clock",true], WAIT(29.999), FETCH("c1",true), ["clock",false], PROVE("c1","A off",false), ["clock",true], PROVE("c1","A off",true), WAIT(0.001), CONSUME("c1","refused")],
+	"a grant that is first seen with an unreadable clock": [BOTH, ["asleep","s1"], ["clock",false], GRANT, SERVING(false), ["clock",true], SERVING(false), ["store","s1","A",false]],
+	"withdrawal and drain need no clock": [BOTH, GRANT, SERVING(true), ["clock",false], ["detail","s1",true], ["live","marker"], ["detail","s1",false], ["record","withdrawn A"], ["drained","s1","A",true]],
+	"two enabled records, first seen at exactly 150 s by the writer": [LATE, WAIT(10), ["store","s1","A",false], NONE],
+	"the same by maintain": [LATE, WAIT(10), ["promote","s1","A",false], NONE],
+	"the same by the API": [LATE, WAIT(10), ["detail","s1",false], NONE],
+	"the same by enable": [LATE, WAIT(10), SERVING(false), NONE],
+	"the same, 1 ms earlier": [LATE, WAIT(9.999), ["store","s1","A",true], WAIT(100), ["promote","s1","A",true], ["detail","s1",true], SERVING(true)],
+	"two enabled records, first seen exactly 30 s after the issue of phase on": [BOTH, ["asleep","s1"], GRANT, WAIT(30), ["store","s1","A",false], NONE],
+	"the same, 1 ms earlier than that": [BOTH, ["asleep","s1"], GRANT, WAIT(29.999), ["store","s1","A",true], ["promote","s1","A",true], ["detail","s1",true]],
+	"two enabled records, and a service that starts only then": [BOTH, ["kill","s1"], GRANT, ["start","s2"], ["store","s2","A",false], ["promote","s2","A",false], ["detail","s2",false], ["serving","s2","A",false], ["drained","s2","A",false]]
+	}`))
 	if err := json.Unmarshal([]byte(text), &cases); err != nil {
 		t.Fatal(err)
 	}
+	return cases
+}
+
+func TestProofMoreCases(t *testing.T) {
+	f, l, cases := proofCases(t), newLab(t), moreCases(t)
 	for name, steps := range cases {
 		t.Run(name, func(t *testing.T) {
 			if i := f.play(t, l, steps, false); i >= 0 {
@@ -530,7 +575,9 @@ func TestProofMoreCases(t *testing.T) {
 			}
 		})
 	}
-	t.Logf("%d cases", len(cases))
+	if len(cases) != 27 {
+		t.Errorf("%d cases", len(cases))
+	}
 }
 
 // setWithout exists only in the program that TestProofControls builds.
@@ -567,6 +614,21 @@ func TestProofControls(t *testing.T) {
 	if n != 104 || len(used) != len(f.Rules) {
 		t.Errorf("%d controls for %d rules", n, len(used))
 	}
+	// Two that came with the implementation.
+	more := moreCases(t)
+	for _, c := range []struct {
+		name, rule string
+		wrong      int
+	}{
+		{"step 4 is first asked with an unreadable clock", "a readable clock in step 4", 4},
+		{"step 4 is asked again with an unreadable clock, 1 ms before the 150 s", "a readable clock in step 4", 6},
+		{"the same at exactly 150 s", "an unreadable clock keeps the start", 11},
+	} {
+		setWithout(c.rule)
+		if i := f.play(t, l, more[c.name], false); i != c.wrong {
+			t.Errorf("%s: without %q, step %d is wrong, not %d", c.name, c.rule, i, c.wrong)
+		}
+	}
 	t.Logf("%d controls for %d rules", n, len(used))
 }
 
@@ -579,6 +641,7 @@ var leavingOut = map[string][]struct {
 		{1, "w.agreed, w.withdrawn, w.ended = record{}, false, false\n", "w.agreed, w.withdrawn, w.ended = record{}, false, false\nearly := w.proof.peek()\n"},
 		{1, "	w.proof.now = w.proof.clock()\n", "	w.proof.now = w.proof.clock()\nif without == \"clock after the folders\" { w.proof.now = early }\n"},
 		{1, "if w.clean && len(seen) > 0 {", "if (w.clean || without == \"off seen first\" && w.state == \"\") && len(seen) > 0 {"},
+		{1, "		yes := w.follows(id) && w.proof.now >= 0\n", "		if w.proof.now < 0 && without == \"an unreadable clock keeps the start\" { w.proof.began = nil }\n		yes := w.follows(id) && (w.proof.now >= 0 || without == \"a readable clock in step 4\")\n"},
 		{1, "if yes && w.proof.began == nil {", "if yes && (w.proof.began == nil || without == \"the start never moves\") {"},
 	},
 	"proof_linux.go": {
@@ -707,6 +770,7 @@ type optIn struct {
 	began time.Duration // when the last opt-in was answered in step 4
 
 	sent, asked map[string]int // statements, and questions with their phase
+	sends       []string       // the policy, each time that it is sent, with all its values
 
 	// For one opt-in. Each may be nil.
 	policyRow func(sql string) string                                                          // when the policy is sent
@@ -714,6 +778,7 @@ type optIn struct {
 	question  func(ask prover, ctx context.Context, name string, v []string) ([]string, error) // instead of asking
 	looked    func()                                                                           // after enable has read its clock
 	lose      bool                                                                             // the reply to the policy
+	refuse    func(n int) *http.Response                                                       // instead of sending the policy for the n-th time
 	cut       bool                                                                             // and do not even wait for it
 }
 
@@ -736,7 +801,7 @@ func newOptIn(t *testing.T, db *server, edit ...func(*grantService)) *optIn {
 			return sql
 		})
 		h := *c.http
-		h.Transport = losing{h.Transport, &o.lose, &o.cut}
+		h.Transport = losing{h.Transport, &o.lose, &o.cut, o}
 		c.http = &h
 		return c, nil
 	}
@@ -774,7 +839,7 @@ func newOptIn(t *testing.T, db *server, edit ...func(*grantService)) *optIn {
 
 func (o *optIn) reset() {
 	o.policyRow, o.older, o.question, o.looked, o.lose, o.cut, o.at = nil, nil, nil, nil, false, false, nil
-	o.sent, o.asked = map[string]int{}, map[string]int{}
+	o.sent, o.asked, o.sends, o.refuse = map[string]int{}, map[string]int{}, nil, nil
 }
 
 // until moves the clock to that many seconds after step 4.
@@ -836,6 +901,7 @@ func (o *optIn) prepared() record {
 type losing struct {
 	next    http.RoundTripper
 	on, cut *bool
+	o       *optIn
 }
 
 func (l losing) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -845,6 +911,14 @@ func (l losing) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	r = r.Clone(r.Context())
 	r.Body = io.NopCloser(bytes.NewReader(b))
+	if strings.Contains(string(b), "{until:Int64}") {
+		l.o.sends = append(l.o.sends, r.URL.RawQuery+" "+string(b))
+		if f := l.o.refuse; f != nil {
+			if res := f(len(l.o.sends)); res != nil {
+				return res, nil
+			}
+		}
+	}
 	if *l.cut && strings.Contains(string(b), "{until:Int64}") {
 		r = r.Clone(context.WithoutCancel(r.Context()))
 		go func() {
@@ -1241,6 +1315,13 @@ func TestProofOptIn(t *testing.T) {
 			}
 			if got := o.permitted(); got != c.Grant {
 				t.Errorf("permitted is %t", got)
+			}
+			if r, err := o.record.read(); err == nil && r.Generation+r.generation() != "" {
+				for name, q := range map[string]string{"writer": askStore, "maintain": askPromote} {
+					if got := asking(roleNames[name], o.addr, o.lab.clients[name].get)(ctx, q, r.generation()) == nil; got != c.Grant {
+						t.Errorf("%s is %t", q, got)
+					}
+				}
 			}
 			if n := o.sent["policy"]; n > 1 && !strings.HasPrefix(c.Name, "restarted") {
 				t.Errorf("the policy was sent %d times", n)
@@ -2422,4 +2503,171 @@ func TestProofTimes(t *testing.T) {
 		o.at = nil
 		o.off()
 	}
+}
+
+// Only a clear refusal before the statement starts lets enable send the policy again, and only
+// the same one, within the same limits.
+func TestProofPolicySends(t *testing.T) {
+	db := startServer(t)
+	db.setUp()
+	o := newOptIn(t, db)
+	ctx := context.Background()
+	refusal := func(code string, body io.Reader) *http.Response {
+		return &http.Response{StatusCode: 500, Header: http.Header{"X-Clickhouse-Exception-Code": {code}}, Body: io.NopCloser(body)}
+	}
+	// first refuses the first n with this code. Then do happens, and the next one goes through.
+	first := func(n int, code string, do func()) func() {
+		return func() {
+			o.refuse = func(i int) *http.Response {
+				if i > n {
+					return nil
+				}
+				if i == n && do != nil {
+					do()
+				}
+				return refusal(code, strings.NewReader("TEST-ONLY"))
+			}
+		}
+	}
+	at := func(seconds float64) func() { return func() { o.until(seconds) } }
+	late := func(f func()) func() { // phase off is issued 125 s after step 4
+		return func() {
+			f()
+			o.at = func(step int) {
+				if step == step4a {
+					o.until(125)
+				}
+			}
+		}
+	}
+	for _, c := range []struct {
+		name   string
+		do     func()
+		sends  int // 0: as often as it takes
+		want   string
+		policy bool
+	}{
+		{"at once", func() {}, 1, "active", true},
+		{"the query ID is really taken for a while", func() {
+			o.at = func(step int) {
+				if step != 5 {
+					return
+				}
+				go func() { _ = db.client("test_policy").as(policyID).exec(ctx, "SELECT sleep(0.4)", nil) }()
+				waitFor(t, func() bool {
+					return db.value("test_admin", "SELECT count() FROM system.processes WHERE query_id = '"+policyID+"'") == "1"
+				})
+			}
+		}, 0, "active", true},
+		{"216 twice, then success", first(2, "216", nil), 3, "active", true},
+		{"373 twice, then success", first(2, "373", nil), 3, "active", true},
+		{"always busy", first(1000, "216", nil), 0, "not confirmed", false},
+		{"busy, and 1 ms is left of the 30 s", first(1, "216", at(29.999)), 2, "active", true},
+		{"busy until exactly 30 s", first(1, "216", at(30)), 1, "not confirmed", false},
+		{"busy, and 1 ms is left of the 150 s", late(first(1, "216", at(149.999))), 2, "active", true},
+		{"busy until exactly 150 s", late(first(1, "216", at(150))), 1, "not confirmed", false},
+		{"busy, and the clock cannot be read", first(1, "216", func() { o.clock.readable(false) }), 1, "not confirmed", false},
+		{"busy, and then withdrawn in the live folder", first(1, "216", func() { must(0, o.live.mark(o.now.UnixMilli())) }), 1, "not confirmed", false},
+		{"busy, and then withdrawn in the record", first(1, "373", func() { must(0, o.record.mark(o.now.UnixMilli())) }), 1, "not confirmed", false},
+		{"another error", first(1, "241", nil), 1, "not confirmed", false},
+		{"an error without a code", first(1, "", nil), 1, "not confirmed", false},
+		{"busy, but the reply breaks off", func() {
+			o.refuse = func(int) *http.Response { return refusal("216", iotest.ErrReader(io.ErrUnexpectedEOF)) }
+		}, 1, "not confirmed", false},
+		{"written, and the reply is lost", func() { o.lose = true }, 1, "not confirmed", true},
+		{"no reply while it runs", func() {
+			o.cut = true
+			o.policyRow = func(sql string) string { return sql + " AND sleep(1) = 0" }
+		}, 1, "not confirmed", true},
+		{"busy, then written, and the reply is lost", func() { first(1, "216", nil)(); o.lose = true }, 2, "not confirmed", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			defer o.recover1(t)
+			o.now = o.now.Add(time.Millisecond)
+			c.do()
+			began := time.Now()
+			err := o.enable(ctx, keep)
+			took := time.Since(began)
+			o.clock.readable(true)
+			n := len(o.sends)
+			if howItEnded(err) != c.want || c.sends > 0 && n != c.sends || c.sends == 0 && (n < 2 || n > 25) || took > 10*time.Second {
+				t.Errorf("sent %d times in %s: %v", n, took, err)
+			}
+			for _, s := range o.sends {
+				if s != o.sends[0] || !strings.Contains(s, "query_id="+policyID) {
+					t.Errorf("another statement: %s", s)
+				}
+			}
+			on := 0
+			if c.want == "active" {
+				on = 1
+			}
+			if o.asked[phaseOff] != 1 || o.asked[phaseOn] != on {
+				t.Errorf("phase off %d times, phase on %d times", o.asked[phaseOff], o.asked[phaseOn])
+			}
+			waitFor(t, func() bool {
+				return db.value("test_admin", "SELECT count() FROM system.processes WHERE query_id = '"+policyID+"'") == "0"
+			})
+			if got := o.policy().Enabled; got != c.policy || o.permitted() != (c.want == "active") {
+				t.Errorf("policy on is %t", got)
+			}
+			if len(o.sends) != n {
+				t.Error("sent again later")
+			}
+		})
+	}
+}
+
+// Expiry and withdrawal go on while the service cannot read its clock. Only an opt-in stops.
+func TestProofUnreadableClock(t *testing.T) {
+	db := startServer(t)
+	db.setUp()
+	db.exec("SYSTEM STOP TTL MERGES")
+	o := newOptIn(t, db)
+	ctx := context.Background()
+	again := func() {
+		o.recover1(t)
+		o.now = o.now.Add(time.Millisecond)
+	}
+	// The service refuses step 4, so nothing is asked and nothing sent.
+	o.boot = bootTime
+	o.clock.readable(false)
+	if err := o.enable(ctx, keep); howItEnded(err) != "not confirmed" || len(o.asked)+len(o.sends) != 0 {
+		t.Errorf("the service without a clock: %v, %v", err, o.asked)
+	}
+	again()
+	// The command alone has none: it has its yes, and stops.
+	o.clock.readable(true)
+	o.boot = func() time.Duration { return -1 }
+	if err := o.enable(ctx, keep); howItEnded(err) != "not confirmed" || !errors.Is(err, errTooLate) || len(o.asked)+len(o.sends) != 0 {
+		t.Errorf("enable without a clock: %v, %v", err, o.asked)
+	}
+	again()
+	o.boot = o.clock.now
+
+	o.stopAt(step5a)
+	id := must(o.issue(phaseOn, o.policy()))
+	addDue(db)
+	o.clock.readable(false)
+	m := o.site.maintainer()
+	if did, _ := m.answer(ctx, &maintenanceResult{}); did {
+		t.Error("a challenge was handed out")
+	}
+	if _, err := m.run(ctx); err != nil || db.left() != "" {
+		t.Errorf("the ordinary expiry: %v, %s", err, db.left())
+	}
+	addDue(db)
+	o.now = o.now.Add(time.Millisecond)
+	if out, err := o.disable(ctx, disableOptions{}); err != nil || db.left() != "" {
+		t.Errorf("disable: %+v, %v", out, err)
+	}
+	o.clock.readable(true)
+	if o.consumed(id) {
+		t.Error("the old challenge still works")
+	}
+	again()
+	if err := o.enable(ctx, keep); err != nil {
+		t.Errorf("with the clock back: %v", err)
+	}
+	o.off()
 }
