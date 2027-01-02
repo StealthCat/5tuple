@@ -314,8 +314,31 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
         const quiet = t.count('GET', '/api/v1/status'); t.service.edit = (m, path) => path === '/api/session' ? new Promise(go => held.push(go)) : 'down'; await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); await until(() => held.length > 1, 'another held look');
         await t.pass(40); await at(155); // now a look hangs across the end
         await closed(t); await until(() => t.count('GET', '/api/v1/status') > quiet, 'asks at once whether the session ended'); held.forEach(go => go([200, { name: NAME, role: 'admin', permissions: [], idle_ends_utc: '2026-12-01T20:00:00Z', ends_utc: '2026-12-02T02:00:00Z' }])); t.service.idle = T0 + 7200000; t.service.edit = undefined; await t.pass(65); await closed(t); assert.equal(t.acts(), 0); // also when everything answers again
-        const asked = () => t.count('GET', '/api/v1/status'), before = asked(); let answer; t.service.edit = (m, path) => path === '/api/v1/status' ? new Promise(go => { answer = go; }) : undefined; await p.evaluate(() => { for (let i = 0; i < 5; i++) document.dispatchEvent(new Event('resume')); }); await until(() => answer, 'question'); await pause(200); assert.equal(asked(), before + 1, 'one question at a time');
-        answer('down'); await pause(50); await closed(t); t.service.edit = undefined; t.service.signedIn = false; await t.pass(35); await t.shown(p, /Sign in/); // once the service says so
+        const asked = () => t.count('GET', '/api/v1/status'), before = asked();
+        let answer;
+        t.service.edit = (m, path) => path === '/api/v1/status' ? new Promise(go => { answer = go; }) : undefined;
+        await p.evaluate(() => {
+          // Observe just this question. The next browser task runs after the
+          // rejection handlers have finished and the shell can ask again.
+          const fetch = window.fetch;
+          window.fetch = (url, options) => {
+            const result = fetch(url, options);
+            if (url === '/api/v1/status') {
+              window.fetch = fetch;
+              result.catch(() => {
+                if (!options.signal.aborted) scheduler.postTask(() => { window.statusFailed = true; });
+              });
+            }
+            return result;
+          };
+          for (let i = 0; i < 5; i++) document.dispatchEvent(new Event('resume'));
+        });
+        await until(() => answer, 'question'); await pause(200); assert.equal(asked(), before + 1, 'one question at a time');
+        answer('down');
+        await until(() => p.evaluate(() => window.statusFailed), 'held status failure processed');
+        await at(220);
+        await closed(t);
+        t.service.edit = undefined; t.service.signedIn = false; await t.pass(35); await t.shown(p, /Sign in/); // once the service says so
         for (const way of ['goBack', 'goForward']) { await p[way]({ waitUntil: 'commit' }).catch(() => {}); await pause(80); assert.doesNotMatch(await p.content(), PRIVATE); }
       }
       // After sleep the timers are late. The first thing that runs must see it, without waiting for an answer.
