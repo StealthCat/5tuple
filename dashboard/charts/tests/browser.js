@@ -70,13 +70,29 @@ const DESKTOP = { width: 1280, height: 900 }, PHONE = { width: 390, height: 844 
   }
 
   async function screenshots() {
-    const shots = [['desktop-light', {}], ['desktop-dark', { colorScheme: 'dark' }], ['phone-light', { viewport: PHONE, hasTouch: true }], ['phone-dark', { viewport: PHONE, hasTouch: true, colorScheme: 'dark' }], ['forced-colors', {}, { forcedColors: 'active' }]];
+    const shots = [['desktop-light', {}], ['desktop-dark', { colorScheme: 'dark' }], ['phone-light', { viewport: PHONE, hasTouch: true }], ['phone-dark', { viewport: PHONE, hasTouch: true, colorScheme: 'dark' }],
+      ['forced-colors', { viewport: { width: DESKTOP.width, height: 5000 } }, { forcedColors: 'active' }]];
     await Promise.all(shots.map(async ([name, options, media]) => {
       const page = await visit({ deviceScaleFactor: name.startsWith('phone') ? 2 : 1, ...options }, media);
       await page.click('#outlier button:has-text("Focus on usual values")');
       await page.focus(plot('hour')); // a mouse was used last, so move once to show the readout
       await page.keyboard.press('Home');
       for (let i = 0; i < 4; i++) await page.keyboard.press('PageUp');
+      if (name === 'forced-colors') {
+        // fullPage can drop forced colors. Clip only the unused space below the demo.
+        const clip = await page.evaluate(async () => {
+          await document.fonts.ready;
+          const doc = document.documentElement;
+          if (scrollX || scrollY || doc.scrollWidth > innerWidth || doc.scrollHeight > innerHeight) return null;
+          return { x: 0, y: 0, width: innerWidth, height: document.body.offsetHeight };
+        });
+        assert.ok(clip, 'forced-colors example must fit in the initial viewport');
+        assert.ok(await page.locator(plot('hour')).evaluate(p => p.matches(':focus-visible')), 'hour plot has keyboard focus');
+        assert.equal(await value(page, 'hour'), '579.28 records/s, Dec 1, 13:24 to 13:25 UTC. Prior hour: 539.78 records/s');
+        assert.ok(await page.isVisible('#hour .fc-tip'));
+        await page.screenshot({ path: path.join(root, 'screenshots', name + '.png'), clip, animations: 'disabled' });
+        return;
+      }
       await page.screenshot({ path: path.join(root, 'screenshots', name + '.png'), fullPage: true });
     }));
   }
