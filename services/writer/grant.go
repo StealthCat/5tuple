@@ -81,56 +81,73 @@ func grantFolder(standard string) material {
 	return folder(standard)
 }
 
-func grantFromEnv(r *role) authority {
-	addr := os.Getenv(grantEnv)
-	if addr == "" {
-		addr = grantAddress
+func grantFromEnv(r *role) authority { return asking(r, grantAddr(), grantFolder(r.dir)) }
+
+func proofsFromEnv(r *role) prover { return proving(r, grantAddr(), grantFolder(r.dir)) }
+
+func grantAddr() string {
+	if addr := os.Getenv(grantEnv); addr != "" {
+		return addr
 	}
-	return asking(r, addr, grantFolder(r.dir))
+	return grantAddress
 }
 
 // asking returns an authority with the identity of one role.
 func asking(r *role, addr string, files material) authority {
 	return func(ctx context.Context, question, id string) error {
-		ctx, cancel := context.WithTimeout(ctx, grantTime)
-		defer cancel()
 		answers, ok := r.questions[question]
 		if !ok || answers == "" || !isHash(id) {
 			return errNotGranted
 		}
-		conf, err := clientTLS(files)
-		if err != nil {
-			return errors.Join(errNotGranted, errors.New("the lab identity for the grant service is missing or invalid"))
-		}
-		attempt := make([]byte, 16)
-		_, _ = rand.Read(attempt) // never fails
-		tail := " 1 " + hex.EncodeToString(attempt) + " " + id + "\n"
-		raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
-		if err != nil {
-			return errNotGranted
-		}
-		defer raw.Close()
-		stop := context.AfterFunc(ctx, func() { raw.Close() })
-		defer stop()
-		c := tls.Client(strict{raw}, conf)
-		if _, err := c.Write([]byte(question + tail)); err != nil {
-			return errNotGranted
-		}
-		// Only the exact answer counts, and only with the orderly end of the stream.
-		b, err := io.ReadAll(io.LimitReader(c, 129))
-		if err != nil || string(b) != answers+tail || ctx.Err() != nil {
+		tail := " 1 " + newAttempt() + " " + id + "\n"
+		// Only the exact answer counts.
+		b, err := askOnce(ctx, addr, files, question+tail)
+		if err == nil && b != answers+tail {
 			err = errNotGranted
-		}
-		// The service frees its place before it closes the connection. Without waiting for
-		// that, the next question of this role could find the place still taken. A service that
-		// closes late changes nothing about the answer, but the end of the caller's time does.
-		_ = raw.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
-		_, _ = io.Copy(io.Discard, io.LimitReader(raw, 1<<10))
-		if ctx.Err() != nil {
-			return errNotGranted
 		}
 		return err
 	}
+}
+
+func newAttempt() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // never fails
+	return hex.EncodeToString(b)
+}
+
+// askOnce sends one question and returns everything until the orderly end of the stream.
+// Nothing at all is a refusal. Without that end, it fails.
+func askOnce(ctx context.Context, addr string, files material, question string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, grantTime)
+	defer cancel()
+	conf, err := clientTLS(files)
+	if err != nil {
+		return "", errors.Join(errNotGranted, errors.New("the lab identity for the grant service is missing or invalid"))
+	}
+	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return "", errNotGranted
+	}
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+	c := tls.Client(strict{raw}, conf)
+	if _, err := c.Write([]byte(question)); err != nil {
+		return "", errNotGranted
+	}
+	b, err := io.ReadAll(io.LimitReader(c, 129))
+	if err != nil || ctx.Err() != nil {
+		err = errNotGranted
+	}
+	// The service frees its place before it closes the connection. Without waiting for
+	// that, the next question of this role could find the place still taken. A service that
+	// closes late changes nothing about the answer, but the end of the caller's time does.
+	_ = raw.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	_, _ = io.Copy(io.Discard, io.LimitReader(raw, 1<<10))
+	if ctx.Err() != nil {
+		return "", errNotGranted
+	}
+	return string(b), err
 }
 
 // strict makes a stream that just breaks off an error. By itself, crypto/tls accepts that

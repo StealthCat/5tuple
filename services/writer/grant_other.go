@@ -6,9 +6,12 @@ import (
 	"context"
 	"errors"
 	"os"
+	"time"
 )
 
 var errOnlyLinux = errors.New("the live grant needs Linux")
+
+func bootTime() time.Duration { return -1 }
 
 func (d records) sound(bool) error { return errOnlyLinux }
 

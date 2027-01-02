@@ -15,6 +15,10 @@ import (
 type maintainer struct {
 	db  *client
 	ask authority
+	// prove answers the grant service during an opt-in: see answer. boot goes on while the host sleeps.
+	prove prover
+	boot  func() time.Duration
+	quiet bool // no deletion from before can arrive any more, as far as this process can say
 	// alone fails while another maintainer runs. Then this one only expires.
 	alone func() error
 	now   func() time.Time
@@ -35,7 +39,7 @@ type maintainer struct {
 }
 
 func newMaintainer(db *client, d records, ask authority) *maintainer {
-	return &maintainer{db: db, ask: ask, record: d.read, alone: d.single(), now: time.Now, built: map[int64]uint64{}, clockSkew: 20 * time.Second, sliceRows: 500000}
+	return &maintainer{db: db, ask: ask, record: d.read, alone: d.single(), now: time.Now, boot: bootTime, built: map[int64]uint64{}, clockSkew: 20 * time.Second, sliceRows: 500000}
 }
 
 type maintenanceResult struct {
@@ -339,11 +343,8 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 		m.least = p
 	}
 	now := m.now()
-	type clock struct{ Now int64 }
-	if db, err := query[clock](ctx, m.db, "SELECT toInt64(toUnixTimestamp(now())) AS Now", nil); err != nil {
+	if err := m.clocksAgree(ctx, now); err != nil {
 		return r, err
-	} else if len(db) != 1 || now.Sub(time.Unix(db[0].Now, 0)).Abs() > m.clockSkew {
-		return r, errors.New("the clocks of this host and the database differ, so expiry cannot be trusted")
 	}
 
 	// Another live maintainer may be promoting. Expiry does not care.
@@ -387,6 +388,15 @@ func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 	// After any failure, no run is recorded as complete, so the writer stops if it persists.
 	r.Refused = errors.Is(err, errNotGranted)
 	return r, err
+}
+
+func (m *maintainer) clocksAgree(ctx context.Context, now time.Time) error {
+	type clock struct{ Now int64 }
+	db, err := query[clock](ctx, m.db, "SELECT toInt64(toUnixTimestamp(now())) AS Now", nil)
+	if err == nil && (len(db) != 1 || now.Sub(time.Unix(db[0].Now, 0)).Abs() > m.clockSkew) {
+		err = errors.New("the clocks of this host and the database differ, so expiry cannot be trusted")
+	}
+	return err
 }
 
 // promote makes stored rows visible and counts them. It ends with the first refusal.

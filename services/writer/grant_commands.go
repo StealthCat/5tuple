@@ -19,15 +19,22 @@ type command struct {
 	live    records // empty for disable-durable
 	connect connector
 	ask     authority
+	prove   prover // only enable needs this and boot
 	clock   func() time.Time
+	boot    func() time.Duration // goes on while the host sleeps
 	// at is a test barrier: it is called before each step of enable.
 	at func(step int)
+	// pause is how long enable waits before it asks again. 0 means one second.
+	pause time.Duration
 	// wait is how long the drain may take, in all. 0 means drainLimit.
 	wait time.Duration
 }
 
 // drainLimit is how long disable waits, in all, until no API answer holds detail any more.
 const drainLimit = time.Minute
+
+// The steps between 4 and 5, and between 5 and 6, in which maintain proves that expiry works.
+const step4a, step5a = 40, 50
 
 // databaseLimit is the same for everything that it does in the database.
 const databaseLimit = 5 * time.Minute
@@ -147,21 +154,59 @@ func (c command) enable(ctx context.Context, p policy) error {
 		return errors.Join(errNotConfirmed, err)
 	}
 	step(4)
-	if err := c.ask(ctx, askPrepared, hashOf(prepared.line())); err != nil {
+	id := hashOf(prepared.line())
+	if err := c.ask(ctx, askPrepared, id); err != nil {
 		return errors.Join(errNotConfirmed, err)
+	}
+	// The service's 150 s have begun before this yes, so they never end after these.
+	began := c.boot()
+	inTime := func(since reading) error {
+		if now := c.boot(); !in(attemptTime, began, now) || !in(proofTime, since.clock, now) {
+			return errTooLate
+		}
+		return nil
 	}
 	if err := db.settle(ctx, seen); err != nil {
 		return errors.Join(errNotConfirmed, err)
 	}
-	step(5)
 	still := func() error { return c.holds(prepared, prepared) }
-	if err := turnOn(ctx, db, seen, p, still); err != nil {
+	step(step4a)
+	off, err := c.proven(ctx, db, phaseOff, id, inTime, func() (policy, error) {
+		now, err := loadPolicy(ctx, db)
+		if err == nil && (now.Enabled || now.tied || now.Revision != seen.Revision || now.rows != seen.rows) {
+			err = errChangedMeanwhile
+		}
+		return now, errors.Join(err, still())
+	})
+	if err != nil {
+		return errors.Join(errNotConfirmed, err)
+	}
+	// From here on never back: the policy is sent once, and phase off is never asked for again.
+	step(5)
+	err = turnOn(ctx, db, seen, p, off.at, func() error { return errors.Join(still(), inTime(off)) })
+	if err = errors.Join(err, inTime(off)); err != nil {
+		return errors.Join(errNotConfirmed, err)
+	}
+	// The binding of phase on comes only from a row that was read here. It is never calculated
+	// in advance: a row that comes late would otherwise still get its proof.
+	step(step5a)
+	on, err := c.proven(ctx, db, phaseOn, id, func(reading) error { return inTime(off) }, func() (policy, error) {
+		now, err := loadPolicy(ctx, db)
+		if err == nil && (!now.on() || !now.same(p)) {
+			err = errOtherPolicy
+		}
+		return now, errors.Join(err, still())
+	})
+	if err != nil {
 		return errors.Join(errNotConfirmed, err)
 	}
 	step(6)
-	grant, began := prepared.grant(), false
+	grant, written := prepared.grant(), false
 	err = c.locked(prepared, prepared, func() error {
-		began = true
+		if err := inTime(on); err != nil {
+			return err
+		}
+		written = true
 		if err := c.live.publish(grant); err != nil {
 			return err
 		}
@@ -175,18 +220,26 @@ func (c command) enable(ctx context.Context, p policy) error {
 		if err := c.holds(prepared, grant); err != nil {
 			return err
 		}
+		if err := inTime(on); err != nil {
+			return err
+		}
 		if err := c.record.publish(grant); err != nil {
 			return err
 		}
 		return c.holds(grant, grant)
 	})
-	if err != nil && !began {
+	if err != nil && !written {
 		return errors.Join(errNotConfirmed, err)
 	} else if err != nil {
 		return errors.Join(errMaybeActive, err)
 	}
 	step(8)
-	if err := c.ask(ctx, askActive, grant.generation()); err != nil {
+	// A late answer does not say that there is no grant, and nobody asks again.
+	err = c.ask(ctx, askActive, grant.generation())
+	if !in(attemptTime, began, c.boot()) {
+		err = errors.Join(err, errTooLate)
+	}
+	if err != nil {
 		return errors.Join(errMaybeActive, err)
 	}
 	return nil

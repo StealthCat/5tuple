@@ -117,7 +117,7 @@ func run(ctx context.Context, args []string) error {
 	live := records(os.Getenv(liveEnv))
 	switch args[0] { // these block detail before they need the database
 	case "enable":
-		return command{record: d, live: live, connect: clientFromEnv, ask: grantFromEnv(roleEnable), clock: time.Now}.enable(ctx, p)
+		return command{record: d, live: live, connect: clientFromEnv, ask: grantFromEnv(roleEnable), prove: proofsFromEnv(roleEnable), clock: time.Now, boot: bootTime}.enable(ctx, p)
 	case "disable", "disable-durable":
 		if asked.After(time.Now()) {
 			return errors.New("-requested-at is in the future")
@@ -168,7 +168,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	case "maintain":
-		return maintainLoop(ctx, newMaintainer(db, d, grantFromEnv(roleMaintain)), once)
+		m := newMaintainer(db, d, grantFromEnv(roleMaintain))
+		m.prove = proofsFromEnv(roleMaintain)
+		return maintainLoop(ctx, m, once)
 	}
 	return write(ctx, db, d, grantFromEnv(roleWriter), block, path)
 }
@@ -187,10 +189,40 @@ func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
 		if err != nil && ctx.Err() == nil {
 			fmt.Fprintln(os.Stderr, err)
 		}
+		if err != nil {
+			m.quiet = false
+		}
+		if !m.between(ctx, 10*time.Second, err == nil) {
+			return nil
+		}
+	}
+}
+
+// between waits for the next ordinary run, and returns false if ctx ends. Every second it
+// looks at the local record, whether an opt-in needs a proof. ready says that the last ordinary
+// run has deleted everything that it should, or nothing may be proved.
+func (m *maintainer) between(ctx context.Context, wait time.Duration, ready bool) bool {
+	next := time.After(wait)
+	last := ""
+	for {
 		select {
 		case <-ctx.Done():
-			return nil
-		case <-time.After(10 * time.Second):
+			return false
+		case <-next:
+			return true
+		case <-time.After(time.Second):
+		}
+		if !ready {
+			continue
+		}
+		var r maintenanceResult
+		_, err := m.answer(ctx, &r)
+		if r != (maintenanceResult{}) { // a proof deleted something
+			report("maintenance", r)
+		}
+		if err != nil && ctx.Err() == nil && err.Error() != last {
+			last = err.Error()
+			fmt.Fprintln(os.Stderr, last)
 		}
 	}
 }

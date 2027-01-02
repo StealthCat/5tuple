@@ -334,12 +334,16 @@ func (p policy) params() params {
 }
 
 // turnOn writes a new policy, but only if the table is still as seen. So an opt-in that was
-// held back cannot undo a withdrawal. It reads the policy back before it returns.
-func turnOn(ctx context.Context, db *client, seen, p policy, look func() error) error {
+// held back cannot undo a withdrawal. Nor can it write anything unless it starts within 30 s
+// from that time of the database: the proof that came before would be too old. The database
+// takes the time when the statement starts, so a slow one can still write its row later.
+// It reads the policy back before it returns.
+func turnOn(ctx context.Context, db *client, seen, p policy, from int64, look func() error) error {
 	ps := p.params()
-	ps["rows"], ps["seen"] = seen.rows, seen.Revision
+	ps["rows"], ps["seen"], ps["from"], ps["until"] = seen.rows, seen.Revision, from, from+proofTime.Milliseconds()
 	err := whenFree(ctx, look, func() error {
-		return db.as(policyID).exec(ctx, policyRow+" WHERE (SELECT count() = {rows:UInt64} AND max(revision) = {seen:UInt64} FROM flowwatch.policy)", ps)
+		return db.as(policyID).exec(ctx, policyRow+` WHERE (SELECT count() = {rows:UInt64} AND max(revision) = {seen:UInt64} FROM flowwatch.policy)
+			AND toUnixTimestamp64Milli(now64(3, 'UTC')) >= {from:Int64} AND toUnixTimestamp64Milli(now64(3, 'UTC')) < {until:Int64}`, ps)
 	})
 	if err != nil {
 		return err
@@ -354,10 +358,12 @@ func confirmPolicy(ctx context.Context, db *client, p policy) error {
 		return err
 	}
 	if !saved.on() || !saved.same(p) {
-		return errors.New("the database has another policy than the one that was asked for")
+		return errOtherPolicy
 	}
 	return nil
 }
+
+var errOtherPolicy = errors.New("the database has another policy than the one that was asked for")
 
 var errRevision = errors.New("the policy has no higher revision left, so the withdrawal cannot be confirmed")
 

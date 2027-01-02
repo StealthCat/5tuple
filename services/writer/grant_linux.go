@@ -70,6 +70,7 @@ type witness struct {
 	state       string // "", prepared, enabled or closed
 	outstanding int    // API checks that have not ended
 	latched     *os.File
+	proof       proofState
 	// The last look.
 	agreed    record // what both folders hold, if it is the same
 	withdrawn bool   // some grant is, so nothing is permitted
@@ -80,6 +81,11 @@ const closed = "closed" // this grant has ended, but its drain can still be conf
 
 // look reads both folders. Record first: a grant is published there last. Call it with mu.
 func (w *witness) look() {
+	defer func() {
+		if w.state != statePrepared {
+			w.proof.end()
+		}
+	}()
 	w.agreed, w.withdrawn, w.ended = record{}, false, false
 	rec, recErr := w.record.read()
 	recErr = errors.Join(recErr, w.record.sound(false))
@@ -92,6 +98,8 @@ func (w *witness) look() {
 	}
 	liveErr = errors.Join(liveErr, sound)
 	empty := sound == nil && w.live.empty()
+	// The clock last. Read before a pause, it could make something late look early.
+	w.proof.now = w.proof.clock()
 
 	if recErr == nil && rec.State == stateOff && empty {
 		if w.outstanding == 0 && w.latched == nil {
@@ -110,17 +118,23 @@ func (w *witness) look() {
 		}
 		return
 	}
-	var seen []record
-	if recErr == nil && (rec.State == statePrepared || rec.State == stateEnabled) {
-		seen = append(seen, rec)
+	if recErr != nil {
+		rec = record{}
 	}
-	if liveErr == nil && (live.State == statePrepared || live.State == stateEnabled) {
-		seen = append(seen, live)
+	if liveErr != nil {
+		live = record{}
+	}
+	var seen []record
+	for _, r := range []record{rec, live} {
+		if r.State == statePrepared || r.State == stateEnabled {
+			seen = append(seen, r)
+		}
 	}
 	if w.clean && len(seen) > 0 {
 		w.clean = false
 		if seen[0].State == statePrepared {
 			w.generation, w.preparation, w.state = seen[0].Generation, hashOf(seen[0].line()), statePrepared
+			w.proof.begin()
 		}
 	}
 	for _, r := range seen {
@@ -131,8 +145,11 @@ func (w *witness) look() {
 	if len(seen) == 2 && seen[0] == seen[1] {
 		w.agreed = seen[0]
 	}
+	if w.state == statePrepared {
+		w.moves(rec, live)
+	}
 	switch {
-	case w.state == statePrepared && w.agreed.State == stateEnabled:
+	case w.state == statePrepared && w.agreed.State == stateEnabled && w.proof.permits():
 		w.state = stateEnabled
 	case w.state == stateEnabled && w.agreed.State != stateEnabled:
 		w.state = closed // there is no way back, whatever the folders say later
@@ -150,7 +167,12 @@ func (w *witness) answers(question, id string) bool {
 	w.look()
 	switch question {
 	case askPrepared:
-		return w.state == statePrepared && w.agreed.State == statePrepared && id == w.preparation
+		yes := w.follows(id)
+		if yes && w.proof.began == nil { // the 150 s begin before the first yes is sent
+			began := w.proof.now
+			w.proof.began = &began
+		}
+		return yes
 	case askActive, askStore, askPromote:
 		return w.active() && id == w.generation
 	case askDrained:
@@ -229,6 +251,7 @@ type grantService struct {
 func newGrantService(record, live records, files material) (*grantService, error) {
 	s := &grantService{witness: witness{record: record, live: live, checkLive: true}, limit: grantTime, hold: holdTime, tick: 100 * time.Millisecond}
 	s.places.role = map[*role]int{}
+	s.proof.clock, s.proof.life = bootTime, newAttempt()
 	var err error
 	if s.conf, s.trust, err = serverTLS(files); err != nil {
 		return nil, err
@@ -348,16 +371,22 @@ func (s *grantService) handle(raw net.Conn) {
 	defer leave()
 	var q []byte
 	for !strings.HasSuffix(string(q), "\n") {
-		b := make([]byte, 128-len(q))
+		b := make([]byte, r.longest(q)-len(q)) // never empty: see below
 		n, err := c.Read(b)
 		q = append(q, b[:n]...)
-		if err != nil || len(q) == 128 && q[127] != '\n' {
+		if err != nil || len(q) >= r.longest(q) && q[len(q)-1] != '\n' {
 			return
 		}
 	}
 	if r == roleAPI {
 		if m := askAPI.FindSubmatch(q); m != nil {
 			s.answerAPI(raw, c, string(m[1]), leave)
+		}
+		return
+	}
+	if line := s.reply(r, q); line != "" {
+		if _, err := c.Write([]byte(line)); err == nil {
+			_ = c.CloseWrite()
 		}
 		return
 	}
