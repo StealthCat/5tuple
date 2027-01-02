@@ -22,10 +22,13 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
 (async () => {
   const browser = await chromium.launch(), results = [], only = process.env.ONLY;
 
-  /* A page with a fake service. t.api.name and t.api.minutes can change at any time. api.edit(op, body, ask) may replace an answer or wait. */
+  /* A page with a fake service. t.api.name and t.api.minutes can change at any time. api.edit(op, body, ask, hold) may replace an answer or wait. */
   async function visit({ name = 'healthy', hash = '#page=collector&minutes=60&zone=UTC', skew = 0, edit, ready = true, url = PAGE, ...options } = {}) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options });
     const page = await context.newPage(), api = { name, minutes: 0, edit, down: false, calls: [], problems: [] };
+    const pending = new Set(), onPurpose = new Set(); // requests without an answer, and those a check is holding back
+    page.on('request', r => { if (r.url().startsWith(ORIGIN + '/api/')) pending.add(r); });
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, r => pending.delete(r));
     page.on('pageerror', e => api.problems.push(e.message));
     page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) api.problems.push(m.text()); });
     await page.route('**/*', async route => {
@@ -43,18 +46,25 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       const ask = async () => ({ status: 200, data: op === 'flows/query' ? { ...flows, range: body.range } : op === 'rankings/query' ? { ...ranking(body.dimension), range: body.range } : op === 'status' ? whole(fixtures.status(api.name, now))
         : fixtures.build(api.name, { from: Date.parse(body.range.from_utc), to: Date.parse(body.range.to_utc), bucket: body.bucket_seconds, now, source: body.source_id }) });
       try {
-        const a = await (api.edit ? api.edit(op, body, ask) : ask());
+        const hold = held => new Promise(go => { onPurpose.add(request); held.push(() => { onPurpose.delete(request); go(); }); });
+        const a = await (api.edit ? api.edit(op, body, ask, hold) : ask());
         await route.fulfill({ status: a.status, contentType: 'application/json', headers: a.retry ? { 'Retry-After': a.retry } : {}, body: JSON.stringify(a.data) }).catch(() => {});
       } catch (e) { api.problems.push(e.message); }
     });
     page.setDefaultTimeout(8000);
     await page.clock.install({ time: T0 + skew });
     await page.goto(url + hash);
+    const idle = async () => { // real time, so that the page's clock never overtakes an answer
+      for (const end = Date.now() + 2000; ; await new Promise(r => setTimeout(r, 10))) {
+        const late = [...pending].filter(r => !onPurpose.has(r)).map(r => new URL(r.url()).pathname);
+        if (!late.length) return; if (Date.now() > end) throw Error('No answer to ' + late.join(', '));
+      }
+    };
     const t = {
-      page, api, text: (sel = '#page') => page.innerText(sel), lead: () => page.innerText('.he-lead h2'),
+      page, api, idle, text: (sel = '#page') => page.innerText(sel), lead: () => page.innerText('.he-lead h2'),
       count: op => api.calls.filter(c => c.op.startsWith(op)).length,
       settled: () => until(async () => await page.getAttribute(':is(#page, #health) > .fw-stack', 'aria-busy') === 'false' && !/^Loading/.test(await t.lead()), 'page to load'),
-      async pass(minutes) { api.minutes += minutes; for (let left = minutes * MIN + 1000; left > 0; left -= 5000) { await page.clock.runFor(Math.min(left, 5000)); await pause(20); } },
+      async pass(minutes) { api.minutes += minutes; for (let left = minutes * MIN + 1000; left > 0; left -= 5000) { await idle(); await page.clock.runFor(Math.min(left, 5000)); } },
       async leadIs(re) { await until(async () => re.test(await t.lead()), re + ', got ' + await t.lead()); },
       figure: async (name, card = '.he-counts') => (await page.locator(card + ' .fw-metrics > div', { has: page.locator('dt', { hasText: new RegExp('^' + name) }) }).first().locator('dd').innerText())
     };
@@ -186,11 +196,11 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
     ['a wait asked for by the service is kept', async open => {
       const t = await open(); t.api.edit = refuse(429, 'too_many_requests', '90');
       await t.page.selectOption('#preset', '15'); await t.leadIs(/Too many requests/); const n = t.api.calls.length; t.api.edit = undefined;
-      await t.page.selectOption('#preset', '60'); await t.page.clock.runFor(80000); assert.equal(t.api.calls.length, n);
-      t.api.minutes = 1; await t.page.clock.runFor(12000); await t.leadIs(/No decode problems/);
+      await t.page.selectOption('#preset', '60'); await t.idle(); await t.page.clock.runFor(80000); assert.equal(t.api.calls.length, n);
+      t.api.minutes = 1; await t.idle(); await t.page.clock.runFor(12000); await t.leadIs(/No decode problems/);
     }],
     ['answers out of order: only the newest range counts', async open => {
-      const held = [], t = await open({ name: 'recovered', ready: false, edit: async (op, body, ask) => { if (op.startsWith('windows')) await new Promise(r => held.push(r)); return ask(); } });
+      const held = [], t = await open({ name: 'recovered', ready: false, edit: async (op, body, ask, hold) => { if (op.startsWith('windows')) await hold(held); return ask(); } });
       await until(() => held.length === 1, 'first'); await t.page.selectOption('#preset', '15'); await until(() => held.length === 2, 'second');
       assert.match(await t.lead(), /Loading/); held[1](); await t.settled(); const shown = await t.text(); held[0](); await pause(100); assert.equal(await t.text(), shown); assert.match(shown, /No decode problems/);
     }],
@@ -259,15 +269,15 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
         await until(async () => JSON.stringify(await p.evaluate(() => FlowLive.handoff.get().filter)) === '{}', tell + ' clears the selection');
         await until(async () => said.test(await t.text('main')), tell + ' says so');
         for (const other of ['overview', 'investigate', 'collector']) { assert.doesNotMatch(await p.innerHTML('#main'), /192\.0\.2|2001:db8|13:20 to 13:35/, tell + ' seen from ' + other); await go(p, other); }
-        t.api.edit = null; await go(p, where === 'collector' ? 'overview' : 'collector'); await p.waitForSelector(ready[where === 'collector' ? 'overview' : 'collector']); // signed in again
+        await t.idle(); t.api.edit = null; await go(p, where === 'collector' ? 'overview' : 'collector'); await p.waitForSelector(ready[where === 'collector' ? 'overview' : 'collector']); // signed in again
         assert.deepEqual(await p.evaluate(() => FlowLive.handoff.get().filter), {}, tell);
       }
     }],
     ['live shell: an answer that arrives after a page change or sign-out changes nothing', async open => {
       for (const way of ['page change', 'sign-out elsewhere', 'sign-out here']) for (const late of ['status', 'windows/query']) {
-        const held = [], t = await live(open), p = t.page, tell = way + ', ' + late; let hold = true;
-        t.api.edit = async (op, body, ask) => { if (hold && op === late) { const a = await ask(); await new Promise(r => held.push(r)); return a; } return ask(); };
-        await range(p, 1440); await until(() => held.length, tell + ' held'); hold = false;
+        const held = [], t = await live(open), p = t.page, tell = way + ', ' + late; let holding = true;
+        t.api.edit = async (op, body, ask, hold) => { if (holding && op === late) { const a = await ask(); await hold(held); return a; } return ask(); };
+        await range(p, 1440); await until(() => held.length, tell + ' held'); holding = false;
         if (way === 'sign-out here') await p.evaluate(() => FlowLive.handoff.clear());
         else {
           await go(p, 'overview'); await p.waitForSelector('#overview .ov-item');
@@ -278,7 +288,7 @@ const pause = ms => new Promise(r => setTimeout(r, ms));
       }
       // The other way round: an overview answer that arrives once this page is shown.
       const held = [], t = await live(open), p = t.page; await go(p, 'overview'); await p.waitForSelector('#overview .ov-item');
-      t.api.edit = async (op, body, ask) => { if (op === 'rankings/query') { await new Promise(r => held.push(r)); return { status: 401, data: { error: 'sign_in_required' } }; } return ask(); };
+      t.api.edit = async (op, body, ask, hold) => { if (op === 'rankings/query') { await hold(held); return { status: 401, data: { error: 'sign_in_required' } }; } return ask(); };
       await p.evaluate(x => FlowLive.handoff.set(x), { filter: { protocol: [6] } }); await range(p, 1440); await until(() => held.length, 'rankings held');
       await go(p, 'collector'); await t.settled(); held.forEach(r => r()); await pause(120); assert.match(await t.lead(), /Recovered|Brief|brief|problem/); assert.deepEqual(await p.evaluate(() => FlowLive.handoff.get().filter), { protocol: [6] });
     }],
