@@ -167,7 +167,8 @@ func (w *witness) answers(question, id string) bool {
 	w.look()
 	switch question {
 	case askPrepared:
-		yes := w.follows(id)
+		// Without a clock there is no yes, and a start that is already there stays.
+		yes := w.follows(id) && w.proof.now >= 0
 		if yes && w.proof.began == nil { // the 150 s begin before the first yes is sent
 			began := w.proof.now
 			w.proof.began = &began

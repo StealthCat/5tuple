@@ -181,7 +181,11 @@ func (c command) enable(ctx context.Context, p policy) error {
 	if err != nil {
 		return errors.Join(errNotConfirmed, err)
 	}
-	// From here on never back: the policy is sent once, and phase off is never asked for again.
+	// From here on never back: phase off is never asked for again. The database gets the policy
+	// at most once. It is sent again only after a clear refusal as busy (216 or 373), because then
+	// nothing has started. That is the same statement with the same times, for at most a second,
+	// and only after another look at the records and the clock. After any other reply, or none,
+	// it is never sent again.
 	step(5)
 	err = turnOn(ctx, db, seen, p, off.at, func() error { return errors.Join(still(), inTime(off)) })
 	if err = errors.Join(err, inTime(off)); err != nil {
