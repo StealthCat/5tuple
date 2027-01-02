@@ -43,7 +43,7 @@ Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` 
 
 Turning storage on starts empty and refuses anything observed earlier, so old data cannot be replayed. Keep `maintain` running after `disable`: it also deletes a batch that was still on its way.
 
-**The first minute is discarded.** After every start, `write` waits for a maintenance run that is later than all it finds, also if those lie in the future. From then on it still reads and drops everything for 60 seconds, and counts all of that in `dropped_at_start`. So nothing from before the opt-in waits in the socket, and a run from before it never counts, also if the clock was set back. In that case, nothing is stored until the clock has passed the old run.
+**The first minute is discarded.** After every start, `write` waits for a maintenance run that is later than all it finds, also if those lie in the future. From then on it still reads and drops everything for 60 seconds, and counts all of that in `dropped_at_start`. If that run comes late, the 60 seconds also begin late. So nothing from before the opt-in waits in the socket, and a run from before it never counts, also if the clock was set back. In that case, nothing is stored until the clock has passed the old run. Waiting has no time limit while the checks succeed. But once such a run was seen, the writer ends when the newest one is 5 minutes old.
 
 ## Grant service
 
@@ -77,10 +77,10 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 | `request_recorded` | The withdrawal is in the record and survives a restart |
 | `access_fenced` | No API answer holds detail any more, and no new one can begin |
 | `purge_verified` | Every table is empty, the policy is off, and nothing can arrive late |
-| `requested_at`, `delete_by` | When the withdrawal was first asked for, and 24 hours later. Trying again changes neither |
+| `requested_at`, `delete_by` | When the withdrawal was first asked for, as known from the record, the live folder or the operator, and 24 hours later. Trying again never makes it later |
 | `blocked_by` | `detail record`: holds through outages and restarts. `live folder`: only until a restart. `database`: only this database blocks, so an old copy of it would not. `NOTHING`: detail can be used |
 | `deletion_confirmed` | The same as `purge_verified` |
-| `deadline` | What became of `delete_by`, judged after the deletion: `open`, `met`, or `missed` if data was still there later. `unproven` if it was too late to tell when the data went, or if the record of an earlier withdrawal may be lost |
+| `deadline` | What became of `delete_by`, judged after the deletion: `open`, `met`, or `missed` if data was still there later. `unproven` if it was too late to tell when the data went, or if the record of an earlier withdrawal may be lost, such as with an empty live folder while detail was on |
 
 `deadline` is only about those 24 hours. Every event and total also has its own earlier or later limit, which `maintain` enforces. The report says nothing about that one: if `maintain` was stopped as well, data may have stayed beyond its own limit although `deadline` is `met`.
 
@@ -123,9 +123,9 @@ A program can be paused just before it sends a statement, and go on after a with
 
 - **Every INSERT** carries the policy: its revision, start and limits must still be the newest. Otherwise it stores nothing.
 - **Every other change,** such as emptying, moving or dropping a partition, runs in a database session. Its name comes from the newest opt-in, so a later one can ask for it. The program opens the session, checks that the change is still right, and then sends it. Waiting for a fixed time instead would not be enough, because an accepted request can take any time.
-- **A new opt-in first asks for all old sessions,** each account for its own: `enable` before it turns the policy on, `maintain` before its first promotion and after every restart. An unused session is closed, and its late statement refused. Only if the database then says that it is gone, the opt-in goes on. **If one is still in use, nothing new is stored:** `enable` fails, or `maintain` completes no run. It works again by itself once the old request has ended.
+- **A new opt-in first asks for all old sessions,** each account for its own: `enable` before it turns the policy on, `maintain` before its first promotion and after every restart. An unused session is closed, and its late statement refused. Only if the database then says that it is gone, the opt-in goes on. **If one is still in use, nothing new is stored:** this attempt ends at once. `maintain` completes no run and tries again at its next one. `enable` fails: run `disable`, then `enable` again. Every attempt checks everything from the start.
 - **Expiry and every purge** have sessions of their own, so an old promotion does not stop them. If one of them is itself held, the run fails and says so.
-- **At most 100 opt-ins,** because all of their names are asked for, within 5 seconds. After that, make a new lab.
+- **At most 100 opt-ins,** because all of their names are asked for, within 5 seconds together. Maintenance can still check 100, but `enable` refuses one more. After that, make a new lab.
 - **What is already running** holds one of three fixed query IDs. `disable` waits until all three are free, deletes, and does both again.
 
 ## When things go wrong
@@ -250,9 +250,9 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Late statements | Each of 7 inserts, held back or caught while it runs, stores nothing after a withdrawal and a new opt-in. Without its rule, it does |
 | Requests that hold their session | The database has accepted an old purge, emptying, move, partition or totals deletion, but not its last byte. The new opt-in takes no row until it has ended, and expiry goes on, also right after the withdrawal and after a restart. Without asking for the session, new rows are lost |
 | Two old programs with the same session name | The second cannot revive the statement of the first |
-| Session answers | Only code 372 counts as proof. A 200 with a missing, other or cut body, a session that does not close, no answer, or more than 100 opt-ins stop the opt-in |
+| Session answers | Only code 372 counts as proof. A 200 with a missing, other or cut body, a session that is in use or does not close, no answer, or more than 100 opt-ins stop the attempt |
 | Clock set back before an opt-in | A run from before it that looks later opens the writer only if the rule is left out. Neither does a new run in the same millisecond |
-| Two `maintain` processes | Only one gets the lock, also across containers with a read-only folder, and it is free again after a kill |
+| Two `maintain` processes | Only one gets the lock, and it is free again after a kill. If a statement of the killed one is still open, the second promotes nothing. With the lock alone, rows of a new opt-in are lost |
 | Early expiry | Each of the 6 tables with a deadline is empty 4 minutes before it and not yet 6 minutes before, also without the grant service and for rows that were never counted |
 | Withdrawal under load | 15 seconds of repeated opt-ins with writer and maintenance running: nothing is left, right away or later |
 | Keys for tests | Gone after success, failure, an interrupt and a hard kill |
@@ -277,7 +277,7 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 - **A copied or restored environment** has its own record and grant service. Nothing here can tell it from the original.
 - **If the grant service ends during an opt-in,** or an API answer is lost, no later drain can be confirmed. That lab needs to be replaced. The same holds for an old `off` record.
 - **A statement that was permitted just before** the service ended can still run. The purge deals with it.
-- **Only one `maintain` promotes.** It locks the folder of the record, which it can only read. A second one deletes what is due and reports an error. This works if both see the same folder on the same host.
+- **Only one `maintain` promotes.** It locks the folder of the record, which it can only read. A second one deletes what is due and reports an error. This works if both see the same folder on the same host. The lock alone permits nothing: a killed process can leave a request in the database, so the next one asks for it first.
 - `enable` cannot read the time of the last maintenance run. If the clock was set back, a run may lie in the future. Then nothing is stored until the clock has passed it.
 
 - The monotonic clock stands still while the host is suspended. Events in memory then stay for that time too.
