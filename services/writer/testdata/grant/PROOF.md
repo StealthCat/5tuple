@@ -1,6 +1,6 @@
-# Proof that expiry ran during an opt-in: contract, version 1, revision 3
+# Proof that expiry ran during an opt-in: contract, version 1, revision 4
 
-For [issue 171](https://github.com/StealthCat/5tuple/issues/171), from the [approved design](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8296257223). Cases: [`proof-v1.json`](proof-v1.json). All IDs, times and tokens are made up. Revision 1 is commit `54e9948`, revision 2 is `03f0fb4`. [What changed](#changed-in-revision-3) is at the end.
+For [issue 171](https://github.com/StealthCat/5tuple/issues/171), from the [approved design](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8296257223). Cases: [`proof-v1.json`](proof-v1.json). All IDs, times and tokens are made up. Revision 1 is commit `54e9948`, revision 2 is `03f0fb4`, revision 3 is `d9bb500`. [What changed](#changed-in-revision-4) is at the end.
 
 **Fixtures only. Nothing here is implemented. For disposable labs with synthetic data only.** The [contract of version 2](README.md) and all its files stay valid and unchanged. This adds conditions to an opt-in and takes none away.
 
@@ -14,7 +14,7 @@ An opt-in needs two phases, each with its own challenge: **off** before the poli
 3. `maintain` does its ordinary expiry first, and asks nobody for that. Only if the record says `prepared` and no other `maintain` has the lock, it **fetches** the challenge, which is handed out once.
 4. `maintain` then begins a separate [sweep](#sweep). It reads the ID and the policy itself, before and after, and **proves** with the binding that it calculated. Nobody tells it the expected one.
 5. `enable` asks once a second. `pending` uses nothing up. The first `consumed` uses the challenge up.
-6. After phase off, `enable` turns the policy on and **reads that the row is there** before it asks for phase on. After phase on, it publishes the grant: first the live folder, then the record.
+6. After phase off, `enable` turns the policy on and **reads that the row is there** before it calculates the binding of phase on and asks for it. After phase on, it publishes the grant: first the live folder, then the record.
 
 `enable` in the file lists each step and what a failure there means. There is no way around the exchange.
 
@@ -50,13 +50,15 @@ Same connection, certificates, exact comparison and end of stream as in `wire-v2
 Exactly 30 s or 150 s is too late, everywhere. Nothing renews a limit.
 
 - **30 s for a challenge,** from its issue: fetch, proof, consumption, and for phase on also the moment when the service itself sees the grant in **both** folders.
-- **30 s from phase off to phase on.** At the **first** consumption of a phase off, the service remembers when that challenge was **issued**. From then on "policy on" may be under way, also if the reply was lost. Nothing moves that time in this attempt. Less than 30 s after it, the service still issues phase on, or a new phase off after a lost reply. After that it issues neither, and only `disable` leads on.
+- **30 s from phase off to phase on.** At the **first** consumption of a phase off, the service remembers when that challenge was **issued**. From then on "policy on" may be under way, also if the reply was lost. Nothing moves that time in this attempt. Less than 30 s after it, the service still issues phase on, or a new phase off after a lost reply. **The proof of phase on must be accepted within these same 30 s too.** So both sweeps and "policy on" have to fit into them. After that it issues neither and accepts no such proof, and only `disable` leads on.
+  - A proof in time renews nothing. Consumption and grant still need the 30 s of their own challenge and the 150 s, and may come after the 30 s from phase off.
 - **150 s in all for one attempt,** counted twice:
   - **The service** notes its clock before it sends its first yes to `5tuple-prepared`. Nothing moves that start: no lost, late or repeated answer, no refused question, no other challenge, and no later look at the folders. A new attempt needs its own yes.
   - **`enable`** starts after it has received that yes, before its first question to the database in step 4a. It looks at its clock in every step until the answer of step 8.
   - **So the service never ends after `enable`,** but it may end earlier. A grant that the service first sees after the 150 s of `enable` is always refused.
   - **A grant that the service saw in time stays active,** also if the answer of step 8 comes too late or not at all. `enable` then says `detail may be active, run disable now`, never success, and does not ask again.
 - **The clock** is `CLOCK_BOOTTIME`, which goes on while the host sleeps. If it cannot be read, the answer is a refusal. **At every look, the service reads the record first, then the live folder, then the clock.** If it read the clock first, a pause could make a late grant look early. If it read the live folder first, a pause could make a good opt-in look out of order.
+- **For a proof it reads the clock once more,** last of all before it accepts, and checks every limit with that time. So a service that is held up in between accepts nothing late.
 - **1 s** for one question, as before.
 
 ## States in the service
@@ -67,11 +69,12 @@ One challenge at most, in memory. `rules` in the file names every rule.
 | none, or any | issued | `issue` for the preparation that the service follows, step 4 was answered with yes, both folders hold it, and there is time left. Phase on also needs phase off, see below |
 | issued | fetched | the first `fetch` |
 | fetched | proved | `prove` with the right binding |
-| fetched | ended | `prove` with any other binding |
+| fetched | ended | `prove` with any other binding, or for phase on 30 s or more after the issue of the first consumed phase off. Then `consume` is refused |
 | proved | consumed | `consume`. In phase on, this gives the permission to go from `prepared` to `enabled` |
 | any | ended | 30 s or 150 s are over, a newer challenge, the end of the attempt, or the end of the service |
 
 - **Phase on** needs the **newest** challenge of phase off to be consumed, and the 30 s from the first consumed one not to be over. A new one undoes the one before, also if that was consumed, but gives no more time. After phase on has begun, there is no phase off any more.
+- **The same proof again** is refused and changes nothing, also if it comes late.
 - **A refused `issue` changes nothing,** neither the challenge nor a permission.
 - **A newer challenge takes the permission back.** Once the grant is active, no age matters any more.
 
@@ -94,22 +97,26 @@ One challenge at most, in memory. `rules` in the file names every rule.
 | Step 4 refused, or no reply | Ends, as today |
 | `pending` | Asks again after 1 s, with the same challenge |
 | In 4a or 5a: refused, no reply, or 30 s over | Waits 1 s, then begins this step again, within the same 150 s. That needs **new** readings of the clock, the database's time and ID and the policy, a new challenge and a new sweep |
-| In 4a, no reply to `consume` | As above, but it may have been consumed. So the 30 s of 4a and 5 go on from that first reading. When they are over, ends |
-| In 5a, when the 30 s from phase off are over | The service refuses every phase on. Ends |
+| In 4a, no reply to `consume` | As above, but it may have been consumed. So the first start of its own clock **and the first database time** stay the ones that count, for 4a, 5 and the condition in "policy on". Later readings move neither. When the 30 s are over, ends |
+| In 5a, when the 30 s from phase off are over | The service refuses every phase on, issue and proof. Ends |
 | "Policy on" was sent, whatever the reply | Never back to 4a, never phase off again, never sent again |
 | Step 8 too late or without a reply | Ends. Detail may be active, `disable` now |
 | `enable` or the service ends | Nothing is resumed or repeated. `disable` first |
 
 ## Policy on
-The statement gets one more condition: the database's time is not before the one that was read in 4a, and less than 30 s after it. **The database takes the time when the statement starts,** so a slow one can still write its row later.
+The statement gets one more condition: the database's time is not before the one that was read in 4a, and less than 30 s after it. **After a lost reply to `consume` in 4a, that is the first reading,** however often it is read again: read at 0 and again at 20 s, a statement that starts at 32 s writes nothing. **The database takes the time when the statement starts,** so a slow one can still write its row later.
 
-**Such a late row is a failed attempt.** `enable` sees its own clock and ends with `not confirmed`. Once its 30 s are over, the service refuses phase on, and phase off too. Nothing is stored, promoted or shown, and no other `enable` begins before `disable` has confirmed everything. `late_policy` has the row before, during and after `disable`, without a reply, and with restarts. **`disable` never confirms while such a statement can still end.**
+**Such a late row is a failed attempt.** `enable` sees its own clock and ends with `not confirmed`. Once its 30 s are over, the service refuses phase off, and for phase on both the issue and the proof. Nothing is stored, promoted or shown, and no other `enable` begins before `disable` has confirmed everything. `late_policy` has the row before, during and after `disable`, without a reply, and with restarts. **`disable` never confirms while such a statement can still end.**
+
+**A row that comes 30 s or more after the issue of the first consumed phase off never leads to a grant, if `maintain` answers truthfully.** It proves phase on only after it has read the row, and then the service refuses. That holds whatever `enable` asks and when, also with a binding that it calculated in advance.
 
 **If the database's clock is set back,** a statement that was held back can still get through. Then both limits of 30 s in `enable` and in the service still hold.
 
 **Limit: the service cannot see the database.** It relies on `enable` for two things, and each has its `FAILING CONTROL`:
-- **`enable` must not ask for phase on before it has read the row.**
-- **`enable` must not ask for phase off again once "policy on" was sent.** While that statement still runs, `maintain` rightly reads off and proves it. The service refuses this once the 30 s are over, so a late row gains no time. [A reviewer's test with a real database](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8298159005) still ended with an active grant in revision 2. **Within the 30 s the service does not notice it.**
+- **`enable` must not ask for phase on before it has read the row.** It could calculate the binding in advance.
+- **`enable` must not ask for phase off again once "policy on" was sent.** While that statement still runs, `maintain` rightly reads off and proves it. The service refuses this once the 30 s are over. [A reviewer's test with a real database](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8298159005) still ended with an active grant in revision 2.
+
+**Within the 30 s the service notices neither,** and a `maintain` that reports falsely can still prove phase on without a row.
 
 ## Sweep
 | Phase | Statements |
@@ -147,6 +154,16 @@ All in `services/writer/`, in later commits on this branch, without new privileg
 
 Tests that opt in today need a `maintain` that runs. `service-v2.json` stays as it is, its test then asks step 4 and proves both phases before each live grant.
 
+## Changed in revision 4
+After the [second reviewer's replay](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8310012870) of `d9bb500`, as [decided by the lead](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8310045143):
+
+- **Phase on is also proved within the 30 s from phase off.** In revision 3 only its issue was. Asked at 29.6 s with a binding made in advance, a policy row of 34.4 s still led to a grant, up to just before 59.6 s.
+- **The clock once more** before a proof is accepted. The scenarios have a new step for that, `pause_in_proof`: the service is held up for so many seconds after its look and the other checks, right before it reads that clock.
+- **After a lost reply to `consume`,** the first database time counts for "policy on", not only the first start of the command's clock.
+- **One old scenario has another result:** "second challenge of phase on after phase off is 30 s old", from step 13 on. All other old scenarios keep steps and results.
+- **One old control has moved:** "150 s in all: proved after exactly 150 s" is now refused for two reasons, so a new scenario with a younger phase off tests the 150 s alone.
+- **Unchanged:** questions, answers, hashes, roles, places, all limits and their lengths. No new message, and nothing new on disk.
+
 ## Changed in revision 3
 After the reviews of `03f0fb4` by [#239](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8298073800) and a [second reviewer](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8298159005), as decided by the lead [here](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8298126140) and [here](https://github.com/StealthCat/5tuple/issues/171#issuecomment-8298249267):
 
@@ -160,8 +177,9 @@ After the reviews of `03f0fb4` by [#239](https://github.com/StealthCat/5tuple/is
 - **Unchanged:** questions, answers, hashes, roles, places and all limits. No new message, and nothing new on disk.
 
 ## Tested with these files
-- **A reference program** agrees with every frame, hash and scenario. Every control fails at the step that is named, counted from 0. For each limit and each question, accepting exactly 30 s or 150 s makes at least one scenario fail.
+- **A reference program** agrees with every frame, hash and scenario. Every control fails at the step that is named, counted from 0. For each limit and each question, accepting exactly 30 s or 150 s makes at least one scenario fail. So does each of 21 deliberately wrong services. One of them lacks only the new check of the proof.
+- **60,000 random opt-ins** in that program, with an `enable` that asks anything at any time and a truthful `maintain`: no grant for a row that came 30 s late or later. Without the new check there were 28. This is evidence from a model only.
 - **A separate throwaway version in Go,** put into the service of `f4cb73a`, agrees with all scenarios and controls too, and with every case of `service-v2.json`. There, its test asks step 4 and proves both phases before each live grant.
-- **ClickHouse 25.8.33.6, with empty tables:** tested for revision 2, each of the twelve missing rights makes exactly its own statement fail. Both existing accounts can read the ID and the time. The condition in "policy on" refuses at 30 s, and a statement that started at 28.5 s and ran for 3 s was written.
+- **ClickHouse 25.8.33.6, with empty tables:** tested for revision 2, each of the twelve missing rights makes exactly its own statement fail. Both existing accounts can read the ID and the time. The condition in "policy on" refuses at 30 s, and a statement that started at 28.5 s and ran for 3 s was written. For revision 4, with readings at 0 and 20 s and a statement at 32 s: with the first reading nothing is written, with the second one the row is.
 
 **Not tested here:** `begin_again`, `enable_cases`, `late_policy`, `independence`, `after_opt_in`, and everything in `sweep` except the rights, are requirements only. That includes the look at partition `0` and the sessions at the start of `maintain`. Not tested either: the new questions over TLS, a host that really sleeps, and two processes. Nothing was tested in a combined stack.
