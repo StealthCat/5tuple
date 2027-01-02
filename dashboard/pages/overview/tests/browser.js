@@ -501,22 +501,28 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       const t = await open({ url: LIVE }), p = t.page;
       t.api.down = true; await t.pass(1); await t.leadIs(/Can’t reach/); await p.click('nav [data-page="collector"]:visible'); await until(async () => /Can’t reach/.test(await t.text('#health')), 'other page');
       t.api.down = false;
-      let recovered = false, inflight = 0;
-      const isApi = q => q.url().includes('/api/');
-      const started = q => { if (isApi(q)) inflight++; }, ended = q => { if (isApi(q)) inflight--; };
-      const finished = r => { if (r.url() === ORIGIN + '/api/v1/windows/query' && r.ok()) recovered = true; };
-      p.on('request', started); p.on('requestfinished', ended); p.on('requestfailed', ended); p.on('response', finished);
+      let recovered = false;
+      const pending = new Set();
+      const started = q => { if (q.url().includes('/api/')) pending.add(q); };
+      const failed = q => { if (pending.has(q)) pending.delete(q); };
+      const finished = async q => {
+        if (!pending.has(q)) return;
+        try { if (q.url() === ORIGIN + '/api/v1/windows/query' && (await q.response())?.ok()) recovered = true; } finally { pending.delete(q); }
+      };
+      const healthy = async () => !pending.size && await p.getAttribute('#health > .fw-stack', 'aria-busy') === 'false' && /One brief decode problem/.test(await p.innerText('.he-lead h2')) && await p.locator('.he-strip').isVisible();
+      p.on('request', started); p.on('requestfinished', finished); p.on('requestfailed', failed);
       try {
         // The first retry is backoff(0) = 15 s. Pause there so its answers can arrive in real time instead of racing the 15 s request timeout.
         await p.clock.pauseAt(await p.evaluate(() => Date.now()) + 15000);
-        await until(async () => recovered && !/Can’t reach/.test(await t.text('#health')), 'the collector page retries');
+        await until(async () => recovered && await healthy(), 'the collector page retries');
         const target = await p.evaluate(() => Date.now()) + 120000;
         for (;;) { // Advance in 5 s steps, paused at each, so refreshes (and any hidden retry) also finish in real time.
           const now = await p.evaluate(() => Date.now()); if (now >= target) break;
           await p.clock.pauseAt(Math.min(now + 5000, target));
-          await until(async () => inflight === 0 && await p.getAttribute('#health > .fw-stack', 'aria-busy') === 'false', 'answers to settle');
+          await until(healthy, 'answers to settle');
         }
-      } finally { p.off('request', started); p.off('requestfinished', ended); p.off('requestfailed', ended); p.off('response', finished); }
+        await until(healthy, 'answers to settle');
+      } finally { p.off('request', started); p.off('requestfinished', finished); p.off('requestfailed', failed); }
       assert.equal(t.count('rankings'), 3, 'no retry for a page that is not shown');
       await p.evaluate(() => history.replaceState({ ...history.state, other: 7 }, '', '#page=overview')); await p.reload(); await t.settled();
       assert.match(p.url(), /minutes=60/); assert.equal(await p.evaluate(() => history.state.other), 7);
