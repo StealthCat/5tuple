@@ -112,17 +112,31 @@ docker compose -f compose.yaml config --quiet
 docker compose -f compose.yaml config --services
 ```
 
-The service list should contain only `preflight`, `history`, `collector`, `api` and `proxy`. Stay in `deploy/` for the next steps. The one-shot configuration check should print `preflight: ok`.
+Check that the service list contains exactly `preflight`, `history`, `collector`, `api` and `proxy`. Stop if it differs. Stay in `deploy/` for the next steps.
 
 ```sh
-docker compose -f compose.yaml build
-docker compose -f compose.yaml run --rm preflight
+docker compose -f compose.yaml build &&
+docker compose -f compose.yaml run --rm preflight &&
 docker compose -f compose.yaml up -d --wait
+```
+
+Continue only if the build and startup succeeded and the configuration check printed `preflight: ok`. Verify the services and published ports before sending any requests.
+
+```sh
 docker compose -f compose.yaml ps -a
+```
+
+Expect `preflight` to have exited with code 0 and the other four services to be up. In the **PORTS** column, only `proxy` should publish a port. For this example, the only mapping is `127.0.0.1:8443->8443/tcp`. The collector receives UDP 2055 directly on the host network. Internal ports such as the API’s TCP 8443 have no host mapping.
+
+**Stop if any check fails or the mapping differs.** Correct the settings and repeat the checks before sending any traffic or creating an administrator.
+
+Now check the signed-out status through the proxy.
+
+```sh
 sudo curl --cacert /srv/5tuple-secrets/ui_ca -sS -o /dev/null -w '%{http_code}\n' https://127.0.0.1:8443/api/v1/status
 ```
 
-Expect preflight to exit successfully and the four long-running services to be up. The signed-out status request should return **401**. That tests the proxy and API. It says nothing about incoming flows.
+**Continue to step 4 only if the request succeeds and prints `401`.** This checks the proxy and API. It says nothing about incoming flows.
 
 ### 4. Create the first administrator
 
