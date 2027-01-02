@@ -143,6 +143,8 @@ const FlowExplorer = (() => {
       }
       if (kind === 'expired') return message('This snapshot expired. Start a new search.', 'Restart');
       if (kind === 'broken') return message('The query or cursor was rejected. Check the filters and restart.', 'Restart');
+      if (kind === 'timeout') return message('The flow request timed out.', 'Try again');
+      if (kind === 'offline') return message('Couldn’t connect to the flow service.', 'Try again');
       message('Flow data is temporarily unavailable.', 'Try again');
     }
 
@@ -184,7 +186,9 @@ const FlowExplorer = (() => {
 
     function render() {
       const { flows, totals, coverage, sampling, freshness } = data;
-      const notes = [count(totals.records) + ' observed records', 'Page ' + (page + 1)];
+      const notes = coverage.state === 'none'
+        ? ['No flow coverage']
+        : [count(totals.records) + ' observed records', 'Page ' + (page + 1)];
       if (sampling.state === 'mixed' || sampling.state === 'reported') notes.push('Sampled traffic · ' + count(sampling.records_with_evidence) + ' records with sampling evidence · No scaling');
       else if (sampling.state === 'unresolved') notes.push('Sampling unknown');
       if (coverage.state === 'partial') notes.push('Partial coverage');
@@ -193,7 +197,10 @@ const FlowExplorer = (() => {
       message(notes.join(' · '));
       results.hidden = false;
       if (!flows.length) {
-        results.replaceChildren(el('p', 'fw-empty', coverage.state === 'none' ? 'No stored data for this range.' : 'No matching flows. Try removing a filter.'));
+        let text = 'No matching flows. Try removing a filter.';
+        if (coverage.state === 'none') text = 'No stored data for this range.';
+        if (coverage.state === 'partial') text = 'No matching flows in the covered part of this range.';
+        results.replaceChildren(el('p', 'fw-empty', text));
         return;
       }
       const keys = Object.keys(names).filter(k => visible.has(k));

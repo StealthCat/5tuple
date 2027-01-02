@@ -1,5 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require('playwright');
@@ -181,6 +182,99 @@ delete mixed.flows[1].flow.ingress_vlan;
       assert.equal(requests.length, n);
       assert.equal(await p.locator('#flows table').count(), 0);
     }
+    // Start each case with populated, filtered results. Intercept the next sort
+    // request, without changing the selected hour or printing the request body.
+    capability = 'available';
+    const retry = p.getByRole('button', { name: 'Try again', exact: true });
+    const order = p.locator('#flows select').last();
+    const issues = [];
+    const cases = [
+      ['deadline', 'The flow request timed out.'],
+      ['offline', 'Couldn’t connect to the flow service.'],
+      [504, 'The flow request timed out.'],
+      [503, 'Flow data is temporarily unavailable.'],
+      ['complete', 'No matching flows. Try removing a filter.'],
+      ['none', 'No stored data for this range.'],
+      ['partial', 'No matching flows in the covered part of this range.']
+    ];
+    const settle = () => p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    for (const width of [1440, 390]) {
+      await p.setViewportSize({ width, height: width === 390 ? 844 : 960 });
+      await p.goto('about:blank');
+      await p.goto(start.replace('minutes=2&', 'minutes=60&'));
+      await rows();
+      await fill('protocol', '6, 17');
+      await rows();
+      const initial = last();
+      assert.ok(initial.filter && Date.parse(initial.range.to_utc) - Date.parse(initial.range.from_utc) === 3600000);
+      for (const [kind, expected] of cases) {
+        const empty = ['complete', 'none', 'partial'].includes(kind);
+        await click('Details for flow 1');
+        assert.ok(await p.getByRole('button', { name: 'Investigate source' }).isVisible());
+        assert.ok(await p.getByRole('button', { name: 'Next', exact: true }).isEnabled());
+        const before = requests.length;
+        const intercepted = new Promise(resolve => { hold = resolve; });
+        await order.selectOption(await order.inputValue() === 'bytes' ? 'observed' : 'bytes');
+        const route = await intercepted;
+        const request = last();
+        assert.ok(isDeepStrictEqual(request.range, initial.range) && isDeepStrictEqual(request.filter, initial.filter));
+        const cleared = async () => {
+          assert.equal(await p.locator('#flows table, #flows .flow-detail').count(), 0);
+          assert.equal(await p.getByRole('button', { name: /^(Next|Previous|Details for flow|Investigate source)/ }).count(), 0);
+          assert.doesNotMatch(await status.innerText(), /42 observed|Sampled traffic/);
+        };
+        await cleared();
+        if (empty) {
+          const metric = { value: null, reported_records: '0' };
+          const gaps = kind === 'complete' ? [] : [{
+            source_id: fixture.status.sources[0].source_id, reason: 'missing', start_utc: request.range.from_utc,
+            end_utc: kind === 'none' ? request.range.to_utc : new Date(Date.parse(request.range.from_utc) + 60000).toISOString()
+          }];
+          await route.fulfill({ json: {
+            ...mixed, range: request.range, flows: [], next_cursor: null,
+            totals: { records: '0', bytes: metric, packets: metric },
+            sampling: { state: 'none', records_with_evidence: '0' },
+            coverage: { state: kind, gaps, gaps_truncated: false, reasons: gaps.length ? ['missing'] : [] }
+          } });
+          await p.locator('#flows .fw-empty').waitFor();
+          assert.equal(await retry.count(), 0);
+        } else {
+          if (kind === 'offline') await route.abort('internetdisconnected');
+          else if (kind !== 'deadline') await route.fulfill({ status: kind, json: { error: kind === 504 ? 'timeout' : 'unavailable' } });
+          // Leave the deadline request unanswered until the real client aborts.
+          await retry.waitFor({ timeout: 25000 });
+          if (kind === 'deadline') await route.abort().catch(() => {});
+        }
+        await settle();
+        await cleared();
+        assert.equal(requests.length, before + 1);
+        const headline = await status.innerText();
+        if (empty) {
+          const qualified = kind === 'none'
+            ? headline === 'No flow coverage'
+            : headline.includes('0 observed records') && headline.includes('Partial coverage') === (kind === 'partial');
+          if (!qualified || await p.locator('#flows .fw-empty').innerText() !== expected) issues.push(width + ' ' + kind);
+        } else if (headline.replace(/\s+/g, ' ').trim() !== expected + ' Try again') {
+          issues.push(width + ' ' + kind);
+        }
+        if (empty) {
+          // Restore the populated control with a separate user action.
+          await order.selectOption(await order.inputValue() === 'bytes' ? 'observed' : 'bytes');
+        } else {
+          await order.focus();
+          await p.keyboard.press('Tab');
+          assert.ok(await retry.evaluate(button => button === document.activeElement));
+          await p.keyboard.press('Enter');
+        }
+        await wait('42 observed records');
+        await settle();
+        assert.equal(requests.length, before + 2);
+        if (!empty) assert.ok(isDeepStrictEqual(last(), request), 'Retry changed the request');
+        assert.equal(await retry.count(), 0);
+        await privateState();
+      }
+    }
+    assert.deepEqual(issues, [], 'Unexpected Flows status by viewport and case');
     assert.deepEqual(problems, []);
     console.log('Flow explorer passed offline at four widths with paging, privacy, keyboard and access checks.');
   } finally { await browser.close(); }
