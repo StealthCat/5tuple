@@ -269,24 +269,67 @@ jobs:
           # Only report test names and counts. Keep raw fixture and request data out of logs.
           go test -race -count=1 -json "${flags[@]}" ./... | python3 -c '
           import json, os, sys
-          passed = set()
-          skipped = failed = 0
-          for line in sys.stdin:
-              event = json.loads(line)
-              action, name = event["Action"], event.get("Test")
+          required = set(os.environ["REQUIRED"].split())
+          writer = "${{ matrix.module == 'services/writer' }}" == "true"
+          # Only manifest constants and these additional reviewed roots may be printed.
+          roots = {name.partition("/")[0] for name in required}
+          roots.update({
+              "TestRestore", "TestRestoreRecord", "TestRestoreMigrationsFirst",
+              "TestClientRefusesUnsafeURLs", "TestMigrationChecksumIgnoresLineEndings", "TestSizing",
+          })
+          counts = dict.fromkeys(roots, 0)
+          missing = required.copy()
+          skipped = failed = unknown = packages = malformed = 0
+          actions = {"start", "run", "pause", "cont", "pass", "bench", "fail",
+                     "output", "skip", "attr", "artifacts", "build-output", "build-fail"}
+
+          def unique_fields(pairs):
+              fields = dict(pairs)
+              if len(fields) != len(pairs):
+                  raise ValueError
+              return fields
+
+          def invalid_constant(value):
+              raise ValueError
+
+          for line in sys.stdin.buffer:
+              try:
+                  event = json.loads(line.decode("utf-8"), object_pairs_hook=unique_fields,
+                                     parse_constant=invalid_constant)
+                  action = event["Action"]
+                  name = event.get("Test", "")
+                  if action not in actions:
+                      raise ValueError
+              except (ValueError, TypeError, KeyError, RecursionError):
+                  malformed += 1
+                  continue
+              if action in {"fail", "build-fail"}:
+                  failed += 1
               if action == "skip":
                   skipped += 1
-              elif action == "fail":
-                  failed += 1
-              elif action == "pass" and name:
-                  passed.add(name)
-          required = set(os.environ["REQUIRED"].split())
-          missing = required - passed
-          print("Required tests passed:", *sorted(required & passed))
+              if not isinstance(name, str) or ("Test" in event and not name):
+                  malformed += 1
+                  continue
+              if action == "pass":
+                  missing.discard(name)
+              elif writer and action in {"fail", "build-fail"}:
+                  root = name.partition("/")[0]
+                  if action == "build-fail" or not name:
+                      packages += 1
+                  elif root in counts:
+                      counts[root] += 1
+                  else:
+                      unknown += 1
+          print("Required tests passed:", *sorted(required - missing))
           print("Skipped:", skipped, "Failed:", failed)
           if missing:
               print("Missing passes:", *sorted(missing))
-          sys.exit(1 if not required or missing or skipped or failed else 0)
+          if writer and (failed or malformed):
+              for root in sorted(counts):
+                  if counts[root]:
+                      print("Failure events:", root, counts[root])
+              print("Unknown:", unknown, "Package:", packages, "Malformed:", malformed)
+          sys.exit(1 if not required or missing or skipped or failed or malformed else 0)
           '
       - name: Confirm disposable ClickHouse containers ran
         if: matrix.module == 'services/writer'
