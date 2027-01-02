@@ -195,3 +195,24 @@ test('an out-of-range duration cannot discard neighboring windows', () => {
   assert.deepEqual(kinds(d), ['invalid', 'invalid']);
   assert.deepEqual(d.rows.map(r => r.line), [1, 4]);
 });
+
+test('gap neighbours follow windows and stop at both ends', () => {
+  const v = all(F.parse(jsonl(at(1), at(3), at(5))));
+  const [a, b] = v.gaps;
+  const steps = i => F.gapSteps(v, i);
+  assert.deepEqual(steps(-1), { previous: undefined, next: a, position: 0 });
+  assert.deepEqual(steps(1), { previous: undefined, next: b, position: 1 });
+  assert.deepEqual(steps(2), { previous: a, next: b, position: 0 });
+  assert.deepEqual(steps(3), { previous: a, next: undefined, position: 2 });
+  assert.deepEqual(steps(4), { previous: b, next: undefined, position: 0 });
+});
+
+test('gap neighbours use clipped intervals and exclude zero traffic', () => {
+  const data = F.parse(jsonl(at(1), at(3), at(5)));
+  const start = data.gaps[1].start;
+  const one = F.select(data, start + 1000, start + 2000);
+  assert.equal(F.gapSteps(one, -1).next, one.items[0]);
+  assert.deepEqual(F.gapSteps(one, 0), { previous: undefined, next: undefined, position: 1 });
+  const idle = all(F.parse(fixture('all-idle.jsonl')));
+  assert.deepEqual(F.gapSteps(idle, 4), { previous: undefined, next: undefined, position: 0 });
+});
