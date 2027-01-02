@@ -76,7 +76,7 @@
  "session_answers": [
   {"answers": ["372"], "means": "there is none", "fresh_opt_in": true},
   {"answers": ["200 with the body 1", "372"], "means": "nobody held it, and it is closed", "fresh_opt_in": true},
-  {"answers": ["373", "200 with the body 1", "372"], "means": "an old request held it. That it ends right afterwards does not save this attempt", "fresh_opt_in": false, "next_attempt": {"answers": ["200 with the body 1", "372"], "reads_again": ["record", "policy", "all names"], "fresh_opt_in": true}},
+  {"answers": ["373", "200 with the body 1", "372"], "means": "an old request held it. That it ends right afterwards does not save this attempt", "fresh_opt_in": false, "next_attempt": {"answers": ["200 with the body 1", "372"], "reads_again": ["record", "policy", "all names"], "fresh_opt_in": true, "control": {"without": "reading the names again", "meanwhile": "another opt-in began and ended, and one of its statements is still open", "expect": "that statement is not noticed"}}},
   {"answers": ["200 with the body 1", "373"], "means": "another one took it in between", "fresh_opt_in": false},
   {"answers": ["200 with the body 1", "200 with the body 1", "372"], "means": "the first close failed", "fresh_opt_in": false},
   {"answers": ["200 with the body 1", "200 with the body 1, and so on"], "means": "it does not close", "fresh_opt_in": false},
@@ -129,22 +129,33 @@
   {"name": "questions for all names take longer than 5 s together", "fresh_opt_in": false}
  ],
  "first_run": {
-   "rule": "At its first permission, and again after every start, the writer reads the newest run in the maintenance table, also if it lies in the future. It accepts rows only after a run that is later than that, by at least 1 ms. Until it sees that run, it reads and drops everything, however long that takes. Then it drops for 60 more seconds, by the monotonic clock",
+   "rule": "At its first permission, and again after every start, the writer reads the newest run in the maintenance table, also if it lies in the future. It accepts rows only after a run that is later than that, by at least 1 ms. Until it sees that run, it reads and drops everything, however long that takes. Then it drops for 60 more seconds, by the monotonic clock. The runs that it found only set that mark, however old, and it does not end because of them",
    "discard": {
-     "times": "seconds of the monotonic clock. starts: the writer starts. sees: it finds the run that it needs. takes_from: the first time at which a row is kept",
+     "times": "seconds of the monotonic clock. starts: the writer starts. sees: it finds the run that it needs. takes_from: the first time at which a row is kept. found: the newest run at the start, in seconds before or after it, or null without one. Negative is before",
      "cases": [
-       {"name": "normal", "starts": 0, "sees": 2, "takes_from": 62},
-       {"name": "the run comes after more than a minute", "starts": 0, "sees": 90, "takes_from": 150},
-       {"name": "the writer restarts", "starts": 200, "sees": 205, "takes_from": 265},
-       {"name": "no such run", "starts": 0, "sees": null, "takes_from": null}
+       {"name": "normal", "found": -5, "starts": 0, "sees": 2, "takes_from": 62},
+       {"name": "the run comes after more than a minute", "found": -5, "starts": 0, "sees": 90, "takes_from": 150},
+       {"name": "the writer restarts", "found": -5, "starts": 200, "sees": 205, "takes_from": 265},
+       {"name": "no such run", "found": -5, "starts": 0, "sees": null, "takes_from": null},
+       {"name": "cold start without any run", "found": null, "starts": 0, "sees": 400, "takes_from": 460},
+       {"name": "cold start, the only run is 10 minutes old", "found": -600, "starts": 0, "sees": 400, "takes_from": 460},
+       {"name": "cold start, the only run lies in the future", "found": 50, "starts": 0, "sees": 400, "takes_from": 460},
+       {"name": "cold start, the only run lies far in the future", "found": 300, "starts": 0, "sees": 400, "takes_from": 460}
      ],
-     "control": {"without": "waiting for that run", "case": "the run comes after more than a minute", "expect": "a row at 61 is kept"}
+     "control": {"without": "waiting for that run", "case": "the run comes after more than a minute", "expect": "a row at 61 is kept"},
+     "while_waiting": [
+       {"name": "healthy checks", "for_s": 400, "expect": "goes on waiting"},
+       {"name": "withdrawn, or another policy, or other limits", "expect": "ends at once"},
+       {"name": "no check succeeds", "for_s": 301, "expect": "ends"},
+       {"name": "the process is started again", "expect": "waits again, for a run later than all that it finds then"}
+     ]
    },
    "freshness": {
-     "rule": "The writer ends when the newest run that it has seen is more than 300 seconds old. Once seen, a run only gets older, by the monotonic clock. Setting the wall clock back does not make it younger",
+     "rule": "From the first run that counts on, the writer ends when the newest one is more than 300 seconds old. It never goes back to waiting. When first seen, a run is at least 0 seconds old. After that it only gets older, by the monotonic clock, however often it is read. Only a later run replaces it",
      "cases": [
        {"name": "no newer run", "run_age_when_first_seen_s": 10, "clock_set_back_s": 0, "ends_after_s": 290},
-       {"name": "no newer run, and the clock is set back", "run_age_when_first_seen_s": 10, "clock_set_back_s": 50, "ends_after_s": 290}
+       {"name": "no newer run, and the clock is set back", "run_age_when_first_seen_s": 10, "clock_set_back_s": 50, "ends_after_s": 290},
+       {"name": "the run seems to lie in the future when first seen", "run_age_when_first_seen_s": -50, "clock_set_back_s": 0, "ends_after_s": 300}
      ],
      "control": {"without": "the monotonic clock", "case": "no newer run, and the clock is set back", "expect": "it ends 50 seconds later"}
    },

@@ -113,6 +113,7 @@ So 10,000 losses leave one descriptor and no task, and nobody gets the exclusive
 - **`enable` holds no lock while it asks the service,** and never goes on after a failure. It compares revision, start and all three limits with the database after step 5 and once more right before step 7. From step 6 on, every failure is reported as "detail may be active".
 - **The highest revision of an opt-in is 2^63 - 1.** So a withdrawal always has a higher one left.
 - **`disable` closes first:** the marker in the live folder needs no lock. Then it waits at most 1 second for the record lock, or puts a marker there too. Only after that does it read keys, or use the database or the service.
+- **The earliest known request counts,** from the record, the live folder or the operator, also on a retry. If the live folder should have shown something and does not, an earlier request may be lost, so the deadline is `unproven`. See `withdrawal_time`.
 - **Drain: 60 seconds for everything together:** the exclusive lock on `admission.lock`, one question, and the check that the withdrawal, the generation and the lock file are still the same.
 - **Already off:** `disable` still takes that lock, within the same 60 seconds, and looks whether `off` is current. If it is older than the last opt-in, `access_fenced` is false, and the record becomes `withdrawn` without a generation. A free lock alone proves nothing, because the service may have died.
 - **The marker in the live folder is volatile,** so `request_recorded` stays false if nothing could be written to the record's folder.
@@ -131,7 +132,8 @@ So 10,000 losses leave one descriptor and no task, and nobody gets the exclusive
   - **A complete list does not prove that the database was never restored.** That needs the separate evidence of a fresh lab.
   - Two old programs can share a name. So each also sets a random parameter in its session, and its statement cannot run without it. Opening the name again does not bring that back.
   - See `deletion_session`, `session_answers`, `late_deletions`, `held_deletions`, `session_rules` and `policy_history`.
-- **The writer needs a run of its own opt-in,** later than every run that it found at its first permission, also in the future. It ends when the newest run is 5 minutes old, also if the clock is set back. See `first_run`.
+- **The writer needs a run of its own opt-in,** later than every run that it found at its first permission, also in the future. Until it sees one, it waits and discards without a limit, as long as its checks succeed. So a cold start works without any run, or with only an old or a future one.
+- **From that run on, it ends when the newest run is 5 minutes old,** also if the clock is set back. It never goes back to waiting. See `first_run`.
 - **Only one `maintain` promotes.** It holds a lock on the folder of the record, which it has anyway. **The lock alone permits nothing:** a killed holder can leave a statement in the database, so asking for the old and active names comes first. See `one_maintain`.
 - **`maintain` deletes first.** It asks before each statement that moves or adds rows, and never for expiry.
 - **Expiry is 5 minutes early in every table,** also for rows that were never promoted or counted, and also without the service.

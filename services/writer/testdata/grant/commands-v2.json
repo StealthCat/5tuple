@@ -79,6 +79,22 @@
  "off_rules":{
   "exclusive lock": "The exclusive admission lock is taken within the drain's 60 s, also if the record is already off. It is held until disable ends",
   "off is current": "The newest policy is off and unique, and every opt-in in the policy table began before the withdrawal time of the off record. If the clock was set back, disable therefore writes the start of the last opt-in plus 1 ms as the withdrawal time of off"},
+ "withdrawal_time": {
+  "rule": "The earliest known request counts: a marker or withdrawn record in either folder, or the time that the operator gives. A retry never makes it later. Both folders and the report use it",
+  "times": "hours. Detail was on before 0, and rows are still stored when disable runs at now. null: not there",
+  "cases": [
+   {"name": "marker in the live folder only", "live": 0, "record": null, "given": null, "now": 25, "delete_by": 24, "deadline": "missed", "control": {"without": "the time of the live marker", "expect": "delete_by 49, met"}},
+   {"name": "marker in the record folder only", "live": null, "record": 0, "given": null, "now": 25, "delete_by": 24, "deadline": "missed"},
+   {"name": "both, the live one is earlier", "live": 0, "record": 2, "given": null, "now": 25, "delete_by": 24, "deadline": "missed"},
+   {"name": "both, the record is earlier", "live": 2, "record": 0, "given": null, "now": 25, "delete_by": 24, "deadline": "missed"},
+   {"name": "the given time is earlier", "live": 2, "record": 2, "given": 0, "now": 25, "delete_by": 24, "deadline": "missed"},
+   {"name": "the given time is later", "live": 0, "record": null, "given": 2, "now": 25, "delete_by": 24, "deadline": "missed"},
+   {"name": "in time", "live": 0, "record": null, "given": null, "now": 3, "delete_by": 24, "deadline": "met"},
+   {"name": "the live folder is empty although detail was on", "live": "lost", "record": null, "given": null, "now": 3, "delete_by": 27, "deadline": "unproven", "note": "A marker may have been in it"},
+   {"name": "only the live folder can be written, and the operator gives an earlier time", "live": 2, "record": "not writable", "given": 0, "now": 3, "delete_by": 24, "then": "a retry at 25 without a given time still says 24 and missed"}
+  ],
+  "limits": "This is only what the report says. It proves no deletion"
+ },
  "enable_refusals":[
   {"name": "off is older than the last opt-in", "when": "step 1", "expect": "refused, nothing changed", "control": {"without": "off is current", "expect": "a new grant although the last one was never drained"}},
   {"name": "the admission lock is held", "when": "step 1", "expect": "refused, nothing changed"},
