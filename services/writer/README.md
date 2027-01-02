@@ -34,7 +34,7 @@ Connection settings are `FLOWWATCH_CLICKHOUSE_URL`, `FLOWWATCH_CLICKHOUSE_USER` 
 | `grant-service` | none | [Says whether detail may be used right now](#grant-service). Run exactly one |
 | `enable -raw-hours 24 -hourly-days 30 -daily-days 30` | policy | [Turns storage on](#turning-on-and-changing-limits), from off and empty |
 | `gateway -verify ID` or `-remove ID` | policy | Says whether an exporter is a [shared gateway](../../storage/clickhouse/README.md#exporters). Without this it gets no stored totals |
-| `maintain` | maintenance | Deletes expired data and updates totals every 10 seconds. Run exactly one |
+| `maintain` | maintenance | Deletes expired data and updates totals every 10 seconds. Run exactly one, also while you run `enable`: without [its proofs](#proof-of-expiry), nothing can be turned on. `-once` gives none |
 | `write` | writer | Stores flow v1 JSON Lines from standard input, or from the collector with [`-socket PATH`](#socket) |
 | `reconcile` | maintenance | Compares totals between tiers; exits 1 if they differ. Stop the writer and run `maintain -once` first |
 | `disable` | policy | Blocks all use at once, [also while the database is away](#withdrawal-during-an-outage), then deletes the data. Repeat it if it fails |
@@ -51,6 +51,7 @@ Turning storage on starts empty and refuses anything observed earlier, so old da
 
 - **Who may ask what:** five roles, each with its own issuer, name and folder of keys. A key of one role gets no answer to the questions of another.
 - **Limits:** 16 connections in all. A question takes at most 1 second in all.
+- **During an opt-in,** it also passes [two proofs](#proof-of-expiry) from `maintain` to `enable`, and accepts no grant without both.
 - **The API's answers** must be completed within 45 seconds. Otherwise the service keeps the admission lock until it exits, and no drain can succeed before.
 - **If the service is not there,** nothing is stored, promoted or shown. Expiry and deletion go on.
 - **If it dies during an opt-in,** nothing replaces it for that opt-in. `disable` still blocks and deletes, but never confirms that nobody uses detail any more. In a disposable lab: throw the lab away.
@@ -101,6 +102,8 @@ Only `enable` permits detail, and it never decides to delete. It needs a complet
 
 **To change a limit, run `disable` and then `enable`. That deletes everything.** Limits cannot change while storage is on. If somebody changes them in the database anyway, the writer ends, nothing more is promoted, and the shorter limits count.
 
+Until `maintain` has given both proofs, `enable` waits. So it normally takes a few seconds, up to about 15 if an ordinary run comes first, and at most 150 in all.
+
 If `enable` fails, it says which of these holds:
 
 | Message | Meaning |
@@ -116,6 +119,27 @@ If `enable` fails, it says which of these holds:
 `gateway -remove` is not covered: if it fails, the totals of that exporter stay readable until it is repeated.
 
 At the highest possible revision, `gateway` refuses to verify, and reports a removal as not confirmed. `maintain` still removes the totals.
+
+## Proof of expiry
+
+Only for disposable labs with synthetic data. `enable` may turn storage on only while `maintain` can show that it deletes. The [contract with all cases](testdata/grant/PROOF.md) has the details.
+
+| Step | What happens | If it fails |
+|---|---|---|
+| 4 | The service confirms the preparation. The 150 seconds for everything begin | `not confirmed` |
+| 4a | **Phase off:** `enable` gets a challenge. `maintain` empties all tables, tries its right to drop partitions, and finds 0 rows | Begins again after 1 second |
+| 5 | `enable` sends the policy, once. The database accepts it only within 30 seconds of its own time in 4a. `enable` reads it back | `not confirmed` |
+| 5a | **Phase on:** a new challenge for exactly that row. `maintain` tries its rights again and deletes all that is due | Begins again, within the 30 seconds since phase off |
+| 6, 7 | `enable` publishes the grant in both folders, within 30 seconds of phase on | `not confirmed`, or `may be active` once it has written |
+| 8 | The service confirms the grant. It accepts one only if it sees it in time | `may be active` |
+
+- **Each challenge works once,** for one service process, database, preparation, phase and policy, and for less than 30 seconds from its issue. All clocks go on while the host sleeps.
+- **After a lost reply** in 4a, the first challenge may have been used. So its time keeps counting, in `enable` and in the database's condition, however often 4a begins again. A clear refusal does not count.
+- **A restart of the service** ends everything. Only `disable` leads on, and there is no second try by itself.
+- **`maintain` answers only** if its last ordinary run had no error, it holds the lock, and the database says that none of its old sessions is left. It looks every second between two runs, and a proof delays a run by at most 30 seconds.
+- **A late policy** is possible: a statement that started in time can still write its row later. It permits nothing, and `disable` waits for it.
+
+**A proof is not evidence of deletion.** The service compares what the two roles say, and believes them. It cannot notice a `maintain` that lies, rights that are lost after the proof, or rows that somebody else has removed. The first full run after the opt-in is still needed before `write` stores anything, and the tests of expiry and restore stay as they are.
 
 ## Late statements
 
@@ -248,6 +272,9 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Grant service | All 45 service cases play against the real program, and one wrong answer fails them. 41 client and 18 service identities, for every role. 16 connections in all |
 | Lost API answers | 10,000 in a row leave one descriptor, no task, and never a free lock. An answer held for 90 (scaled) seconds counts as lost after 45, and its late completion changes nothing |
 | Interrupted opt-in | Stopped at every step, `disable` always wins and never confirms a drain that it cannot prove |
+| Proof of expiry, service | All 158 scenarios of the contract and 13 more over real connections, with a clock that the test moves. Each of its 30 rules is left out in a second build: all 104 controls then fail at the step that they name |
+| Proof of expiry, opt-in | All 30 cases of `enable`, 12 times of the database, 51 sweeps, 9 late policies and 8 cases about independence, with a real database. The real programs turn storage on together |
+| Proof of expiry, time | Both sweeps and the policy take about 0.5 seconds, or 2 with four heavy queries beside them. With the waits of 1 second, the first challenge until the second proof took 2.5 to 4.3 of the 30 seconds |
 | Late statements | Each of 7 inserts, held back or caught while it runs, stores nothing after a withdrawal and a new opt-in. Without its rule, it does |
 | Requests that hold their session | The database has accepted an old purge, emptying, move, partition or totals deletion, but not its last byte. The new opt-in takes no row until it has ended, and expiry goes on, also right after the withdrawal and after a restart. Without asking for the session, new rows are lost |
 | Two old programs with the same session name | The second cannot revive the statement of the first |
