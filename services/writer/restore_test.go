@@ -400,6 +400,7 @@ type operator struct {
 	source string
 	record []byte
 	seq    uint64
+	now    func() time.Time
 }
 
 func (o *operator) add(e change) {
@@ -428,30 +429,31 @@ func (o *operator) setPolicy(change_ func(*client) error) {
 
 func (o *operator) keepFor(p policy) {
 	o.t.Helper()
-	o.setPolicy(func(db *client) error { return enable(context.Background(), db, p, time.Now()) })
+	o.setPolicy(func(db *client) error { return enable(context.Background(), db, p, o.now()) })
 }
 
 func (o *operator) turnOff() {
 	o.t.Helper()
-	o.setPolicy(func(db *client) error { return disable(context.Background(), db, time.Now()) })
+	o.setPolicy(func(db *client) error { return disable(context.Background(), db, o.now()) })
 }
 
 func (o *operator) verify(id string, verified bool) {
 	o.t.Helper()
 	o.gateway(id, verified)
-	o.add(change{AtMilli: time.Now().UnixMilli(), Action: "gateway", Gateway: id, Verified: verified})
+	o.add(change{AtMilli: o.now().UnixMilli(), Action: "gateway", Gateway: id, Verified: verified})
 }
 
 func (o *operator) checkpoint() checkpoint {
 	return checkpoint{o.source, "backup-1", o.seq, sum(o.record)}
 }
 
-// seedTotals adds made-up totals of whole past days for two gateways.
-func (s *server) seedTotals(days int) {
+// seedTotals adds made-up totals for two gateways: of whole days, all before the day of the given
+// time. Pass the earliest event of the test. A day with both would have totals that match no events.
+func (s *server) seedTotals(days int, before time.Time) {
 	s.t.Helper()
-	s.exec(fmt.Sprintf(`INSERT INTO flowwatch.hourly SELECT toStartOfDay(now('UTC')) - toIntervalDay(number + 1) AS d, d + toIntervalHour(h), id, 'ingress', 'absent',
+	s.exec(fmt.Sprintf(`INSERT INTO flowwatch.hourly SELECT toDateTime(%d, 'UTC') - toIntervalDay(number + 1) AS d, d + toIntervalHour(h), id, 'ingress', 'absent',
 		10, 10, 10, toUInt128(9007199254740993) + number, 30, 1, d + toIntervalDay(30)
-		FROM numbers(%d) ARRAY JOIN range(24) AS h ARRAY JOIN [toUUID('%s'), toUUID('%s')] AS id`, days, uuid(gatewayID), uuid(otherID)))
+		FROM numbers(%d) ARRAY JOIN range(24) AS h ARRAY JOIN [toUUID('%s'), toUUID('%s')] AS id`, before.UTC().Truncate(day).Unix(), days, uuid(gatewayID), uuid(otherID)))
 	s.exec(`INSERT INTO flowwatch.daily SELECT day, exporter_id, direction, sampling, sum(flows), sum(flows_with_bytes), sum(flows_with_packets), sum(bytes), sum(packets), 1, day + toIntervalDay(31)
 		FROM flowwatch.hourly WHERE version = 1 GROUP BY day, exporter_id, direction, sampling`)
 }
@@ -503,22 +505,111 @@ func totalsOf(id string) string {
 		(SELECT (uniqExact(day), sum(flows), sum(bytes)) FROM flowwatch.live_daily WHERE exporter_id = '%[1]s')`, uuid(id))
 }
 
+// restoreTimes are the times of day at which the tests back up and recover, whenever they run.
+var restoreTimes = []struct {
+	name   string
+	backup time.Duration // from a midnight UTC
+	pause  time.Duration // until the recovery
+}{
+	{"first hour", 30 * time.Minute, 0}, // the hour before belongs to the day before
+	{"midnight", -time.Minute, time.Minute},
+	{"midday", 12 * time.Hour, 0},
+}
+
+// testMidnight is ahead of the database's own clock, by which nothing in these tests may expire.
+func testMidnight() time.Time { return time.Now().UTC().Truncate(day).Add(2 * day) }
+
 func TestRestore(t *testing.T) {
+	for _, c := range restoreTimes {
+		t.Run(c.name, func(t *testing.T) { testRestore(t, testMidnight().Add(c.backup), c.pause) })
+	}
+	t.Run("seeds", testSeeds)
+}
+
+// testSeeds shows that the made-up totals agree with the events at each of these times, that a
+// wrong total is still found, and what happens if a day has both made-up totals and events.
+func testSeeds(t *testing.T) {
+	const days = 20
+	s := startServer(t)
+	s.setUp()
+	midnight := testMidnight()
+	for _, c := range restoreTimes {
+		now := midnight.Add(c.backup)
+		previous := now.Add(-time.Hour)
+		// at stores two flows, one of them an hour earlier. It returns the hours whose totals are
+		// wrong and the number of rows that newer ones have replaced.
+		at := func(before time.Time) (*maintainer, string, string) {
+			t.Helper()
+			db := s.client("test_policy")
+			if err := errors.Join(disable(context.Background(), db, now.Add(-23*time.Hour)), enable(context.Background(), db, keep, now.Add(-23*time.Hour))); err != nil {
+				t.Fatal(err)
+			}
+			for _, table := range []string{"hours", "maintenance"} {
+				s.exec("TRUNCATE TABLE flowwatch." + table)
+			}
+			m := s.maintainer(now)
+			s.maintain(m)
+			s.seedTotals(days, before)
+			s.store(now, flowSpec{sequence: 1, at: now, bytes: `"1000"`}.line()+flowSpec{sequence: 2, at: previous, bytes: `"40"`}.line())
+			s.maintain(m)
+			return m, wrongHours(t, m, days), s.value("test_admin", `SELECT (SELECT count() FROM flowwatch.hourly) - (SELECT count() FROM flowwatch.hourly FINAL),
+				(SELECT count() FROM flowwatch.daily) - (SELECT count() FROM flowwatch.daily FINAL)`)
+		}
+		hour := "events-hourly " + previous.Truncate(time.Hour).Format(time.RFC3339)
+
+		m, wrong, replaced := at(previous)
+		if wrong != "" || replaced != "0\t0" {
+			t.Errorf("%s: wrong totals %q, replaced rows %q", c.name, wrong, replaced)
+		}
+		s.exec(fmt.Sprintf(`INSERT INTO flowwatch.hourly SELECT * REPLACE (flows + 1 AS flows, version + 1 AS version) FROM flowwatch.hourly FINAL
+			WHERE direction = 'absent' AND hour = toDateTime(%d, 'UTC')`, previous.Truncate(time.Hour).Unix()))
+		if got := wrongHours(t, m, days); !strings.Contains(got, hour) {
+			t.Errorf("%s: did not find a wrong total: %q", c.name, got)
+		}
+
+		// Before #243 the days were counted back from the day in which the database was asked,
+		// here the recovery's.
+		_, wrong, replaced = at(now.Add(c.pause))
+		overlap := !now.Add(c.pause).Truncate(day).Equal(previous.Truncate(day))
+		if overlap != strings.Contains(wrong, hour) || !overlap && wrong != "" {
+			t.Errorf("%s, old totals: wrong totals %q", c.name, wrong)
+		}
+		t.Logf("%s, old totals: wrong totals %q, %q replaced hourly and daily rows not yet merged", c.name, wrong, replaced)
+	}
+}
+
+func wrongHours(t *testing.T, m *maintainer, atLeast int) string {
+	t.Helper()
+	compared, bad, err := m.reconcile(context.Background())
+	if err != nil || compared < atLeast {
+		t.Fatalf("compared %d, error %v", compared, err)
+	}
+	var out []string
+	for _, b := range bad {
+		out = append(out, b.Tier+" "+b.Start)
+	}
+	return strings.Join(out, ", ")
+}
+
+// testRestore takes its times from now. Recoveries begin after the pause.
+func testRestore(t *testing.T, now time.Time, pause time.Duration) {
 	const days = 20
 	s := startServer(t)
 	s.setUp()
 	s.exec("TRUNCATE TABLE flowwatch.gateways") // the operator below verifies and records them
-	source := &operator{server: s, source: "synthetic-source"}
+	began := time.Now()
+	clock := func() time.Time { return now.Add(time.Since(began)) }
+	recovering := func() time.Time { return clock().Add(pause) }
+	source := &operator{server: s, source: "synthetic-source", now: clock}
 	ctx := context.Background()
-	now := time.Now().UTC()
 	source.setPolicy(func(db *client) error { return enable(ctx, db, keep, now.Add(-23*time.Hour)) })
 	source.verify(gatewayID, true)
 	source.verify(otherID, true)
 	m := s.maintainer(now)
 	s.maintain(m)
-	s.seedTotals(days)
 	const marker = "203.0.113.77"
 	previous := now.Add(-time.Hour)
+	s.seedTotals(days, previous)
 	s.store(now, flowSpec{sequence: 1, at: now, bytes: `"1000"`, src: marker}.line()+
 		flowSpec{sequence: 2, at: now, bytes: `"500"`, src: marker}.line()+
 		flowSpec{sequence: 3, at: previous, bytes: `"40"`, src: marker}.line())
@@ -620,7 +711,7 @@ func TestRestore(t *testing.T) {
 	}
 	plan := func(d *server, h history) *recovery {
 		d.t.Helper()
-		return &recovery{db: d.admin, archive: d.putArchive("totals.zip", archive), name: "totals.zip", manifest: backup, record: h.record, checkpoint: h.checkpoint, current: h.checkpoint, now: time.Now().UTC()}
+		return &recovery{db: d.admin, archive: d.putArchive("totals.zip", archive), name: "totals.zip", manifest: backup, record: h.record, checkpoint: h.checkpoint, current: h.checkpoint, now: recovering()}
 	}
 	// again makes a used database look fresh. A real recovery starts with a new one.
 	again := func(d *server) {
@@ -686,18 +777,18 @@ func TestRestore(t *testing.T) {
 				d.expect("test_read_flows", "SELECT count() FROM flowwatch.live_flows", "0")
 			}
 			check()
-			d.maintain(d.maintainer(time.Now()))
+			d.maintain(d.maintainer(recovering()))
 			check()
 			docker(t, "restart", d.container)
 			d.connect()
 			check()
-			d.maintain(d.maintainer(time.Now()))
+			d.maintain(d.maintainer(recovering()))
 			check()
 			schema, err := schemaOf(d.admin)
 			if problems := schemaProblems(schema, backup.Schema); err != nil || len(problems) > 0 {
 				t.Errorf("%v, %v", problems, err)
 			}
-			d.maintain(d.maintainer(time.Now().Add(32 * day)))
+			d.maintain(d.maintainer(recovering().Add(32 * day)))
 			d.expect("test_admin", "SELECT (SELECT count() FROM flowwatch.hourly) + (SELECT count() FROM flowwatch.daily)", "0")
 		})
 	}
@@ -784,7 +875,7 @@ func TestRestore(t *testing.T) {
 				d.connect()
 			}
 			d.closed()
-			d.maintain(d.maintainer(time.Now()))
+			d.maintain(d.maintainer(recovering()))
 			d.closed()
 			d.expect("test_admin", unopened, "0")
 			if err := plan(d, histories["none"]).run(); err == nil || !strings.HasPrefix(err.Error(), "mark the attempt: ") {
