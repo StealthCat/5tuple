@@ -134,6 +134,7 @@ A program can be paused just before it sends a statement, and go on after a with
 - **Queue full:** after 50,000 events, new ones are dropped. `-block` slows standard input down instead, until the event that waits for room reaches its deadline.
 - **Grant service away:** the writer keeps asking and sends nothing. Each event is dropped at its [deadline](#deadlines). `maintain` still deletes what is due, then reports `promotion_refused` and fails, so the writer stops after 5 minutes.
 - **Rows that cannot be promoted or counted** go 5 minutes before their deadline like all others, and are counted in `rows_expired_before_rollup` or `events_expired_before_check`.
+- **Promotion stopped halfway, and the first of its rows are due:** the staging table can only be emptied as a whole, so newer rows in it go too. `rows_discarded_before_expiry` counts them. **This is loss,** except for rows that were already copied. `rows_with_uncertain_deletion` counts rows whose deletion gave no clear answer.
 - **Storage disabled, or maintenance stale:** the writer checks every 3 seconds, also without input, drops what it holds and exits. If it cannot reach the database, it exits once the last known maintenance run is 5 minutes old.
 - **Database refuses a batch** for another reason: the writer counts it and exits.
 - **Writer stopped or crashed:** queued events are lost. Nothing is written to disk. A normal stop allows 5 seconds to finish.
