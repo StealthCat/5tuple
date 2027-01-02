@@ -265,8 +265,8 @@ func evict[K comparable, V any](entries map[K]V, used func(V) uint64) {
 	delete(entries, oldest)
 }
 
-// usable rejects withdrawals, oversized templates and templates made mostly of
-// zero-length fields. The decoder allocates every field of every record, so the
+// usable rejects oversized templates and templates made mostly of zero-length
+// fields. The decoder allocates every field of every record, so the
 // last kind turns one datagram into hundreds of megabytes.
 func usable(record any) bool {
 	var fields, empty int

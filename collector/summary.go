@@ -66,10 +66,23 @@ func (c *collector) decode(p []byte, port uint16, now time.Time) bool {
 		index++
 		id, end := be.Uint16(p), int(be.Uint16(p[2:]))
 		body := p[4:end]
-		var n int
-		var ok bool
+		var raw []byte
 		if id < 256 {
-			n, ok = templateRecords(body, id == 3)
+			records, withdrawn, ok := templateRecords(body, id == 3)
+			if !ok {
+				return false
+			}
+			// RFC 7011 section 8.4: ignore withdrawals over UDP. They still
+			// count as template records received.
+			s.Templates += uint64(withdrawn)
+			if len(records) == 0 {
+				p = p[end:]
+				continue
+			}
+			raw = p[:4+len(records)]
+			if withdrawn > 0 {
+				raw = append(p[:4:4], records...)
+			}
 		} else {
 			template, err := templates.GetTemplate(10, domain, id)
 			if err != nil {
@@ -77,14 +90,15 @@ func (c *collector) decode(p []byte, port uint16, now time.Time) bool {
 				p = p[end:]
 				continue
 			}
-			n, ok = dataRecords(body, template)
+			n, ok := dataRecords(body, template)
+			if !ok {
+				return false
+			}
+			raw = p[:4+n]
 		}
-		if !ok {
-			return false
-		}
-		// The set header still includes any padding. The decoder reads up to
-		// the end of the buffer.
-		set, err := nf.DecodeMessageCommonFlowSet(bytes.NewBuffer(p[:4+n]), templates, domain, 10)
+		// The set header still includes any padding and withdrawals. The
+		// decoder reads up to the end of the buffer.
+		set, err := nf.DecodeMessageCommonFlowSet(bytes.NewBuffer(raw), templates, domain, 10)
 		if err != nil {
 			return false
 		}
