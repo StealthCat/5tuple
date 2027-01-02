@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"math/big"
 	"math/rand"
@@ -153,7 +154,8 @@ func (s *server) enable(p policy, since time.Time) {
 }
 
 func (s *server) maintainer(now time.Time) *maintainer {
-	m := newMaintainer(s.client("test_maintenance"))
+	m := newMaintainer(s.client("test_maintenance"), "")
+	m.record = func() (record, error) { return record{}, errors.New("not used in this test") }
 	m.now, m.clockSkew = func() time.Time { return now }, 100*day // tests move this clock
 	return m
 }
@@ -167,10 +169,16 @@ func (s *server) maintain(m *maintainer) maintenanceResult {
 	return r
 }
 
+// anyPolicy stands for a record that never blocks. record_test.go has the tests of the real one.
+type anyPolicy struct{}
+
+func (anyPolicy) permits() (record, error) { return record{}, nil }
+func (anyPolicy) authorize(policy) error   { return nil }
+
 var writers atomic.Int64
 
 func (s *server) writer(now time.Time) *writer {
-	w, err := newWriter(s.client("test_writer"))
+	w, err := newWriter(s.client("test_writer"), anyPolicy{})
 	if err != nil {
 		s.t.Fatal(err)
 	}

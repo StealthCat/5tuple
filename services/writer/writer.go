@@ -82,6 +82,7 @@ func (q queued) clock(now time.Time, mono time.Duration) time.Time {
 
 type writer struct {
 	db     *client
+	record detailRecord
 	schema *jsonschema.Schema
 	now    func() time.Time     // may be set back or forward at any time
 	mono   func() time.Duration // only ever moves forward
@@ -108,13 +109,19 @@ type writer struct {
 	stats metrics
 }
 
-func newWriter(db *client) (*writer, error) {
+// detailRecord is the local proof that detail has not been withdrawn.
+type detailRecord interface {
+	permits() (record, error)
+	authorize(policy) error
+}
+
+func newWriter(db *client, d detailRecord) (*writer, error) {
 	schema, err := compileSchema()
 	if err != nil {
 		return nil, err
 	}
 	start := time.Now()
-	return &writer{db: db, schema: schema, now: time.Now, mono: func() time.Duration { return time.Since(start) }, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
+	return &writer{db: db, record: d, schema: schema, now: time.Now, mono: func() time.Duration { return time.Since(start) }, batchSize: 5000, batchWait: time.Second, queueAge: time.Minute,
 		timeout: 10 * time.Second, backoff: 250 * time.Millisecond, rowWait: 5 * time.Second, liveWait: liveWait, drainWait: drainWait, checkEvery: 3 * time.Second, queue: newQueue(50000), stop: make(chan struct{})}, nil
 }
 
@@ -181,7 +188,11 @@ var errDisabled = errors.New("detailed storage is disabled")
 
 // permitted returns the policy, or an error if writing must stop. A database that
 // cannot be reached is a different error and may be retried.
+// The local record is asked first, so a withdrawal ends writing also without the database.
 func (w *writer) permitted(ctx context.Context) (policy, error) {
+	if _, err := w.record.permits(); err != nil {
+		return policy{}, err
+	}
 	p, err := loadPolicy(ctx, w.db)
 	if err != nil {
 		return p, err
@@ -202,7 +213,7 @@ func (w *writer) permitted(ctx context.Context) (policy, error) {
 		return p, errors.Join(errDisabled, errors.New("maintenance has not run in the last 5 minutes, so expiry is not enforced"))
 	}
 	w.lastRun.Store(int64(w.mono() - w.now().Sub(time.UnixMilli(rows[0].At))))
-	return p, nil
+	return p, w.record.authorize(p) // read again, after waiting for the database
 }
 
 // watch checks the policy without waiting for events, and returns an error once writing

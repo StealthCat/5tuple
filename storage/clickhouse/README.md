@@ -16,9 +16,53 @@ There is no default limit: all three must be given. The database refuses values 
 
 The totals contain no addresses, ports, VLANs, interfaces or sessions.
 
-**Expiry** works in three layers. Views hide data at its deadline or as soon as storage is disabled. `flowwatch-store maintain` deletes it, normally before the deadline. If that stops, the writer stops within 5 minutes and the tables' own TTL deletes what is left, though later.
+**Expiry** works in three layers. Views hide data at its deadline or as soon as the database's policy is off. [The detail record](#the-detail-record) also blocks while the database is away. `flowwatch-store maintain` deletes it, normally before the deadline. If that stops, the writer stops within 5 minutes and the tables' own TTL deletes what is left, though later.
 
 **Changing a limit** takes effect with the change itself, without waiting for maintenance. Each limit applies to every hour or day that started before the limit was replaced, and the shortest one wins. So a longer limit brings nothing back, and events for an hour that has expired are refused. The rule is computed from the policy history, in the view `cutoffs` and in the program; a test compares the two.
+
+## The detail record
+
+A policy in the database cannot show that someone withdrew detail while the database was away. So there is a second record outside it. **Detail may be used only if both agree.**
+
+It is the file `detail.json` in the directory `FLOWWATCH_DETAIL_RECORD`:
+
+```json
+{"version":1,"state":"enabled","revision":1798735491000000000,"enabled_since_ms":1798735490000,"withdrawn_at_ms":0,"token":"..."}
+```
+
+| `state` | Meaning | `revision`, `enabled_since_ms` | `withdrawn_at_ms` |
+|---|---|---|---|
+| `enabled` | Permits exactly this revision of the policy | That policy's | 0 |
+| `changing` | `enable` has begun and the database has not confirmed it | The last confirmed policy's, or both 0 | 0 |
+| `withdrawn` | `disable` was asked for, and deletion is not confirmed | 0 | When it was first asked for, above 0 |
+| `off` | `disable` has emptied every table, and the database has confirmed that its policy is off | 0 | The same |
+
+**For every reader**, such as the API:
+
+1. Read the file again for each use, also just before sending an answer. Never keep an earlier result.
+2. Look at the names in the directory. If any matches `^withdrawn-([1-9][0-9]{12})$`, refuse, even if `detail.json` permits: a marker always counts more. Its type and contents do not matter. Refuse too if the names cannot be listed.
+3. Continue only with a whole, valid record of version 1 in the state `enabled`. Anything else means no, without contacting the database: no file, no access to it, more than 1024 bytes, not a regular file, a missing, unknown or repeated field, an empty `token`, text after it, or values that do not fit the table.
+   A negative number is never valid. [`detail-record-cases.json`](detail-record-cases.json) has 32 files and whether each permits. Every reader should pass them.
+4. Compare `revision` with the one from `read_policy`. If they differ, refuse.
+
+`token` is new with every change. Only `enable` and `disable` use it, to notice that another command came in between, so that an older command cannot undo a withdrawal. Readers need not compare it.
+
+Every change of the limits gets a new revision, so an older record never permits a newer policy.
+
+Only `disable` writes `off`, after the database has answered. `maintain` never changes the file. If the file cannot be written, `disable` renames it to `withdrawn-` and the time in milliseconds. That is a marker, and means `withdrawn`.
+
+`maintain` deletes on its own while the state is `withdrawn` or `off`, and checks on every run that no rows are left. Repeating `disable` keeps `withdrawn_at_ms` until `off`.
+
+Revisions use all 64 bits, so do not read them as floating-point numbers.
+
+**Where to keep it**
+- On a disk that survives a restart: not a temporary file system, and **not the database's volume**, or an old copy of that volume would bring its permission along.
+- Mount the directory, not the file. Every change replaces the file.
+- The directory belongs to the user of `enable` and `disable`, with mode `0755`. Create it before the first use.
+- Only `enable` and `disable` may write. Everything else gets it read-only. Never log its contents. The file has mode `0644` whatever the umask is, and holds no secrets or activity. Its lock file is for the owner only, and readers do not need it.
+- Do not restore it from a backup.
+
+The view `read_policy` gives the API the database's side: `enabled`, `raw_hours`, `cutoff_utc` in Unix seconds (hours that start at or before it have expired) and `revision`. It has one row, or none if there is no policy or the newest revision is not unique. A missing row permits nothing.
 
 ## Exporters
 
@@ -62,9 +106,9 @@ Migrations create roles, not users. Give each program its own user with one role
 |---|---|
 | `flowwatch_writer` | Insert into `incoming`; read the policy and the last maintenance time |
 | `flowwatch_maintenance` | Check, copy and delete events; replace totals; read the gateway list |
-| `flowwatch_policy` | Change the policy and the gateway list; empty the other tables, but not read them |
+| `flowwatch_policy` | Change the policy and the gateway list; empty the other tables and count their rows, but not read them |
 | `flowwatch_read_totals` | Read `live_hourly` and `live_daily` |
-| `flowwatch_read_flows` | Read `live_flows`, `live_conflicts` and `live_unverified_hourly` |
+| `flowwatch_read_flows` | Read `live_flows`, `live_conflicts`, `live_unverified_hourly` and `read_policy` |
 
 Migrations need an administrator. Do not use that account for anything else.
 

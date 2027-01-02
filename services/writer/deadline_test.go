@@ -101,7 +101,7 @@ func startStandIn(t *testing.T) *standIn {
 
 func (s *standIn) writer(t *testing.T) *writer {
 	t.Helper()
-	w, err := newWriter(s.db)
+	w, err := newWriter(s.db, anyPolicy{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestDeadlineAtEveryStage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w, err := newWriter(db)
+			w, err := newWriter(db, anyPolicy{})
 			if err != nil {
 				t.Fatal(err)
 			}

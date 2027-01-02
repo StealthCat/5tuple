@@ -20,7 +20,7 @@ const usage = `usage: flowwatch-store COMMAND
   migrate     create or update the schema
   enable      turn storage on, or change retention: -raw-hours N -hourly-days N -daily-days N
   gateway     confirm that an exporter is a shared gateway: -verify ID, or take that back: -remove ID
-  disable     block reads and delete all stored data
+  disable     block all use and delete all stored data; after a failure, -requested-at TIME keeps the original time
   write       store flow v1 JSON Lines from standard input, or from a private socket: -socket PATH
   maintain    enforce expiry and update rollups until stopped, or once with -once
   reconcile   compare totals between tiers
@@ -49,6 +49,7 @@ func run(ctx context.Context, args []string) error {
 	var once, block bool
 	var s sizing
 	var verify, remove, path string
+	var asked time.Time
 	switch args[0] {
 	case "size":
 		flags.Float64Var(&s.RecordsPerSecond, "records-per-second", 0, "average observed flow records per second (required)")
@@ -69,7 +70,15 @@ func run(ctx context.Context, args []string) error {
 	case "write":
 		flags.BoolVar(&block, "block", false, "when the queue is full, slow the input down until an event reaches its deadline, instead of dropping it at once")
 		flags.StringVar(&path, "socket", "", "absolute path of a Unix socket to create and read, instead of standard input")
-	case "migrate", "disable", "reconcile":
+	case "disable":
+		flags.Func("requested-at", "when the withdrawal was asked for, if earlier than now and not recorded, such as 2027-01-31T12:00:00Z", func(text string) (err error) {
+			asked, err = time.Parse(time.RFC3339Nano, text)
+			if err == nil && asked.Year() < 2002 { // markers need 13 digits
+				err = errors.New("too early")
+			}
+			return err
+		})
+	case "migrate", "reconcile":
 	default:
 		return errors.New(usage)
 	}
@@ -97,6 +106,25 @@ func run(ctx context.Context, args []string) error {
 		s.policy = p
 		return s.print(os.Stdout)
 	}
+	d := recordsFromEnv()
+	switch args[0] { // these block detail before they need the database
+	case "enable":
+		return d.enable(ctx, clientFromEnv, p, time.Now())
+	case "disable":
+		if asked.IsZero() {
+			asked = time.Now()
+		}
+		if asked.After(time.Now()) {
+			return errors.New("-requested-at is in the future")
+		}
+		out, err := d.disable(ctx, clientFromEnv, asked, time.Now)
+		report("withdrawal", out)
+		return err
+	case "write":
+		if _, err := d.permits(); err != nil {
+			return err
+		}
+	}
 	db, err := clientFromEnv()
 	if err != nil {
 		return err
@@ -110,14 +138,10 @@ func run(ctx context.Context, args []string) error {
 		applied, err := migrate(ctx, db, migrations)
 		report("migrated", applied)
 		return err
-	case "enable":
-		return enable(ctx, db, p, time.Now())
 	case "gateway":
 		return setGateway(ctx, db, verify+remove, verify != "", time.Now())
-	case "disable":
-		return disable(ctx, db, time.Now())
 	case "reconcile":
-		compared, bad, err := newMaintainer(db).reconcile(ctx)
+		compared, bad, err := newMaintainer(db, d).reconcile(ctx)
 		if err != nil {
 			return err
 		}
@@ -127,9 +151,9 @@ func run(ctx context.Context, args []string) error {
 		}
 		return nil
 	case "maintain":
-		return maintainLoop(ctx, newMaintainer(db), once)
+		return maintainLoop(ctx, newMaintainer(db, d), once)
 	}
-	return write(ctx, db, block, path)
+	return write(ctx, db, d, block, path)
 }
 
 func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
@@ -137,7 +161,7 @@ func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
 		attempt, cancel := context.WithTimeout(ctx, 5*time.Minute)
 		r, err := m.run(attempt)
 		cancel()
-		if once || err != nil || r != (maintenanceResult{}) && !r.Purged {
+		if once || err != nil || r != (maintenanceResult{}) && (!r.Purged || r.Record != "") {
 			report("maintenance", r)
 		}
 		if once {
@@ -155,8 +179,8 @@ func maintainLoop(ctx context.Context, m *maintainer, once bool) error {
 }
 
 // write stores rows from standard input, or from the socket if path is set.
-func write(ctx context.Context, db *client, block bool, path string) error {
-	w, err := newWriter(db)
+func write(ctx context.Context, db *client, d detailRecord, block bool, path string) error {
+	w, err := newWriter(db, d)
 	if err != nil {
 		return err
 	}

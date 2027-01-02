@@ -12,6 +12,8 @@ import (
 type maintainer struct {
 	db  *client
 	now func() time.Time
+	// record is asked on every run. Withdrawn data is deleted whatever the database's policy says.
+	record func() (record, error)
 	// built is the newest block of each events partition in the last rollup.
 	// It starts empty, so a restart recalculates every hour that can still change.
 	built    map[int64]uint64
@@ -22,12 +24,14 @@ type maintainer struct {
 	sliceRows uint64 // see admit
 }
 
-func newMaintainer(db *client) *maintainer {
-	return &maintainer{db: db, now: time.Now, built: map[int64]uint64{}, clockSkew: 20 * time.Second, sliceRows: 500000}
+func newMaintainer(db *client, d records) *maintainer {
+	return &maintainer{db: db, record: d.read, now: time.Now, built: map[int64]uint64{}, clockSkew: 20 * time.Second, sliceRows: 500000}
 }
 
 type maintenanceResult struct {
 	Purged         bool   `json:"purged"`
+	Record         string `json:"detail_record,omitempty"`      // what keeps detail blocked
+	Overdue        bool   `json:"withdrawal_overdue,omitempty"` // something was still stored after 24 hours
 	Admitted       uint64 `json:"events_admitted"`
 	Repeated       uint64 `json:"events_repeated"`
 	Conflicting    uint64 `json:"events_conflicting"`
@@ -217,19 +221,54 @@ func (m *maintainer) dropUnverified(ctx context.Context) error {
 	return nil
 }
 
+// purgeAll deletes everything and checks that nothing is left.
+func (m *maintainer) purgeAll(ctx context.Context) error {
+	m.built = map[int64]uint64{}
+	if err := purge(ctx, m.db); err != nil {
+		return err
+	}
+	n, err := storedRows(ctx, m.db)
+	if err == nil && n > 0 {
+		err = errors.New("activity data is still stored after deleting it")
+	}
+	return err
+}
+
 const day = 24 * time.Hour
 
 func (m *maintainer) run(ctx context.Context) (maintenanceResult, error) {
 	var r maintenanceResult
+	local, unproven := m.record()
+	if unproven == nil && (local.State == stateWithdrawn || local.State == stateOff) {
+		found, err := storedRows(ctx, m.db)
+		err = errors.Join(err, m.purgeAll(ctx))
+		r.Purged = err == nil
+		if local.State == stateWithdrawn {
+			r.Record = local.State
+			late := m.now().Sub(time.UnixMilli(local.WithdrawnAt)) > withdrawalLimit
+			r.Overdue = late && (err != nil || found > 0)
+		}
+		return r, err
+	}
 	p, err := loadPolicy(ctx, m.db)
 	if err != nil {
 		return r, err
 	}
 	if !p.Enabled || p.check() != nil {
 		// Repeat the purge: an insert may have been under way during withdrawal.
-		m.built = map[int64]uint64{}
-		r.Purged = true
-		return r, errors.Join(purge(ctx, m.db))
+		err := m.purgeAll(ctx)
+		r.Purged = err == nil
+		return r, err
+	}
+	// Without proof, detail stays blocked. Nothing says that it was withdrawn either, so
+	// it is not deleted early: expiry goes on as the policy says.
+	switch {
+	case unproven != nil:
+		r.Record = "missing or damaged"
+	case local.State == stateChanging:
+		r.Record = local.State
+	case local.Revision != p.Revision || local.SinceMilli != p.SinceMilli:
+		r.Record = "for another policy"
 	}
 	if p.SinceMilli != m.since { // everything was deleted since the last run
 		m.built, m.since = map[int64]uint64{}, p.SinceMilli

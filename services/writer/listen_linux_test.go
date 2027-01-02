@@ -503,7 +503,7 @@ func TestNoSocketWithoutPolicy(t *testing.T) {
 		s.now = time.Now().UTC()
 		spoil(s)
 		path := socketDir(t)
-		if err := write(context.Background(), s.db, false, path); !errors.Is(err, errDisabled) {
+		if err := write(context.Background(), s.db, anyPolicy{}, false, path); !errors.Is(err, errDisabled) {
 			t.Errorf("%s: %v", name, err)
 		}
 		if files, _ := os.ReadDir(filepath.Dir(path)); len(files) != 0 {
@@ -512,7 +512,7 @@ func TestNoSocketWithoutPolicy(t *testing.T) {
 	}
 	s := startStandIn(t)
 	s.now = time.Now().UTC()
-	if err := write(context.Background(), s.db, false, "/nonexistent/TEST-ONLY"); err == nil || strings.Contains(err.Error(), "TEST-ONLY") {
+	if err := write(context.Background(), s.db, anyPolicy{}, false, "/nonexistent/TEST-ONLY"); err == nil || strings.Contains(err.Error(), "TEST-ONLY") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -756,6 +756,7 @@ func TestListenerProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	records := s.recorded(t)
 	var logs []*strings.Builder
 	start := func() *exec.Cmd {
 		t.Helper()
@@ -764,7 +765,7 @@ func TestListenerProcess(t *testing.T) {
 		cmd := exec.Command(program, "write", "-socket", path)
 		cmd.Dir, cmd.Stderr, cmd.Stdout, cmd.SysProcAttr = "/", log, log, credential
 		cmd.Env = []string{"FLOWWATCH_FLOW_OUTPUT=on", "FLOWWATCH_DETAIL_STORAGE=on", "FLOWWATCH_CLICKHOUSE_URL=" + s.url,
-			"FLOWWATCH_CLICKHOUSE_USER=test_writer", "FLOWWATCH_CLICKHOUSE_PASSWORD_FILE=" + secret}
+			"FLOWWATCH_CLICKHOUSE_USER=test_writer", "FLOWWATCH_CLICKHOUSE_PASSWORD_FILE=" + secret, recordEnv + "=" + string(records)}
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -934,7 +935,7 @@ func TestOneTurnAndOneWaits(t *testing.T) {
 func TestPausedInsideRow(t *testing.T) {
 	const rowWait, rounds = 200 * time.Millisecond, 12
 	if os.Getenv("FLOWWATCH_TEST_PAUSE") != "" {
-		w, err := newWriter(nil)
+		w, err := newWriter(nil, anyPolicy{})
 		if err != nil {
 			t.Fatal(err)
 		}
