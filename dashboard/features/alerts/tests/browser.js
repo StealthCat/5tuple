@@ -204,23 +204,29 @@ test('a refresh keeps focus, and outside text is never markup', async p => {
   assert.equal(await p.locator('#inbox img').count(), 0);
 });
 // Sends all keys at once, so that Tab normally comes before the page hears that the dialog closed. Says if it did, and where focus went after it.
+// Judges two frames after both the close and the release of the last key: a busy browser can deliver that key well after the close.
 const TAB = ['Tab', 9], BACK_TAB = ['Tab', 9, 8];
 const dismiss = async (p, key) => {
-  await p.evaluate(() => {
-    let closed = false, early = false; const moves = [], stop = new AbortController(), name = n => n.dataset.key ?? n.id, note = { signal: stop.signal, capture: true };
+  const sequence = [['Escape', 27], ...(key ? [key] : [])], [last, , shift = 0] = sequence.at(-1);
+  await p.evaluate(([last, shift]) => {
+    let closed = false, early = false, released = false; const moves = [], stop = new AbortController(), name = n => n.dataset.key ?? n.id, note = { signal: stop.signal, capture: true };
     addEventListener('focusin', e => moves.push(name(e.target)), note);
     addEventListener('keydown', e => { if (e.key === 'Tab') { moves.length = 0; early = !closed; } }, note);
     addEventListener('close', () => { closed = true; }, note);
     window.dismissed = new Promise((done, fail) => {
-      document.querySelector('dialog[open]').addEventListener('close', () => requestAnimationFrame(() => requestAnimationFrame(() => { stop.abort(); done({ at: name(document.activeElement), shown: document.activeElement.checkVisibility(), moves, early }); })), { once: true });
-      setTimeout(() => fail(new Error('The dialog never closed')), 3000);
+      const finish = (settle, result) => { clearTimeout(limit); stop.abort(); settle(result); };
+      const limit = setTimeout(() => finish(fail, new Error(closed ? 'The last key never arrived: ' + (shift ? 'Shift+' : '') + last : 'The dialog never closed')), 3000);
+      const judge = () => { if (closed && released) requestAnimationFrame(() => requestAnimationFrame(() => finish(done, { at: name(document.activeElement), shown: document.activeElement.checkVisibility(), moves, early }))); };
+      document.querySelector('dialog[open]').addEventListener('close', judge, note);
+      addEventListener('keyup', e => { if (e.key === last && e.shiftKey === !!shift) { released = true; judge(); } }, note);
     });
     window.dismissed.catch(() => {});
-  });
+  }, [last, shift]);
   const keys = await p.context().newCDPSession(p);
-  await Promise.all([['Escape', 27], ...(key ? [key] : [])].flatMap(([key, code, modifiers = 0]) => ['rawKeyDown', 'keyUp'].map(type => keys.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers }))));
-  const end = await p.evaluate(() => window.dismissed); await keys.detach();
-  return end;
+  try {
+    await Promise.all(sequence.flatMap(([key, code, modifiers = 0]) => ['rawKeyDown', 'keyUp'].map(type => keys.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: code, modifiers }))));
+    return await p.evaluate(() => window.dismissed);
+  } finally { await keys.detach(); }
 };
 const RULE = 'rule-' + list.rules[0].id, NEXT_RULE = 'rule-' + list.rules[1].id, LAST_RULE = 'rule-' + list.rules.at(-1).id;
 for (const [width, media] of [[1280, { reducedMotion: 'reduce' }], [1280, { reducedMotion: 'no-preference' }], [360, { reducedMotion: 'reduce' }], [360, { reducedMotion: 'reduce', forcedColors: 'active' }]]) test('a dialog closed after a refresh replaced its opener moves focus once, ' + [width, ...Object.values(media)].join(' '), async p => {
