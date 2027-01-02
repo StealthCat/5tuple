@@ -126,7 +126,7 @@ Continue only if the build and startup succeeded and the configuration check pri
 docker compose -f compose.yaml ps -a
 ```
 
-Expect `preflight` to have exited with code 0 and the other four services to be up. In the **PORTS** column, only `proxy` should publish a port. For this example, the only mapping is `127.0.0.1:8443->8443/tcp`. The collector receives UDP 2055 directly on the host network. Internal ports such as the API’s TCP 8443 have no host mapping.
+Expect `preflight` to have exited with code 0 and the other four services to be up. In the **PORTS** column, only `proxy` should publish a port. You may also see `8080/tcp` without an arrow. This is an internal port declaration. Only `127.0.0.1:8443->8443/tcp` should have a host mapping. The collector receives UDP 2055 directly on the host network. Internal ports such as the API’s TCP 8443 have no host mapping.
 
 **Stop if any check fails or the mapping differs.** Correct the settings and repeat the checks before sending any traffic or creating an administrator.
 
