@@ -466,9 +466,29 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     }],
     ['live shell: shows both profiles by the service clock', async open => {
       for (const [scenario, skew, width] of [['healthy', -1, 1280], ['healthy', 1, 390], ['aggregate', 0, 1280], ['viewer', 0, 1280]]) {
-        const t = await open({ url: LIVE, scenario, skew: skew * 60 * MIN, viewport: { width, height: 900 } });
-        assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /No warning from the latest/); assert.equal(await t.page.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
-        await t.pass(1); await until(async () => /13:01–14:01/.test(await t.text('#period')) && /13:01 to 14:01/.test(await t.range()), 'next minute');
+        // The next minute's current windows answer is identical except for its times, so give it a different record count.
+        const t = await open({ url: LIVE, scenario, skew: skew * 60 * MIN, viewport: { width, height: 900 }, edit: alter((op, b) => op.startsWith('windows') && b.range?.to_utc === '2026-12-01T14:01:00Z', d => { d.totals.counts.records = '424'; }) }), p = t.page;
+        assert.match(await t.text('#period'), /Live.*13:00–14:00/); assert.match(await t.lead(), /No warning from the latest/); assert.equal(await p.isHidden('.top'), scenario !== 'healthy'); assert.equal(t.count('rankings'), scenario === 'healthy' ? 3 : 0);
+        const mark = t.api.calls.length, seen = new Set();
+        const finished = async request => {
+          if (!request.url().startsWith(ORIGIN + '/api/v1/windows/query') && !request.url().startsWith(ORIGIN + '/api/v1/rankings/query')) return;
+          if (!(await request.response().catch(() => null))?.ok()) return;
+          const { range, dimension } = request.postDataJSON();
+          if (range.from_utc === '2026-12-01T13:01:00Z' && range.to_utc === '2026-12-01T14:01:00Z') seen.add((request.url().includes('/windows/') ? 'windows' : 'rankings ' + dimension));
+          else if (range.from_utc === '2026-12-01T12:01:00Z' && range.to_utc === '2026-12-01T13:01:00Z' && request.url().includes('/windows/')) seen.add('windows prior');
+        };
+        p.on('requestfinished', finished);
+        try {
+          t.api.minutes = 1; await p.clock.pauseAt(T0 + skew * 60 * MIN + MIN);
+          await until(async () => seen.has('windows') && seen.has('windows prior') && (scenario !== 'healthy' || ['address', 'dst_port', 'protocol'].every(d => seen.has('rankings ' + d))) &&
+            /13:01–14:01/.test(await t.text('#period')) && /13:01 to 14:01/.test(await t.range()) && /Average of 424 decoded records/.test(await t.text('.traffic')) && /No warning from the latest/.test(await t.lead()) && !await p.locator('.fw-loading').count(), 'next minute');
+          await t.settled();
+          const fresh = t.api.calls.slice(mark), freshWindows = fresh.filter(c => c.op.startsWith('windows')), freshRankings = fresh.filter(c => c.op.startsWith('rankings'));
+          assert.equal(fresh.filter(c => c.op === 'status').length, 1, 'fresh status');
+          assert.equal(freshWindows.length, 2, 'fresh windows'); assert.deepEqual(freshWindows.map(c => c.body.range.from_utc + '-' + c.body.range.to_utc).sort(), ['2026-12-01T12:01:00Z-2026-12-01T13:01:00Z', '2026-12-01T13:01:00Z-2026-12-01T14:01:00Z']);
+          assert.equal(freshRankings.length, scenario === 'healthy' ? 3 : 0, 'fresh rankings');
+          if (scenario === 'healthy') assert.deepEqual(freshRankings.map(c => c.body.dimension).sort(), ['address', 'dst_port', 'protocol']);
+        } finally { p.off('requestfinished', finished); }
         assert.ok(await t.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
         if (update && width === 1280 && scenario === 'healthy') {
           for (const colorScheme of ['light', 'dark']) {
