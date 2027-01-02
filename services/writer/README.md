@@ -128,13 +128,14 @@ Only for disposable labs with synthetic data. `enable` may turn storage on only 
 |---|---|---|
 | 4 | The service confirms the preparation. The 150 seconds for everything begin | `not confirmed` |
 | 4a | **Phase off:** `enable` gets a challenge. `maintain` empties all tables, tries its right to drop partitions, and finds 0 rows | Begins again after 1 second |
-| 5 | `enable` sends the policy, once. The database accepts it only within 30 seconds of its own time in 4a. `enable` reads it back | `not confirmed` |
+| 5 | `enable` sends the policy. It repeats that only if the database clearly says that it is busy and has not started it. The database accepts it only within 30 seconds of its own time in 4a. `enable` reads it back | `not confirmed` |
 | 5a | **Phase on:** a new challenge for exactly that row. `maintain` tries its rights again and deletes all that is due | Begins again, within the 30 seconds since phase off |
 | 6, 7 | `enable` publishes the grant in both folders, within 30 seconds of phase on | `not confirmed`, or `may be active` once it has written |
 | 8 | The service confirms the grant. It accepts one only if it sees it in time | `may be active` |
 
 - **Each challenge works once,** for one service process, database, preparation, phase and policy, and for less than 30 seconds from its issue. All clocks go on while the host sleeps.
 - **After a lost reply** in 4a, the first challenge may have been used. So its time keeps counting, in `enable` and in the database's condition, however often 4a begins again. A clear refusal does not count.
+- **If the service cannot read its clock,** it refuses, also in step 4. A start that it has already noted stays.
 - **A restart of the service** ends everything. Only `disable` leads on, and there is no second try by itself.
 - **`maintain` answers only** if its last ordinary run had no error, it holds the lock, and the database says that none of its old sessions is left. It looks every second between two runs, and a proof delays a run by at most 30 seconds.
 - **A late policy** is possible: a statement that started in time can still write its row later. It permits nothing, and `disable` waits for it.
@@ -272,7 +273,7 @@ Measured on 2026-12-31 with ClickHouse 25.8.33.6 on a shared 4-CPU cloud machine
 | Grant service | All 45 service cases play against the real program, and one wrong answer fails them. 41 client and 18 service identities, for every role. 16 connections in all |
 | Lost API answers | 10,000 in a row leave one descriptor, no task, and never a free lock. An answer held for 90 (scaled) seconds counts as lost after 45, and its late completion changes nothing |
 | Interrupted opt-in | Stopped at every step, `disable` always wins and never confirms a drain that it cannot prove |
-| Proof of expiry, service | All 158 scenarios of the contract and 13 more over real connections, with a clock that the test moves. Each of its 30 rules is left out in a second build: all 104 controls then fail at the step that they name |
+| Proof of expiry, service | All 158 scenarios of the contract and 27 more over real connections, with a clock that the test moves. Each of its 30 rules is left out in a second build: all 104 controls then fail at the step that they name |
 | Proof of expiry, opt-in | All 30 cases of `enable`, 12 times of the database, 51 sweeps, 9 late policies and 8 cases about independence, with a real database. The real programs turn storage on together |
 | Proof of expiry, time | Both sweeps and the policy take about 0.5 seconds, or 2 with four heavy queries beside them. With the waits of 1 second, the first challenge until the second proof took 2.5 to 4.3 of the 30 seconds |
 | Late statements | Each of 7 inserts, held back or caught while it runs, stores nothing after a withdrawal and a new opt-in. Without its rule, it does |
