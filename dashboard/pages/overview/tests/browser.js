@@ -331,11 +331,31 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       }
     }],
     ['rankings hold still while in use', async open => {
-      const t = await open(); await t.page.focus('.ov-item');
-      const mark = () => t.page.evaluate(() => document.querySelector('.ov-item') === document.activeElement);
-      const n = t.count('rankings'); await t.pass(1); await until(() => t.count('rankings') === n + 3, 'refresh'); await t.settled();
-      assert.ok(await mark()); await t.page.focus('#ov-compare'); await t.page.clock.runFor(100);
-      assert.equal(await t.page.locator('.ov-item').count() > 0, true);
+      // The next minute's data is identical except for its times, so give one refreshed ranking a different key.
+      const t = await open({ edit: alter((op, b) => op.startsWith('rankings') && b.dimension === 'dst_port' && b.range?.to_utc === '2026-12-01T14:01:00Z', d => { d.items[0].key = 8443; }) }), p = t.page;
+      const handle = await p.$('.ov-item'); assert.ok(handle, 'first ranking before refresh');
+      assert.match(await handle.innerText(), /Port 443/); await handle.focus();
+      const mark = t.api.calls.length, seen = new Set();
+      const finished = request => {
+        if (request.url() !== ORIGIN + '/api/v1/rankings/query') return;
+        const { range, dimension } = request.postDataJSON();
+        if (range.from_utc === '2026-12-01T13:01:00Z' && range.to_utc === '2026-12-01T14:01:00Z') seen.add(dimension);
+      };
+      p.on('requestfinished', finished);
+      try {
+        t.api.minutes = 1; await p.clock.pauseAt(T0 + 1 * MIN);
+        await until(async () => seen.size === 3 && /13:01 to 14:01/.test(await t.range()) && !await p.locator('.fw-loading').count(), 'refresh');
+        await t.settled();
+        const fresh = t.api.calls.slice(mark).filter(c => c.op.startsWith('rankings'));
+        assert.equal(fresh.length, 3); assert.deepEqual(fresh.map(c => c.body.dimension).sort(), ['address', 'dst_port', 'protocol']);
+        assert.ok(await handle.evaluate(node => node.isConnected), 'focused ranking was replaced during refresh'); assert.equal(await handle.evaluate(node => node === document.activeElement), true, 'focused ranking lost focus during refresh');
+        assert.match(await handle.innerText(), /Port 443/);
+        await p.focus('#ov-compare'); await p.clock.runFor(100);
+        await until(async () => !await handle.evaluate(node => node.isConnected) && /Port 8443/.test(await t.text('.top')), 'pending rankings');
+        assert.equal(await p.evaluate(() => document.activeElement.id), 'ov-compare');
+      } finally {
+        p.off('requestfinished', finished); await handle.dispose();
+      }
     }],
     ['filters survive range, pause and Back, and stay out of URL and storage', async open => {
       const t = await open(), p = t.page, sent = () => t.api.calls.filter(c => c.op.startsWith('rankings')).at(-1).body.filter;
