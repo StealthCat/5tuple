@@ -9,7 +9,7 @@ There are two profiles, and the second is an explicit choice:
 | Summary (default) | `compose.yaml` | Totals per time window. No addresses, ports or protocols. |
 | Detail (opt-in) | `compose.yaml` and `compose.detail.yaml` | Also single flow records in ClickHouse, for 2 to 24 hours. These are **activity records**. Hourly and daily totals in ClickHouse, for up to 30 days, only after you [verify the gateway](#keep-hourly-and-daily-totals). |
 
-The pilot in the root `docker-compose.yml` does not change and does not need this directory. Both use UDP 2055, so stop one before you start the other.
+The pilot in the root `compose.yaml` does not change and does not need this directory. Both use UDP 2055, so stop one before you start the other.
 
 **This was tested with synthetic traffic on one host only.** [Limits](#limits) lists what nobody has tried yet.
 
