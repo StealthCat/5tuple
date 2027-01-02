@@ -22,12 +22,12 @@ func utc(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
 // A raw event proves presence in its observed minute. Without a separate
 // writer heartbeat we cannot infer a quiet minute from an empty result.
-func (s *service) visibility(r span, rows []flow) (object, []time.Time) {
+func (s *service) visibility(r span, rows []flow, floor time.Time) (object, []time.Time) {
 	seen := map[time.Time]bool{}
 	for _, f := range rows {
 		seen[f.at.Truncate(time.Minute)] = true
 	}
-	floor := time.Now().UTC().Add(-s.Detail.retention).Truncate(time.Hour).Add(time.Hour)
+
 	var gaps []summary.Gap
 	var minutes []time.Time
 	for t := r.From.Truncate(time.Minute); t.Before(r.To); t = t.Add(time.Minute) {
@@ -55,8 +55,8 @@ func (s *service) visibility(r span, rows []flow) (object, []time.Time) {
 	return coverage(s.Source, gaps, len(rows) > 0), minutes
 }
 
-func (s *service) detail(ctx context.Context, op string, q request, rows []flow, p *page, fresh object) (object, error) {
-	cover, minutes := s.visibility(q.Range, rows)
+func (s *service) detail(ctx context.Context, op string, q request, rows []flow, p *page, fresh object, floor time.Time) (object, error) {
+	cover, minutes := s.visibility(q.Range, rows, floor)
 	matched := rows[:0]
 	for _, f := range rows {
 		if f.selected {

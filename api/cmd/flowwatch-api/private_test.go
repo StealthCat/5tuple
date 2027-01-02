@@ -176,18 +176,25 @@ func TestMountedPassword(t *testing.T) {
 }
 
 func TestTrialGatesAndRedaction(t *testing.T) {
+	const recordToken = "synthetic-local-token"
 	args, pass, now := trial(t)
 	var logs bytes.Buffer
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	defer slog.SetDefault(old)
-	var calls atomic.Int32
+	unset(t, "FLOWWATCH_DETAIL_RECORD")
+	var calls, transport atomic.Int32
 	dbSecret := rand.Text()
 	const marker = "synthetic-private-marker"
 	db := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		transport.Add(1)
 		user, pw, ok := r.BasicAuth()
 		if !ok || user != "reader" || pw != dbSecret || r.TLS == nil || r.RequestURI != "/" {
 			t.Error("bad upstream transport")
+		}
+		if strings.Contains(r.FormValue("query"), "FROM flowwatch.read_policy") {
+			fmt.Fprintf(w, "1\t24\t%d\t1798735491000000001\n", time.Now().Add(-24*time.Hour).Unix())
+			return
 		}
 		if calls.Add(1) > 1 {
 			http.Error(w, marker, 503)
@@ -198,6 +205,16 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 	defer db.Close()
 	dir := t.TempDir()
 	ca, path := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "password")
+	writeGrant := func(state string, revision uint64) {
+		since, withdrawn := int64(1700000000000), int64(0)
+		if state == "withdrawn" || state == "off" {
+			revision, since, withdrawn = 0, 0, 1700000000001
+		}
+		b := []byte(fmt.Sprintf(`{"version":1,"state":%q,"revision":%d,"enabled_since_ms":%d,"withdrawn_at_ms":%d,"token":%q}`+"\n", state, revision, since, withdrawn, recordToken))
+		next := filepath.Join(dir, "next")
+		check(t, os.WriteFile(next, b, 0644))
+		check(t, os.Rename(next, filepath.Join(dir, "detail.json")))
+	}
 	t.Setenv("FLOWWATCH_READ_USER", "reader")
 	unset(t, "FLOWWATCH_READ_PASSWORD")
 	t.Setenv("FLOWWATCH_READ_PASSWORD_FILE", path)
@@ -209,6 +226,24 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 		if enabled {
 			check(t, os.WriteFile(path, []byte(dbSecret+"\r\n"), 0600))
 			check(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: db.Certificate().Raw}), 0600))
+			// An absent mount must not prevent independently authorized summaries.
+			check(t, run(args, func(s *http.Server, _, _ string) error {
+				login := request(t, s.Handler, "192.0.2.5", "/api/session", map[string]string{"name": "operator", "password": pass}, nil, 200)
+				admin := login.Result().Cookies()[0]
+				status := request(t, s.Handler, "192.0.2.5", "/api/v1/status", nil, admin, 200)
+				if !strings.Contains(status.Body.String(), `"flows":"unavailable"`) {
+					t.Fatal("unverified detail advertised")
+				}
+				q := map[string]any{"range": map[string]time.Time{"from_utc": now.Add(-time.Minute), "to_utc": now}}
+				request(t, s.Handler, "192.0.2.5", "/api/v1/flows/query", q, admin, 503)
+				request(t, s.Handler, "192.0.2.5", "/api/v1/windows/query", q, admin, 200)
+				if transport.Load() != 0 {
+					t.Fatal("unverified detail reached transport")
+				}
+				return nil
+			}))
+			t.Setenv("FLOWWATCH_DETAIL_RECORD", dir)
+			writeGrant("enabled", 1798735491000000001)
 		}
 		check(t, run(args, func(s *http.Server, _, _ string) error {
 			call := func(path string, body any, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
@@ -242,6 +277,22 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 				if strings.Contains(got.Body.String(), marker) || calls.Load() != 2 {
 					t.Fatal("upstream failure or leakage")
 				}
+				// Adjacent values above 2^53 must never compare equal.
+				writeGrant("enabled", 1798735491000000000)
+				checkState(admin, "unavailable")
+				call(flows, q, admin, 503)
+				if calls.Load() != 2 {
+					t.Fatal("stale revision sent data request")
+				}
+				before := transport.Load()
+				for _, state := range []string{"changing", "withdrawn", "off"} {
+					writeGrant(state, 1798735491000000001)
+					checkState(admin, "unavailable")
+					call(flows, q, admin, 503)
+				}
+				if transport.Load() != before {
+					t.Fatal("withdrawal reached backend")
+				}
 			} else {
 				checkState(admin, "disabled")
 				call(flows, q, admin, 403)
@@ -259,7 +310,7 @@ func TestTrialGatesAndRedaction(t *testing.T) {
 			return nil
 		}))
 	}
-	for _, v := range []string{marker, pass, dbSecret, path, "192.0.2.5", "operator", "reader", source} {
+	for _, v := range []string{marker, pass, dbSecret, path, recordToken, dir, "192.0.2.5", "operator", "reader", source} {
 		if strings.Contains(logs.String(), v) {
 			t.Fatal("private marker in audit log")
 		}

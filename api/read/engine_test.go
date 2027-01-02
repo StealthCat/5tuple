@@ -86,6 +86,11 @@ func TestDisposableClickHouse(t *testing.T) {
  SELECT toUUID('00000000-0000-0000-0000-000000000001'),generateUUIDv4(),now()-120,now(),'export',
  toStartOfHour(now()-120),toStartOfHour(now()-120)+INTERVAL 24 HOUR,4,toIPv6('192.0.2.14'),toIPv6('198.51.100.42'),0,
  toUInt64('18446744073709551615'),'egress' FROM numbers(2)`)
+	// Pair this synthetic policy with the writer's on-disk v1 format.
+	recordDir := t.TempDir()
+	grant := strings.Replace(grantFixture, "1798735491000000001", "1", 1)
+	must(t, os.WriteFile(filepath.Join(recordDir, "detail.json"), []byte(grant), 0644))
+	ch.Revision = RecordRevision(recordDir)
 	l := setup(t, ch)
 	now := time.Now().UTC()
 	body := object{"range": span{now.Add(-time.Hour), now}, "limit": 1,

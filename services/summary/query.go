@@ -178,6 +178,10 @@ func (s *Store) newest(ctx context.Context, q queryer, source string, horizon ti
 
 // Status describes how current a source is and what went wrong with its input.
 type Status struct {
+	// Policy and irreversible floor observed in this same read transaction.
+	Retention time.Duration `json:"-"`
+	Cutoff    time.Time     `json:"-"`
+
 	State       string    // fresh, stale or empty
 	Windows     int       // stored and not expired
 	Oldest      time.Time // start of the oldest window
@@ -203,7 +207,9 @@ func (s *Store) Status(ctx context.Context, source string) (Status, error) {
 	if err := s.loadPolicy(ctx, tx, now); err != nil {
 		return out, err
 	}
-	horizon := s.horizon(now).UnixNano()
+	out.Retention = s.policy.Retention
+	out.Cutoff = s.horizon(now).UTC()
+	horizon := out.Cutoff.UnixNano()
 	problems, err := tx.QueryContext(ctx, "SELECT reason, sum(count) FROM problems WHERE source = ? AND minute_ns > ? GROUP BY reason", source, horizon)
 	if err != nil {
 		return out, err

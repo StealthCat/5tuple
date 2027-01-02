@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,6 +31,10 @@ func fixture(t *testing.T, h http.HandlerFunc) *ClickHouse {
 			return
 		}
 		sql := r.FormValue("query")
+		if sql == selectPolicy {
+			fmt.Fprintf(w, "1\t24\t%d\t1\n", time.Now().Add(-24*time.Hour).Unix())
+			return
+		}
 		if !strings.Contains(sql, "FROM flowwatch.live_flows") || !strings.Contains(sql, "{source:UUID}") ||
 			strings.Contains(sql, source) || r.FormValue("param_start") == "" || r.FormValue("param_end") == "" {
 			t.Error("unbound query")
@@ -39,8 +44,11 @@ func fixture(t *testing.T, h http.HandlerFunc) *ClickHouse {
 	t.Cleanup(srv.Close)
 	c, err := NewClickHouse(srv.URL, "reader", secret, 24*time.Hour)
 	must(t, err)
+	c.Revision = fixtureRevision
 	return c
 }
+
+func fixtureRevision(context.Context) (uint64, error) { return 1, nil }
 
 func event(at time.Time, n int) object {
 	return object{"session_id": "synthetic", "observation_domain": 42, "exported": at.Unix(), "sequence": 10, "set_index": 0, "record_index": n,
@@ -114,7 +122,12 @@ func TestContractReplayAndFilters(t *testing.T) {
 		if strings.Contains(sql, "isIPAddressInRange") && !strings.Contains(sql, "family = 4") {
 			t.Error("family missing")
 		}
-		at := time.Date(2026, 12, 1, 13, 41, 0, 0, time.UTC)
+		start, err := strconv.ParseInt(r.FormValue("param_start"), 10, 64)
+		if err != nil {
+			t.Error("invalid start parameter")
+			return
+		}
+		at := time.Unix(0, start).UTC()
 		if err := replayEncode(json.NewEncoder(w), event(at, 1), sql); err != nil {
 			t.Error(err)
 		}
@@ -148,7 +161,7 @@ func TestContractReplayAndFilters(t *testing.T) {
 			l.query(l.admin, ex.Operation, ex.Request, 400)
 		}
 	}
-	body := object{"range": span{time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)}, "dimension": "vlan",
+	body := object{"range": span{l.start, l.start.Add(time.Hour)}, "dimension": "vlan",
 		"filter": object{"vlan": []int{0, 5}, "address": []string{"192.0.2.0/24"}, "direction": []string{"egress"}}}
 	result := l.query(l.admin, "queryRankings", body, 200)
 	item := result["items"].([]any)[0].(object)

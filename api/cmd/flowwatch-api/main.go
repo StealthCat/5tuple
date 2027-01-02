@@ -64,6 +64,7 @@ func run(args []string, serve func(*http.Server, string, string) error) error {
 		return errDetail
 	}
 	if cfg.Detail != nil {
+		cfg.Detail.Revision = read.RecordRevision(os.Getenv("FLOWWATCH_DETAIL_RECORD"))
 		local.Enabled = []auth.Permission{auth.ReadDetail}
 	}
 	if *saved {

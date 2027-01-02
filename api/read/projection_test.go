@@ -29,7 +29,7 @@ func TestProjectionRangeLimit(t *testing.T) {
 	q := request{Range: span{at, at.Add(time.Minute)}, Dimension: "address", Filter: filter{Protocol: []uint64{17}}}
 	for _, n := range []int{49999, 50000, 50001} {
 		count.Store(int32(n))
-		rows, err := ch.read(context.Background(), source, q)
+		rows, err := ch.read(context.Background(), source, q, 1)
 		if n > 50000 {
 			if err != unavailable || rows != nil {
 				t.Fatal("expected full refusal")
@@ -40,7 +40,7 @@ func TestProjectionRangeLimit(t *testing.T) {
 	}
 	q.Range = span{at.Add(-time.Minute), at}
 	count.Store(1)
-	if rows, err := ch.read(t.Context(), source, q); err != unavailable || rows != nil {
+	if rows, err := ch.read(t.Context(), source, q, 1); err != unavailable || rows != nil {
 		t.Fatal("accepted exclusive end")
 	}
 }
@@ -48,7 +48,7 @@ func TestProjectionRangeLimit(t *testing.T) {
 // Deliberately partial minutes, one unselected minute, one missing minute.
 // These expectations use the API representation, independent of column positions.
 func TestProjectionEquivalence(t *testing.T) {
-	base := time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC)
+	base := time.Now().UTC().Truncate(time.Hour).Add(-time.Hour)
 	start, end := base.Add(15*time.Second), base.Add(3*time.Minute+15*time.Second)
 	v4 := event(start, 1)
 	v6 := event(end.Add(-time.Millisecond), 2)
