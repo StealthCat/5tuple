@@ -130,10 +130,78 @@ Then remove the second file, its containers and its volume:
 ```bash
 unset COMPOSE_FILE
 docker compose up -d --wait --remove-orphans
-docker volume rm flowwatch-private_events flowwatch-private_flow-socket
+docker volume rm flowwatch-private_events flowwatch-private_detail-record flowwatch-private_flow-socket
 ```
 
-Without `--remove-orphans` the detail containers keep running. Without the last line an empty database and an unused volume for the socket stay.
+Without `--remove-orphans` the detail containers keep running. Without the last line an empty database, the record of the withdrawal and an unused volume for the socket stay.
+
+### If `disable` fails
+
+Read the report that it prints. **Write down `requested_at` of your first attempt:** everything must be deleted within 24 hours of it, or earlier if the normal limit of a record ends earlier. Trying again does not restart that time.
+
+- **`"blocked_by"` is `detail record`**, for example while the database is away: details are blocked, also after any restart. Repair the cause and repeat `disable` until it exits with 0. `maintain` deletes by itself once the database is back.
+- **`"blocked_by"` is `database`**: only this database blocks. Repair the directory of the [detail record](../storage/clickhouse/README.md#the-detail-record) and repeat `disable`.
+- **`"blocked_by"` is `NOTHING`**, and the error says `DETAIL IS NOT BLOCKED`: neither of them could be changed, for example on a read-only disk. **The old permission still holds, and no program can block details by itself.** Someone with access to Docker on this host must do the following now. Without a report, for example because the container could not start, do the same.
+
+This is an emergency measure, not a withdrawal. Until step 2 is done, a return of the database, a restart of Docker or a reboot can make old details readable again and store new ones. So repair and restart nothing before.
+
+1. Stop storing and reading details:
+
+   ```bash
+   docker compose stop writer api
+   ```
+
+2. Start the API again without details, with the first file only. Summaries are back after a few seconds:
+
+   ```bash
+   docker compose -f compose.yaml up -d --no-deps api
+   ```
+
+3. Check both. The first command must not list `writer`. The second must not name a network that ends in `_store`:
+
+   ```bash
+   docker compose ps --services --status running
+   ```
+
+   ```bash
+   docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$(docker compose ps -q api)"
+   ```
+
+   Also sign in: summaries must move and details must be refused.
+4. **Do not run `up`, `start` or `restart` with both files for `writer`, `api` or the whole stack before step 6.** That brings the old permission back.
+5. Repair the disk and start only the database. Then repeat this, with the time that you wrote down, until it exits with 0 and reports `"deletion_confirmed":true`:
+
+   ```bash
+   docker compose start clickhouse
+   ```
+
+   ```bash
+   docker compose run --rm disable -requested-at YYYY-MM-DDTHH:MM:SSZ
+   ```
+
+6. Let maintenance confirm that nothing is stored. It must print `"purged":true`:
+
+   ```bash
+   docker compose run --rm maintain maintain -once
+   ```
+
+Only now use both files again, or go back to summaries as above. Details stay refused until someone runs `enable`.
+
+**The deadline.** Before step 5, `maintain` knows nothing of the withdrawal and deletes only what expires anyway. So the 24 hours can be missed. `deadline` in the last report covers only the 24 hours, not records whose own limit ended earlier. Look at it, and compare your note with the time of step 6. If it says `missed` or `unproven`, if more than 24 hours lie between them, or if nobody knows the first time, **report the deadline as missed or not verified, never as met.** Without the first time, leave out `-requested-at`. An empty store now does not prove that it was emptied in time.
+
+Keep only the times, the reported status and the result of the checks in your private incident notes, never the record, accounts, addresses or traffic.
+
+Nobody can tell whether data without a valid record was withdrawn. So `enable` refuses it and deletes nothing. This includes every detail store from before the record existed. Do not remove or edit the record to get around that, and never restore it from a backup. Only an explicit `disable` deletes.
+
+The tests for all this are separate from those [below](#tests), and need the same:
+
+```bash
+sudo python3 deploy/tests/withdrawal.py
+```
+
+They use the images of `FLOWWATCH_TAG`, `127.0.20.1` to `127.0.34.1`, and take about four minutes. Each case has a fixed number of checks. An observation of the database that fails counts as a failure, never as "nothing stored".
+
+Controls show that the checks can fail. `--old-api IMAGE` adds an API from before the record. `outage --plant FAULT` plants one fault: `grant` puts the old permission back, `write` adds a row after the deletion, `missing` takes the database away during the observations, and `unstable` keeps the number of rows changing. It exits with 1 if exactly that fault was caught, and with 2 if not. They do not cover a real full disk, a power loss or a reboot.
 
 ## Look after it
 
