@@ -104,6 +104,118 @@ const NOW = new Date('2026-12-01T14:00:20Z');
     assert.ok(await page.isHidden('#dash'), 'no traffic is restored');
     assert.equal(await page.inputValue('#file'), '');
   }
+
+  async function gapKeyboard() {
+    const p = await visit({});
+    const seen = [];
+    p.on('request', r => seen.push(r.url()));
+    await p.click('#demo');
+    await p.focus('#previous-gap');
+    await p.keyboard.press('Tab');
+    assert.equal(await p.getAttribute('#gap-status', 'role'), 'status');
+    assert.equal(await p.getAttribute('#gap-status', 'aria-atomic'), 'true');
+    for (const [key, id, position, minutes] of [
+      ['Enter', 'inspect-gap', 1, 5], ['Space', 'inspect-gap', 2, 1],
+      ['Space', 'inspect-gap', 2, 1], ['Shift+Tab', 'previous-gap', 2, 1],
+      ['Enter', 'previous-gap', 1, 5], ['Enter', 'previous-gap', 1, 5]
+    ]) {
+      await p.keyboard.press(key);
+      assert.equal(await p.evaluate(() => document.activeElement.id), id);
+      assert.equal(await text(p, '#gap-status'), 'Gap ' + position + ' of 2');
+      assert.ok((await text(p, '#tip')).includes(minutes + ' min without'));
+      assert.equal(await p.getAttribute('#previous-gap', 'aria-disabled'), String(position === 1));
+      assert.equal(await p.getAttribute('#inspect-gap', 'aria-disabled'), String(position === 2));
+    }
+    await p.keyboard.press('ArrowRight');
+    assert.equal(await text(p, '#gap-status'), '2 gaps');
+    await p.keyboard.press('ArrowLeft');
+    assert.equal(await text(p, '#gap-status'), 'Gap 1 of 2');
+    await p.keyboard.press('Escape');
+    assert.ok(await p.isHidden('#tip'));
+    assert.deepEqual(await p.evaluate(() => [localStorage.length, sessionStorage.length, document.cookie]), [0, 0, '']);
+    assert.deepEqual(seen, []);
+    assert.deepEqual(errors, [], 'no blocked requests or page errors');
+    await p.context().close();
+  }
+
+  async function gapFromChart() {
+    const p = await visit({});
+    await p.click('#demo');
+    const plot = p.locator('#plot');
+    // 13:40 UTC lies between the two missing intervals in this fixed demo.
+    const x = 32 + ((await plot.boundingBox()).width - 40) * (70 / 89.4);
+    for (const [button, position] of [['#previous-gap', 1], ['#inspect-gap', 2]]) {
+      await plot.click({ position: { x, y: 60 } });
+      assert.match(await text(p, '#tip'), /13:40/);
+      await p.mouse.move(1, 1, { steps: 8 });
+      assert.equal(await text(p, '#inspect-gap'), 'Next gap');
+      await p.click(button);
+      assert.equal(await text(p, '#gap-status'), 'Gap ' + position + ' of 2');
+    }
+    await plot.press('ArrowLeft');
+    await p.keyboard.press('Shift+Tab'); // peak
+    await p.keyboard.press('Shift+Tab'); // next
+    assert.equal(await p.evaluate(() => document.activeElement.id), 'inspect-gap');
+    await p.keyboard.press('Enter');
+    assert.equal(await text(p, '#gap-status'), 'Gap 2 of 2');
+    await p.context().close();
+  }
+
+  async function gapRanges() {
+    const p = await visit({});
+    await p.click('#demo');
+    await p.click('#inspect-gap');
+    await p.click('#inspect-gap');
+    await p.selectOption('#range', '900');
+    assert.equal(await text(p, '#gap-status'), '1 gap');
+    await p.click('#inspect-gap');
+    assert.equal(await text(p, '#gap-status'), 'Gap 1 of 1');
+    assert.match(await text(p, '#tip'), /1 min without/);
+    for (const id of ['#previous-gap', '#inspect-gap']) assert.equal(await p.getAttribute(id, 'aria-disabled'), 'true');
+    await p.click('#peak');
+    assert.equal(await text(p, '#gap-status'), '1 gap');
+    await p.selectOption('#range', 'custom');
+    await p.fill('#from', '2026-12-01T13:00');
+    await p.fill('#to', '2026-12-01T13:07');
+    await p.dispatchEvent('#to', 'change');
+    assert.equal(await text(p, '#total'), '0');
+    assert.ok(await p.isHidden('#gap-nav'));
+    await p.selectOption('#range', 'all');
+    await p.click('#inspect-gap');
+    await openFile(p, 'all-idle.jsonl');
+    assert.ok(await p.isHidden('#gap-nav'));
+    assert.equal(await text(p, '#gap-status'), '');
+    await p.context().close();
+  }
+
+  async function gapLayout() {
+    const p = await visit({ viewport: { width: 320, height: 900 }, deviceScaleFactor: 1 });
+    await p.click('#demo');
+    for (const theme of ['dark', 'oxblood', 'light', 'system', 'forced']) {
+      if (theme === 'forced') await p.emulateMedia({ forcedColors: 'active' });
+      else await p.selectOption('#theme', theme);
+      await p.focus('#previous-gap');
+      await p.keyboard.press('Tab');
+      await p.keyboard.press('Enter');
+      await p.keyboard.press('Space');
+      assert.equal(await text(p, '#gap-status'), 'Gap 2 of 2');
+      await fits(p);
+      for (const id of ['#gap-status', '#previous-gap', '#inspect-gap']) {
+        const box = await p.locator(id).boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= 320, theme + ' ' + id);
+      }
+      assert.ok(await p.locator('#inspect-gap').evaluate(el =>
+        el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'), theme);
+      await p.keyboard.press('Escape');
+    }
+    await p.context().close();
+  }
+
+  await gapKeyboard();
+  await gapFromChart();
+  await gapRanges();
+  await gapLayout();
+
   for (const [size, viewport] of Object.entries(sizes)) {
     for (const [theme, color] of Object.entries(colors)) {
       const page = await visit({ viewport, colorScheme: 'light', reducedMotion: 'reduce' });

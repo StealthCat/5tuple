@@ -209,6 +209,16 @@ main.wrap { padding-block: 26px; overflow-wrap: anywhere; }
 #custom { width: 100%; }
 #alert { font-size: var(--fw-size-body); font-weight: 600; color: var(--fw-warn); background: var(--fw-warn-fill); padding: 4px 14px; border-radius: 8px; margin-bottom: 14px; gap: 0 10px; min-height: 48px; }
 #alert button { background: transparent; color: inherit; border: 0; text-decoration: underline; text-underline-offset: 3px; padding: 4px; }
+#gap-nav { gap: 0 12px; max-width: 100%; }
+#gap-status { font-variant-numeric: tabular-nums; }
+#gap-nav button[aria-disabled="true"] { text-decoration: none; color: var(--fw-text-2); cursor: default; }
+@media (max-width: 370px) {
+  #gap-nav { width: 100%; justify-content: space-between; }
+  #gap-status { width: 100%; }
+}
+@media (forced-colors: active) {
+  #gap-nav button[aria-disabled="true"] { color: GrayText; }
+}
 .layout { display: grid; grid-template-columns: minmax(0, 2.55fr) minmax(310px, 1fr); gap: var(--fw-gap); margin-bottom: var(--fw-gap); }
 .chart { background: linear-gradient(135deg, var(--fw-soft), transparent 32%), var(--fw-panel); }
 .chart h2 { font-size: var(--fw-size-body); color: var(--fw-text-2); letter-spacing: 0; }
@@ -397,7 +407,11 @@ tr.gaprow td { background: var(--fw-warn-fill); color: var(--fw-warn); text-alig
       </div>
       <div id="alert" class="heading" hidden>
         <span id="warning-text"></span>
-        <button type="button" id="inspect-gap">Inspect first gap</button>
+        <div id="gap-nav" class="row" role="group" aria-label="Inspect gaps" hidden>
+          <span id="gap-status" role="status" aria-atomic="true"></span>
+          <button type="button" id="previous-gap">Previous gap</button>
+          <button type="button" id="inspect-gap">First gap</button>
+        </div>
       </div>
       <div class="layout">
         <section class="card chart" aria-labelledby="chart-title">
@@ -556,6 +570,17 @@ var FlowWatch = (function () {
     return { rows: rows, gaps: gaps, issues: issues };
   }
 
+  // Lower bound in the visible gaps. A selected window sits between its neighbours.
+  function gapSteps(view, active) {
+    var item = view.items[active], gaps = view.gaps, lo = 0, hi = gaps.length;
+    while (item && lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (gaps[mid].start < item.start) lo = mid + 1; else hi = mid;
+    }
+    var selected = item && item.gap;
+    return { previous: gaps[lo - 1], next: gaps[selected ? lo + 1 : lo], position: selected ? lo + 1 : 0 };
+  }
+
   // Windows touching the range are kept whole: counts are never prorated.
   function select(data, from, to) {
     function touches(x) { return x.start < to && x.end > from; }
@@ -657,7 +682,7 @@ var FlowWatch = (function () {
     return out.join('\n') + '\n';
   }
 
-  return { separated: separated, COUNTS: COUNTS, parse: parse, parseTime: parseTime, select: select, totals: totals, median: median,
+  return { separated: separated, COUNTS: COUNTS, parse: parse, parseTime: parseTime, gapSteps: gapSteps, select: select, totals: totals, median: median,
     freshness: freshness, describe: describe, percent: percent, demo: demo };
 })();
 </script>
@@ -797,7 +822,7 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
     renderIssues();
     if (usable) {
       var b = bounds();
-      active = -1;
+      picked = active = -1;
       view = b[0] >= b[1] ? { rows: [], items: [], gaps: [] } : F.select(data, b[0], b[1]);
       view.totals = F.totals(view.rows);
       view.reversed = b[0] >= b[1];
@@ -830,7 +855,7 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
   }
 
   function renderNotices() {
-    var out = [], byKind = {};
+    var out = [], byKind = {}, gapNotice;
     function add(cls, title, text) { var li = el('li', undefined, cls); li.append(el('strong', title + ' '), text); out.push(li); }
     if (data.rows.length) {
       var f = F.freshness(data.rows, Date.now());
@@ -840,6 +865,7 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
       if (view.gaps.length) {
         var ms = view.gaps.reduce(function (s, g) { return s + g.end - g.start; }, 0);
         add('warn', plural(view.gaps.length, 'gap') + '.', 'No usable windows cover ' + duration(ms) + ' of this range. Activity then is unknown, not zero.');
+        gapNotice = out[out.length - 1];
       }
       var typical = F.median(data.rows), short = view.rows.filter(function (r) { return r.seconds < 0.9 * typical; }).length;
       if (short) add('info', plural(short, 'short window') + '.', 'Shorter than the usual ' + num(typical) + ' s, as happens at shutdown. Rates use the actual duration.');
@@ -850,9 +876,10 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
     });
     $('notices').replaceChildren.apply($('notices'), out);
     $('notices').hidden = !out.length;
-    var alerts = out.filter(function (li) { return li.className !== 'info'; });
-    $('alert').hidden = !alerts.length;
-    $('inspect-gap').hidden = !view || !view.gaps.length;
+    var alerts = out.filter(function (li) { return li.className !== 'info' && li !== gapNotice; });
+    $('alert').hidden = !alerts.length && !gapNotice;
+    $('gap-nav').hidden = !gapNotice;
+    updateGaps();
     $('warning-text').textContent = alerts.map(function (li) {
       return li.firstChild.textContent.trim().replace(/\.$/, '');
     }).join(' · ');
@@ -1063,10 +1090,24 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
   }
   function summary(it) { return details(it).join('. '); }
 
+  function updateGaps() {
+    var status = $('gap-status');
+    if (!view || !view.gaps.length) { status.textContent = ''; return; }
+    var steps = F.gapSteps(view, active), count = view.gaps.length;
+    var label = steps.position ? 'Gap ' + steps.position + ' of ' + count : plural(count, 'gap');
+    if (status.textContent !== label) status.textContent = label;
+    var next = $('inspect-gap'), title = active < 0 ? 'First gap' : 'Next gap';
+    if (next.textContent !== title) next.textContent = title;
+    // Keep both buttons focusable at the ends. moveGap ignores unavailable steps.
+    $('previous-gap').setAttribute('aria-disabled', !steps.previous);
+    next.setAttribute('aria-disabled', !steps.next);
+  }
+
   function activate(i) {
     if (!geometry) return;
     var it = view.items[i], g = geometry, mid = g.x((it.start + it.end) / 2), tip = $('tip'), d = details(it);
     active = i;
+    updateGaps();
     g.hair.setAttribute('x1', mid); g.hair.setAttribute('x2', mid); g.hair.style.display = '';
     g.dot.style.display = it.gap ? 'none' : '';
     if (!it.gap) { g.dot.setAttribute('cx', mid); g.dot.setAttribute('cy', g.y(it.records / it.seconds)); }
@@ -1079,7 +1120,7 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
     $('plot').setAttribute('aria-valuetext', d.join('. '));
   }
   function deactivate() {
-    active = -1; $('tip').hidden = true;
+    picked = active = -1; $('tip').hidden = true; updateGaps();
     if (geometry) geometry.hair.style.display = geometry.dot.style.display = 'none';
   }
 
@@ -1125,12 +1166,15 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
 
   $('peak').addEventListener('click', function () {
     $('plot').focus();
+    picked = -1;
     activate(view.peak);
   });
-  $('inspect-gap').addEventListener('click', function () {
-    $('plot').focus();
-    activate(view.items.indexOf(view.gaps[0]));
-  });
+  function moveGap(direction) {
+    var gap = F.gapSteps(view, active)[direction];
+    if (gap) { picked = -1; activate(view.items.indexOf(gap)); }
+  }
+  $('previous-gap').addEventListener('click', function () { moveGap('previous'); });
+  $('inspect-gap').addEventListener('click', function () { moveGap('next'); });
 
   function point(e) {
     if (!geometry) return;
@@ -1141,13 +1185,21 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
     if (active !== lo) activate(lo);
   }
   $('plot').addEventListener('pointermove', point);
-  $('plot').addEventListener('pointerdown', point);
+  // Restore the clicked window after a hover on the way to the gap buttons.
+  var picked = -1;
+  $('plot').addEventListener('pointerdown', function (e) { point(e); picked = active; });
   $('plot').addEventListener('pointerleave', function (e) {
-    if (e.pointerType !== 'touch' && !this.matches(':focus-visible')) deactivate();
+    if (e.pointerType === 'touch') return;
+    if (picked >= 0) activate(picked);
+    else if (!this.matches(':focus-visible')) deactivate();
   });
-  $('plot').addEventListener('blur', deactivate);
+  $('plot').addEventListener('blur', function (e) {
+    if (!$('gap-nav').contains(e.relatedTarget) && e.relatedTarget !== $('peak')) deactivate();
+  });
   $('plot').addEventListener('focus', function () { if (this.matches(':focus-visible') && active < 0 && view && view.items.length) activate(0); });
-  $('plot').addEventListener('keydown', function (e) {
+  $('plot').addEventListener('keydown', navigate);
+  $('gap-nav').addEventListener('keydown', navigate);
+  function navigate(e) {
     var last = view.items.length - 1, i = active;
     if (last < 0) return;
     if (e.key === 'Escape') return deactivate();
@@ -1159,8 +1211,9 @@ if (typeof module !== 'undefined') module.exports = { windowTrace };
     else if (e.key === 'End') i = last;
     else return;
     e.preventDefault();
+    picked = -1;
     activate(Math.max(0, Math.min(last, i)));
-  });
+  }
 
   var depth = 0;
   function dragging(on) { document.body.classList.toggle('drag', on); }

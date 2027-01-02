@@ -20,7 +20,7 @@ cd 5tuple
 ```
 
 1. Open `dashboard/index.html` from the checkout in your browser. Choose **Load synthetic demo**.
-2. Select **Inspect first gap**. The hatched interval spans five minutes with no usable window. Activity during that time is unknown.
+2. Select **First gap**. The hatched interval spans five minutes with no usable window. Activity during that time is unknown. Choose **Next gap** to inspect the second interval, then **Previous gap** to return.
 3. Compare it with the flat stretch at zero. The collector reported windows there and counted no records.
 4. Choose **Inspect peak** to find the highest rate. Tap the chart or use the arrow keys to move between windows.
 
