@@ -69,6 +69,40 @@ func TestRecordBoundaries(t *testing.T) {
 	}
 }
 
+// IE 304 (selectorAlgorithm) is sampling metadata, per record, like the
+// other IDs in summary.observe. Full-summary equality keeps every other
+// counter, including octets, as without 304.
+func TestSelectorAlgorithmSampling(t *testing.T) {
+	for name, tc := range map[string]struct {
+		template, body []byte
+		want           summary
+	}{
+		"ordinary alone": {set(2, words(256, 1, 304, 2)), words(1),
+			summary{Datagrams: 1, Records: 1, Sampling: 1}},
+		"options alone": {set(3, words(256, 2, 1, 149, 4, 304, 2)), join(words(0, 1), words(1)),
+			summary{Datagrams: 1, Options: 1, Sampling: 1}},
+		"with another sampling field": {set(2, words(256, 2, 304, 2, 305, 4)), words(1, 0, 1),
+			summary{Datagrams: 1, Records: 1, Sampling: 1}},
+		"with octets": {set(2, words(256, 2, 1, 4, 304, 2)), words(0, 7, 1),
+			summary{Datagrams: 1, Records: 1, Sampling: 1, Octets: 7}},
+		"two records": {set(2, words(256, 1, 304, 2)), join(words(1), words(1)),
+			summary{Datagrams: 1, Records: 2, Sampling: 2}},
+		// Enterprise fields keep their PEN, so ID 304 under one is not standard.
+		"enterprise 304": {set(2, words(256, 1, 0x8130, 2, 0, 29305)), words(1),
+			summary{Datagrams: 1, Records: 1}},
+		"empty value": {set(2, words(256, 1, 304, variableLength)), []byte{0},
+			summary{Datagrams: 1, Records: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFeed(t)
+			f.send(1000, message(1, 0, 0, tc.template))
+			if got := f.send(1000, message(1, 0, 0, set(256, tc.body))); got != tc.want {
+				t.Fatalf("got %+v\nwant %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTemplateBoundaries(t *testing.T) {
 	plain, options := words(256, 1, 1, 4), words(256, 2, 1, 149, 4, 34, 4)
 	pad := func(b []byte, n int) []byte { return join(b, make([]byte, n)) }

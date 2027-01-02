@@ -151,7 +151,7 @@ func (s *summary) observe(fields []nf.DataField, options bool) {
 			continue
 		}
 		switch f.Type {
-		case 34, 35, 48, 49, 50, 305, 306, 307, 308, 309, 310, 311, 396, 397, 398, 399:
+		case 34, 35, 48, 49, 50, 304, 305, 306, 307, 308, 309, 310, 311, 396, 397, 398, 399:
 			sample = true
 		}
 		if options {
