@@ -1122,7 +1122,7 @@ func TestOptInThatIsRunning(t *testing.T) {
 			return sql
 		})
 		finished := make(chan error, 1)
-		go func() { finished <- turnOn(ctx, slow, seen, p, always) }()
+		go func() { finished <- turnOn(ctx, slow, seen, p, must(askServer(ctx, db)).At, always) }()
 		waitFor(t, func() bool {
 			return s.value("test_admin", "SELECT count() FROM system.processes WHERE query LIKE '%sleep(2.5)%' AND query NOT LIKE '%system.processes%'") == "1"
 		})

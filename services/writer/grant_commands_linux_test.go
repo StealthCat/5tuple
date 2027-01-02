@@ -24,6 +24,8 @@ type site struct {
 	service *running
 	now     time.Time
 	addr    string
+	m       *maintainer // proves for every opt-in, unless it is taken away
+	edit    []func(*grantService)
 }
 
 func newSite(t testing.TB, connect connector) *site {
@@ -45,13 +47,44 @@ func newSite(t testing.TB, connect connector) *site {
 		}
 		return asking(r, s.addr, s.lab.clients[name].get)(ctx, question, id)
 	}
+	// Each time before the command asks whether a proof is there, maintain looks for work.
+	s.boot, s.pause = bootTime, time.Millisecond
+	s.command.prove = func(ctx context.Context, question string, values ...string) ([]string, error) {
+		if question == askConsume {
+			if s.m == nil {
+				s.m = s.maintainer()
+			}
+			if _, err := s.m.answer(ctx, &maintenanceResult{}); err != nil {
+				t.Log(err)
+			}
+		}
+		return proving(roleEnable, s.addr, s.lab.clients["enable"].get)(ctx, question, values...)
+	}
 	return s
+}
+
+// maintainer is the real one, for this record and database. It takes no lock.
+func (s *site) maintainer() *maintainer {
+	s.t.Helper()
+	c, err := s.connect()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	if c, err = newClient(c.url, "test_maintenance", "TEST-ONLY"); err != nil {
+		s.t.Fatal(err)
+	}
+	m := newMaintainer(c, s.record, s.ask)
+	m.alone, m.boot = always, func() time.Duration { return s.boot() }
+	m.prove = func(ctx context.Context, question string, values ...string) ([]string, error) {
+		return proving(roleMaintain, s.addr, s.lab.clients["maintain"].get)(ctx, question, values...)
+	}
+	return m
 }
 
 // serve starts a grant service, or another one after the last was killed.
 func (s *site) serve() {
 	s.t.Helper()
-	g, err := startGrants(s.t, s.record, s.live, s.lab.server)
+	g, err := startGrants(s.t, s.record, s.live, s.lab.server, s.edit...)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -95,6 +128,9 @@ func (s *site) active(g record) {
 	for _, r := range []record{g.preparation(), g} {
 		s.live.write(s.t, string(r.line()))
 		s.record.write(s.t, string(r.line()))
+		if r != g {
+			proveAll(&s.service.witness, g)
+		}
 		s.service.see()
 	}
 }
@@ -628,7 +664,7 @@ func TestEnableCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		if condition {
-			err = turnOn(ctx, c, seen, p, always)
+			err = turnOn(ctx, c, seen, p, must(askServer(ctx, c)).At, always)
 		} else {
 			err = c.exec(ctx, policyRow, p.params())
 		}
@@ -904,6 +940,19 @@ func TestWithdrawalDuringOutage(t *testing.T) {
 	}
 	maintain := func() string { return must("maintenance", "maintain", "", "maintain", "-once") }
 	enableArgs := []string{"enable", "-raw-hours", "24", "-hourly-days", "30", "-daily-days", "30"}
+	// Only while maintain runs can it prove what an opt-in needs.
+	optIn := func() {
+		t.Helper()
+		cmd := command("maintenance", "maintain", "", "maintain")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		began := time.Now()
+		must("policy", "enable", "", enableArgs...)
+		t.Logf("the opt-in took %s", time.Since(began).Round(time.Millisecond))
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
 
 	first := service()
 	ready()
@@ -918,7 +967,7 @@ func TestWithdrawalDuringOutage(t *testing.T) {
 	if out, err := busy.CombinedOutput(); err == nil || !strings.Contains(string(out), "another program holds") {
 		t.Errorf("a second service: %v %s", err, out)
 	}
-	must("policy", "enable", "", enableArgs...)
+	optIn()
 	maintain()
 
 	// The writer discards what arrives in its first minute, and stores what comes later.
@@ -996,7 +1045,7 @@ func TestWithdrawalDuringOutage(t *testing.T) {
 	// Only enable permits again, from empty. Then the service is killed, and nobody can
 	// replace it for this grant.
 	ready()
-	must("policy", "enable", "", enableArgs...)
+	optIn()
 	s.expect("test_read_flows", liveCount, "0")
 	maintain()
 	_ = first.Process.Kill()

@@ -495,6 +495,12 @@ func playGrants(t *testing.T, l *lab, known map[string]record, steps [][]any) {
 				case strings.HasPrefix(arg(1), "beside "):
 					e.live.write(t, line("grant "+arg(1)[7:]))
 				default:
+					// An opt-in has both proofs before it publishes its grant.
+					if name, ok := strings.CutPrefix(arg(1), "grant "); ok && arg(0) == "live" {
+						for _, s := range services {
+							proveAll(&s.witness, known[name])
+						}
+					}
 					marked, _ := e.live.markers()
 					e.live.write(t, line(arg(1)))
 					for _, m := range marked {
@@ -572,6 +578,9 @@ func activeLab(t *testing.T, l *lab, edit ...func(*grantService)) (*running, *pl
 		s.see()
 		e.record.write(t, string(r.line()))
 		s.see()
+		if r != g {
+			proveAll(&s.witness, g)
+		}
 	}
 	return s, e
 }
@@ -624,6 +633,7 @@ func TestGrantFolderCases(t *testing.T) {
 					e.record.write(t, string(r.preparation().line()))
 					e.live.write(t, string(r.preparation().line()))
 					s.see()
+					proveAll(&s.witness, r)
 				}
 			}
 			for dir, x := range map[records]side{e.record: c.Record, e.live: c.Live} {
