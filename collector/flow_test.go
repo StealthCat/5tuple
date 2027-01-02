@@ -198,9 +198,13 @@ func TestTemplateRevisions(t *testing.T) {
 	f.expect(f.give(1, 1, 2, otherTemplate(256), value(256, 1), octetTemplate(256), value(256, 1)),
 		[2]int{c, 2}, [2]int{d, 2}, [2]int{c, 3}, [2]int{d, 3})
 	f.give(1, 1, 4, octetTemplate(300)) // keeps the stream when 256 goes
+	// A withdrawal over UDP is ignored: no rows, no revision advance, and
+	// an identical refresh afterwards still keeps revision 3.
 	f.expect(f.give(1, 1, 4, set(2, words(256, 0))))
-	f.expect(f.give(1, 1, 4, octetTemplate(256)), [2]int{c, 4}) // reuse after withdrawal
-	for range 5 {                                               // keep the stream alive while 256 expires
+	f.expect(f.give(1, 1, 4, octetTemplate(256)))
+	// Genuine replacement advances to 4.
+	f.expect(f.give(1, 1, 4, otherTemplate(256)), [2]int{c, 4})
+	for range 5 { // keep the stream alive while 256 expires
 		f.now = f.now.Add(templateLifetime / 4)
 		f.give(1, 1, 4, octetTemplate(300))
 	}

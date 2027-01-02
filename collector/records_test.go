@@ -124,7 +124,7 @@ func TestTemplateBoundaries(t *testing.T) {
 		"options, field missing":   {set(3, words(256, 3, 1, 149, 4, 34, 4)), 0},
 		"options, scope too large": {set(3, words(256, 1, 2, 149, 4)), 0},
 		"options, no scope":        {set(3, words(256, 2, 0, 149, 4, 34, 4)), 0},
-		"options, no fields":       {set(3, words(256, 0, 0)), 0},
+		"options, withdrawal":      {set(3, words(256, 0, 0)), 1},
 		"too much padding":         {set(2, pad(plain, 8)), 0},
 		"far too much padding":     {set(2, pad(plain, 40)), 0},
 		"options, too much":        {set(3, pad(options, 10)), 0},

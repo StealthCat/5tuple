@@ -65,7 +65,7 @@ func newFlowStream() *flowStream {
 // cannot be placed in the order of definitions.
 type definition struct {
 	id     uint16
-	record any // nil when withdrawn or refused
+	record any // nil when refused
 	revision
 }
 
@@ -124,7 +124,7 @@ func (m *flowMessage) live(id uint16) (any, revision, bool) {
 }
 
 // define numbers a template. An identical refresh keeps its revision. Anything
-// else, including reuse after withdrawal or expiry, gets the next one.
+// else, including reuse after a refused template or expiry, gets the next one.
 func (m *flowMessage) define(id uint16, record any) {
 	current, r, ok := m.live(id)
 	if d := m.latest(id); d != nil {

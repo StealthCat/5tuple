@@ -69,13 +69,19 @@ func dataRecords(body []byte, template any) (int, bool) {
 	return n, n > 0 && !nonzero(body[n:])
 }
 
-// templateRecords also refuses reserved template IDs, which is how surplus
-// padding reads, and options templates without a possible scope.
-func templateRecords(body []byte, options bool) (int, bool) {
+// templateRecords returns the template records of a set body without padding
+// and withdrawals, and how many withdrawals it left out. It also refuses
+// reserved template IDs, which is how surplus padding reads, and options
+// templates without a possible scope.
+//
+// A withdrawal is an ID and a field count of 0, without a scope count even in
+// an options set, where the decoder would expect one. The set's own ID stands
+// for all its templates. See RFC 7011 section 8.1.
+func templateRecords(body []byte, options bool) (records []byte, withdrawn int, ok bool) {
 	// A header and one field.
-	header, shortest := 4, 8
+	header, shortest, all := 4, 8, 2
 	if options {
-		header, shortest = 6, 10
+		header, shortest, all = 6, 10, 3
 	}
 	n := 0
 	for n < len(body) {
@@ -83,32 +89,47 @@ func templateRecords(body []byte, options bool) (int, bool) {
 		if len(rest) < shortest && !nonzero(rest) {
 			break
 		}
-		if len(rest) < header {
-			return 0, false
+		if len(rest) < 4 {
+			return nil, 0, false
 		}
-		count := int(binary.BigEndian.Uint16(rest[2:]))
-		if binary.BigEndian.Uint16(rest) < 256 {
-			return 0, false
+		id, count := int(binary.BigEndian.Uint16(rest)), int(binary.BigEndian.Uint16(rest[2:]))
+		if count == 0 && (id >= 256 || id == all) {
+			if withdrawn == 0 {
+				records = append(records, body[:n]...) // leave the message as received
+			}
+			withdrawn++
+			n += 4
+			continue
+		}
+		if id < 256 || len(rest) < header {
+			return nil, 0, false
 		}
 		if options {
 			if scopes := int(binary.BigEndian.Uint16(rest[4:])); scopes == 0 || scopes > count {
-				return 0, false
+				return nil, 0, false
 			}
 		}
+		start := n
 		n += header
 		for range count {
 			if len(body)-n < 4 {
-				return 0, false
+				return nil, 0, false
 			}
 			enterprise := body[n]&0x80 != 0
 			n += 4
 			if enterprise {
 				if len(body)-n < 4 {
-					return 0, false
+					return nil, 0, false
 				}
 				n += 4
 			}
 		}
+		if withdrawn > 0 {
+			records = append(records, body[start:n]...)
+		}
 	}
-	return n, n > 0
+	if withdrawn == 0 {
+		records = body[:n]
+	}
+	return records, withdrawn, n > 0
 }

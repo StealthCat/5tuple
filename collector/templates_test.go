@@ -128,9 +128,9 @@ func TestTemplateReplacement(t *testing.T) {
 	f.decoded(f.send(1000, message(1, 0, 0, value(256, 7))), 7)
 	f.decoded(f.send(1000, message(1, 0, 0, otherTemplate(256), value(256, 7))), 0)
 	f.decoded(f.send(1000, message(1, 0, 0, value(256, 7))), 0)
-	// A definition we refuse still retires the one it replaces.
+	// A withdrawal over UDP is ignored, so the definition survives.
 	f.send(1000, message(1, 0, 0, set(2, words(256, 0))))
-	f.missing(f.send(1000, message(1, 0, 0, value(256, 7))))
+	f.decoded(f.send(1000, message(1, 0, 0, value(256, 7))), 0)
 }
 
 func TestTemplateExpiry(t *testing.T) {
