@@ -1279,8 +1279,15 @@ func TestQuestionsInARow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ closes, least, most time.Duration }{{40, 40, 90}, {1000, 90, 400}} {
+	for _, c := range []struct {
+		closes, least, most time.Duration
+		cancel, limit       time.Duration // during the wait, after the answer
+	}{{closes: 40, least: 40, most: 90}, {closes: 1000, least: 90, most: 400}, {closes: 1000, cancel: 40, most: 90}, {closes: 1000, limit: 60, most: 100}, {closes: 40, least: 40, limit: 500, most: 300}} {
 		in := must(net.Listen("tcp", "127.0.0.1:0"))
+		ctx, stop := context.WithCancel(context.Background())
+		if c.limit > 0 {
+			ctx, stop = context.WithTimeout(ctx, c.limit*time.Millisecond)
+		}
 		go func() {
 			raw, err := in.Accept()
 			if err != nil {
@@ -1291,13 +1298,18 @@ func TestQuestionsInARow(t *testing.T) {
 			q, _ := bufio.NewReader(s).ReadString('\n')
 			_, _ = s.Write([]byte(strings.Replace(q, askStore, "5tuple-storing", 1)))
 			_ = s.CloseWrite()
+			if c.cancel > 0 {
+				time.AfterFunc(c.cancel*time.Millisecond, stop)
+			}
 			time.Sleep(c.closes * time.Millisecond)
 		}()
 		began := time.Now()
-		err := asking(roleWriter, in.Addr().String(), l.clients["writer"].get)(context.Background(), askStore, g)
-		if took := time.Since(began); err != nil || took < c.least*time.Millisecond || c.closes > 100 && took > c.most*time.Millisecond {
-			t.Errorf("closes after %d ms: %v after %s", c.closes, err, took)
+		err := asking(roleWriter, in.Addr().String(), l.clients["writer"].get)(ctx, askStore, g)
+		ended := c.cancel > 0 || c.limit > 0 && c.limit < c.closes
+		if took := time.Since(began); (err != nil) != ended || took < c.least*time.Millisecond || c.closes > 100 && took > c.most*time.Millisecond {
+			t.Errorf("%+v: %v after %s", c, err, took)
 		}
+		stop()
 		in.Close()
 	}
 	// The real service, one question right after the other.

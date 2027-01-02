@@ -122,10 +122,13 @@ func asking(r *role, addr string, files material) authority {
 			err = errNotGranted
 		}
 		// The service frees its place before it closes the connection. Without waiting for
-		// that, the next question of this role could find the place still taken. This is only
-		// a courtesy, and changes nothing about the answer.
+		// that, the next question of this role could find the place still taken. A service that
+		// closes late changes nothing about the answer, but the end of the caller's time does.
 		_ = raw.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		_, _ = io.Copy(io.Discard, io.LimitReader(raw, 1<<10))
+		if ctx.Err() != nil {
+			return errNotGranted
+		}
 		return err
 	}
 }
