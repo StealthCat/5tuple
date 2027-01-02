@@ -52,6 +52,12 @@ type maintenanceResult struct {
 	DaysBuilt      int    `json:"days_built"`
 	Dropped        int    `json:"partitions_dropped"`
 	RowsNotCounted uint64 `json:"rows_expired_before_rollup"`
+	// Discarded are rows that were not due, but shared a table with some that were. This is
+	// loss, unless an interrupted promotion had already copied them.
+	Discarded uint64 `json:"rows_discarded_before_expiry"`
+	// Uncertain are rows whose deletion failed without a clear answer. They may be gone, or
+	// be counted again by a later try.
+	Uncertain uint64 `json:"rows_with_uncertain_deletion"`
 }
 
 type partition struct {
@@ -180,7 +186,8 @@ func (m *maintainer) admit(ctx context.Context, p policy, may func() error, r *m
 	if err := m.change(ctx, promoting, may, "checking", emptyTable, nil); err != nil {
 		return err
 	}
-	r.Admitted, r.Conflicting, r.Expired, r.Undecidable = admitted, conflicting, n[0].Expired, n[0].Undecidable
+	r.Admitted, r.Conflicting, r.Undecidable = admitted, conflicting, n[0].Undecidable
+	r.Expired += n[0].Expired // expiry has counted some already
 	if accepted := admitted + conflicting + n[0].Expired + n[0].Undecidable; accepted < n[0].Total {
 		r.Repeated = n[0].Total - accepted
 	}
@@ -437,6 +444,12 @@ func dropPartition(start int64) string {
 	return fmt.Sprintf("ALTER TABLE %%s DROP PARTITION ID '%d'", start)
 }
 
+// unclear says that a statement failed, but may have been carried out.
+func unclear(err error) bool {
+	var refused *dbError
+	return !errors.As(err, &refused) && !errors.Is(err, errChangedMeanwhile) && !errors.Is(err, errNotSent)
+}
+
 // expire deletes what is due, and checks that it is gone. It needs no grant. Everything goes
 // sealMargin before its deadline. Only rows that promotion may still count in this run wait
 // for that, until the last minute. After promotion, done says that they have had their chance.
@@ -491,6 +504,9 @@ func (m *maintainer) expire(ctx context.Context, p policy, now time.Time, done b
 			}
 			if err := m.change(ctx, expiring, same, table, dropPartition(e.Start), nil); err != nil {
 				failed = append(failed, err)
+				if table == "incoming" && unclear(err) {
+					r.Uncertain += e.Rows
+				}
 				continue
 			}
 			if table == "incoming" {
@@ -507,12 +523,23 @@ func (m *maintainer) expire(ctx context.Context, p policy, now time.Time, done b
 	}
 	for _, e := range checking {
 		if due(events, e.Start, chance) {
-			if err := m.change(ctx, expiring, same, "checking", emptyTable, nil); err != nil {
+			err := m.change(ctx, expiring, same, "checking", emptyTable, nil)
+			if err != nil {
 				failed = append(failed, err)
-				break
 			}
 			for _, e := range checking {
-				r.Expired += e.Rows
+				switch {
+				case err != nil && unclear(err):
+					r.Uncertain += e.Rows
+				case err != nil:
+				case due(events, e.Start, sealMargin):
+					r.Expired += e.Rows
+				default:
+					r.Discarded += e.Rows
+				}
+			}
+			if err != nil {
+				break
 			}
 			r.Dropped += len(checking)
 			break

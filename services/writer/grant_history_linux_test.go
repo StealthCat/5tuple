@@ -875,3 +875,63 @@ func TestColdStart(t *testing.T) {
 		t.Errorf("withdrawn: %v", err)
 	}
 }
+
+// Promotion stopped halfway, so staging holds 50 rows that are due and 50 that are not. It
+// can only be emptied as a whole. The report says what was expired and what was lost.
+func TestMixedStaging(t *testing.T) {
+	s := startServer(t)
+	s.setUp()
+	ctx := context.Background()
+	start := time.Now().UTC().Truncate(time.Hour)
+	for _, c := range []struct {
+		name            string
+		left            time.Duration // until the older hour is due
+		refused, stalls bool
+		expired, lost   uint64
+		kept            string
+	}{
+		{"four minutes, permitted", 4 * time.Minute, false, false, 50, 0, "51"},
+		{"four minutes, refused", 4 * time.Minute, true, false, 50, 50, "0"},
+		{"four minutes, refused after a delay", 4 * time.Minute, true, true, 50, 50, "0"},
+		{"last minute, permitted, and a new row", 30 * time.Second, false, false, 50, 50, "1"},
+		{"last minute, refused", 30 * time.Second, true, false, 50, 50, "0"},
+	} {
+		for _, table := range append([]string{"policy", "maintenance"}, activityTables...) {
+			s.exec("TRUNCATE TABLE flowwatch." + table)
+		}
+		p := policy{RawHours: 24, HourlyDays: 30, DailyDays: 30}
+		if err := enable(ctx, s.client("test_policy"), p, start.Add(-30*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		// The hour that began 23 hours ago is due after one more hour, by a clock set for the test.
+		for i, hour := range []time.Time{start.Add(-23 * time.Hour), start.Add(-22 * time.Hour)} {
+			s.exec(fmt.Sprintf(`INSERT INTO flowwatch.checking (sequence, export_at, observed_at, hour, expires_at)
+				SELECT number + %d, toDateTime(%[2]d, 'UTC'), toDateTime(%[2]d, 'UTC'), toDateTime(%[2]d, 'UTC'), toDateTime(%[2]d, 'UTC') + 86400 FROM numbers(50)`, 100*i+1, hour.Unix()))
+		}
+		now := start.Add(time.Hour - c.left)
+		m := s.maintainer(now)
+		m.clockSkew = 2 * time.Hour
+		m.now = func() time.Time { return now }
+		if c.refused {
+			m.ask = func(context.Context, string, string) error {
+				if c.stalls {
+					now = start.Add(time.Hour - 20*time.Second)
+				}
+				return errNotGranted
+			}
+		} else {
+			s.exec(fmt.Sprintf(`INSERT INTO flowwatch.incoming (sequence, export_at, observed_at, hour, expires_at)
+				SELECT 999, toDateTime(%[1]d, 'UTC'), toDateTime(%[1]d, 'UTC'), toDateTime(%[1]d, 'UTC'), toDateTime(%[1]d, 'UTC') + 86400`, start.Add(-21*time.Hour).Unix()))
+		}
+		r, err := m.run(ctx)
+		if (err != nil) != c.refused || r.Expired != c.expired || r.Discarded != c.lost || r.Uncertain != 0 {
+			t.Errorf("%s: %+v, %v", c.name, r, err)
+		}
+		s.expect("test_admin", "SELECT count() FROM flowwatch.events", c.kept)
+		s.expect("test_admin", "SELECT count() FROM flowwatch.checking", "0")
+	}
+	// Without an answer, nobody knows.
+	if !unclear(errors.New("the connection broke off")) || unclear(errors.Join(errChangedMeanwhile)) || unclear(&dbError{}) || unclear(errNotSent) {
+		t.Error("unclear")
+	}
+}
