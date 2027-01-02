@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ecdsa"
@@ -1268,4 +1269,42 @@ func TestGrantUnavailable(t *testing.T) {
 func allStacks() string {
 	b := make([]byte, 1<<22)
 	return string(b[:runtime.Stack(b, true)])
+}
+
+// Each role but the API has one place, which the service frees after its answer and before
+// it closes the connection. So the client waits for that, but the answer counts anyway.
+func TestQuestionsInARow(t *testing.T) {
+	l, g := newLab(t), grants(t)["A"].generation()
+	conf, _, err := serverTLS(l.server.get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ closes, least, most time.Duration }{{40, 40, 90}, {1000, 90, 400}} {
+		in := must(net.Listen("tcp", "127.0.0.1:0"))
+		go func() {
+			raw, err := in.Accept()
+			if err != nil {
+				return
+			}
+			defer raw.Close()
+			s := tls.Server(raw, conf)
+			q, _ := bufio.NewReader(s).ReadString('\n')
+			_, _ = s.Write([]byte(strings.Replace(q, askStore, "5tuple-storing", 1)))
+			_ = s.CloseWrite()
+			time.Sleep(c.closes * time.Millisecond)
+		}()
+		began := time.Now()
+		err := asking(roleWriter, in.Addr().String(), l.clients["writer"].get)(context.Background(), askStore, g)
+		if took := time.Since(began); err != nil || took < c.least*time.Millisecond || c.closes > 100 && took > c.most*time.Millisecond {
+			t.Errorf("closes after %d ms: %v after %s", c.closes, err, took)
+		}
+		in.Close()
+	}
+	// The real service, one question right after the other.
+	s, _ := activeLab(t, l)
+	for i := range 300 {
+		if err := asking(roleWriter, s.addr, l.clients["writer"].get)(context.Background(), askStore, g); err != nil {
+			t.Fatalf("question %d: %v", i, err)
+		}
+	}
 }

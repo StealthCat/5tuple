@@ -122,6 +122,9 @@ type writer struct {
 	found atomic.Pointer[int64]
 	// lastRun is when maintenance last completed, as far as known, by the monotonic clock.
 	lastRun atomic.Int64
+	// seen is that run, by the database's clock, or 0 while waiting for the first one.
+	seen   int64
+	seenMu sync.Mutex
 
 	mu    sync.Mutex
 	stats metrics
@@ -247,13 +250,6 @@ func (w *writer) permitted(ctx context.Context) (policy, error) {
 		return p, errors.New("unexpected reply from ClickHouse")
 	}
 	first := w.quiet > 0 && w.found.CompareAndSwap(nil, &rows[0].Newest)
-	if !first && rows[0].At == 0 && w.quiet > 0 && w.opens.Load() == 0 {
-		return p, errNoRun
-	}
-	if w.now().Sub(time.UnixMilli(rows[0].At)) > maintenanceLimit {
-		return p, errors.Join(errDisabled, errors.New("maintenance has not run in the last 5 minutes, so expiry is not enforced"))
-	}
-	w.lastRun.Store(int64(w.mono() - w.now().Sub(time.UnixMilli(rows[0].At))))
 	if err := w.record.authorize(p); err != nil { // read again, after waiting for the database
 		return p, err
 	}
@@ -261,9 +257,9 @@ func (w *writer) permitted(ctx context.Context) (policy, error) {
 		return p, fmt.Errorf("%w: the limits were changed while storage was on", errDisabled)
 	}
 	if first {
-		return p, errNoRun
+		return p, w.sees(0) // whatever it found only sets the mark for the next one
 	}
-	return p, nil
+	return p, w.sees(rows[0].At)
 }
 
 // store asks the grant service whether this process may store right now. Each answer is
@@ -274,6 +270,30 @@ func (w *writer) store(ctx context.Context) error {
 		return errNotGranted
 	}
 	return w.ask(ctx, askStore, *g)
+}
+
+// sees takes the latest run that counts, or 0. Until the first one, the writer waits for as
+// long as its checks succeed. From then on, a run only gets older, however often it is read
+// and also if the wall clock is set back.
+func (w *writer) sees(run int64) error {
+	w.seenMu.Lock()
+	defer w.seenMu.Unlock()
+	now := w.mono()
+	if run == 0 && w.seen == 0 && w.quiet > 0 {
+		w.lastRun.Store(int64(now)) // see watch: the time since the last check that succeeded
+		return errNoRun
+	}
+	at := int64(now - max(0, w.now().Sub(time.UnixMilli(run))))
+	if run > w.seen {
+		w.seen = run
+		w.lastRun.Store(at)
+	} else if run > 0 {
+		w.lastRun.Store(min(at, w.lastRun.Load()))
+	}
+	if run == 0 || now-time.Duration(w.lastRun.Load()) > maintenanceLimit {
+		return errors.Join(errDisabled, errors.New("maintenance has not run in the last 5 minutes, so expiry is not enforced"))
+	}
+	return nil
 }
 
 // errNoRun is normal for some seconds after every start.

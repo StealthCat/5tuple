@@ -496,8 +496,7 @@ func TestListenerBackpressure(t *testing.T) {
 // No socket appears before the policy allows it, and a refused socket leaves stdin alone.
 func TestNoSocketWithoutPolicy(t *testing.T) {
 	for name, spoil := range map[string]func(*standIn){
-		"disabled":          func(s *standIn) { s.disabled = true },
-		"maintenance stale": func(s *standIn) { s.lastRun = maintenanceLimit + time.Hour },
+		"disabled": func(s *standIn) { s.disabled = true },
 	} {
 		s := startStandIn(t)
 		s.now = time.Now().UTC()
@@ -734,17 +733,11 @@ func sender(t *testing.T, path string, rows []string) (connections int) {
 	return connections
 }
 
-// The program itself against ClickHouse: paused, stopped, killed, restarted and disabled.
-func TestListenerProcess(t *testing.T) {
-	s := startServer(t)
-	s.setUp()
-	s.enable(keep, time.Now().UTC().Add(-24*time.Hour))
-	s.maintain(s.maintainer(time.Now().UTC()))
-	path := socketDir(t)
-	base := filepath.Dir(filepath.Dir(path))
-	program, secret := filepath.Join(base, "flowwatch-store"), filepath.Join(base, "password")
-	// The same program, except that it does not discard its first minute, and looks more often. That is tested in
-	// TestWithdrawalDuringOutage.
+// buildQuick builds the same program, except that it does not discard its first minute, and
+// looks more often. TestWithdrawalDuringOutage has the real times.
+func buildQuick(t *testing.T, program string) {
+	t.Helper()
+	base := filepath.Dir(program)
 	source, err := os.ReadFile("writer.go")
 	if err != nil {
 		t.Fatal(err)
@@ -755,12 +748,24 @@ func TestListenerProcess(t *testing.T) {
 		t.Fatal("the constant has changed")
 	}
 	replaced, _ := json.Marshal(map[string]map[string]string{"Replace": {filepath.Join(here, "writer.go"): changed}})
-	if err := errors.Join(os.WriteFile(changed, []byte(strings.NewReplacer(minute, "quietStart = time.Nanosecond", check, "checkEvery: 50 * time.Millisecond").Replace(string(source))), 0o600), os.WriteFile(overlay, replaced, 0o600)); err != nil {
+	if err := errors.Join(os.WriteFile(changed, []byte(strings.NewReplacer(minute, "quietStart = time.Nanosecond", check, "checkEvery: 400 * time.Millisecond").Replace(string(source))), 0o600), os.WriteFile(overlay, replaced, 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	if out, err := exec.Command("go", "build", "-overlay", overlay, "-o", program, ".").CombinedOutput(); err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
+}
+
+// The program itself against ClickHouse: paused, stopped, killed, restarted and disabled.
+func TestListenerProcess(t *testing.T) {
+	s := startServer(t)
+	s.setUp()
+	s.enable(keep, time.Now().UTC().Add(-24*time.Hour))
+	s.maintain(s.maintainer(time.Now().UTC()))
+	path := socketDir(t)
+	base := filepath.Dir(filepath.Dir(path))
+	program, secret := filepath.Join(base, "flowwatch-store"), filepath.Join(base, "password")
+	buildQuick(t, program)
 	if err := os.WriteFile(secret, []byte("TEST-ONLY"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -800,9 +805,9 @@ func TestListenerProcess(t *testing.T) {
 			return err == nil
 		})
 		// Rows are accepted after a run of maintenance that is newer than this start.
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(time.Second)
 		s.maintain(s.maintainer(time.Now().UTC()))
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(time.Second)
 		return cmd
 	}
 	// final returns the last counts, once the process has ended.

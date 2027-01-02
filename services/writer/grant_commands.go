@@ -269,13 +269,25 @@ func (c command) disable(ctx context.Context, o disableOptions) (withdrawal, err
 	}
 	out := withdrawal{BlockedBy: "detail record", Deadline: "open"}
 
+	// An earlier disable may have reached only the live folder. If that does not show the
+	// grant or its withdrawal any more, such a request may be lost.
+	lost := unreadable != nil || before.State != stateOff
+	if !durable {
+		if marked, err := c.live.markers(); err == nil && len(marked) > 0 {
+			at = min(at, marked[0].WithdrawnAt)
+		}
+		if l, err := c.live.read(); err == nil {
+			lost = lost && (unreadable != nil || l.generation() == "" || l.generation() != before.generation())
+		}
+	}
+
 	// The live folder first. This needs no lock, and the service sees it at once.
 	liveErr, liveUsed := errors.New("there is no live folder"), true
 	if !durable {
 		liveErr = c.live.check()
 		if liveErr == nil {
 			liveUsed = c.live.used()
-			if l, err := c.live.read(); err != nil || l.State != stateWithdrawn {
+			if l, err := c.live.read(); err != nil || l.State != stateWithdrawn || l.WithdrawnAt > at {
 				liveErr = c.live.mark(at)
 			}
 		}
@@ -372,10 +384,9 @@ func (c command) disable(ctx context.Context, o disableOptions) (withdrawal, err
 	var p policy
 	counting, unproven, proven := c.clock(), false, false
 	if err == nil {
-		// Without a valid record, an earlier withdrawal may have been lost.
 		if p, err = loadPolicy(ctx, db); err == nil {
 			found, err = storedRows(ctx, db)
-			unproven = unreadable != nil && (p.Enabled || found > 0)
+			unproven = lost && (p.Enabled || found > 0)
 		}
 		learned := err
 		stays, _ := c.record.read() // not withdrawn only if it could not be written

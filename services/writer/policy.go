@@ -247,12 +247,8 @@ var errTooMany = fmt.Errorf("the database has more than %d opt-ins, which is too
 // there is none.
 func (c *client) gone(ctx context.Context, name string) error {
 	old := c.with("session_id", name).with("session_check", "1").with("close_session", "1")
-	for range 3 {
-		var out []byte
-		err := whenFree(ctx, always, func() (err error) {
-			out, err = old.do(ctx, "SELECT 1", nil, nil)
-			return err
-		})
+	for range 2 {
+		out, err := old.do(ctx, "SELECT 1", nil, nil)
 		if e := (*dbError)(nil); errors.As(err, &e) && e.code == "372" {
 			return nil
 		}

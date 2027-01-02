@@ -119,9 +119,14 @@ func asking(r *role, addr string, files material) authority {
 		// Only the exact answer counts, and only with the orderly end of the stream.
 		b, err := io.ReadAll(io.LimitReader(c, 129))
 		if err != nil || string(b) != answers+tail || ctx.Err() != nil {
-			return errNotGranted
+			err = errNotGranted
 		}
-		return nil
+		// The service frees its place before it closes the connection. Without waiting for
+		// that, the next question of this role could find the place still taken. This is only
+		// a courtesy, and changes nothing about the answer.
+		_ = raw.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		_, _ = io.Copy(io.Discard, io.LimitReader(raw, 1<<10))
+		return err
 	}
 }
 

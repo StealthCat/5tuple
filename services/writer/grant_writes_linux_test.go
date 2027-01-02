@@ -100,6 +100,7 @@ func TestLateStatements(t *testing.T) {
 				if c.without != "" {
 					title += ", without " + c.without
 				}
+				sameHour() // otherwise the old and the new rows can belong to two days
 				ctx, stop := context.WithTimeout(context.Background(), 60*time.Second)
 				now := time.Now().UTC()
 				db := s.client("test_policy")
@@ -1382,7 +1383,7 @@ func TestSessionRules(t *testing.T) {
 		}
 	}
 	fixture(t, "writes-v2.json", &f)
-	if len(f.Session_rules) != 9 || len(f.Session_answers) != 9 {
+	if len(f.Session_rules) != 9 || len(f.Session_answers) != 11 {
 		t.Fatal("cases are missing")
 	}
 	s := startServer(t)
@@ -1481,7 +1482,7 @@ func TestSessionRules(t *testing.T) {
 		return s.value("test_admin", "SELECT count() FROM system.processes WHERE query LIKE 'SELECT sleep(2.5)%'") == "1"
 	})
 	began := time.Now()
-	if err := m.settle(ctx, p); !busy(err) || time.Since(began) < busyLimit/2 || time.Since(began) > 2*busyLimit {
+	if err := m.settle(ctx, p); !busy(err) || time.Since(began) > busyLimit/2 { // at once, without a second try
 		t.Errorf("%v after %s", err, time.Since(began))
 	}
 	<-done
