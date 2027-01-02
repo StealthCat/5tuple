@@ -19,6 +19,9 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, locale: 'en-US', colorScheme: 'light', ...options });
     context.setDefaultTimeout(5000);
     const page = await context.newPage(), api = { scenario, minutes: 0, edit, calls: [], problems: [], down: false };
+    const pending = new Set(), onPurpose = new Set(); // requests without an answer, and those a check is holding back
+    page.on('request', r => { if (r.url().startsWith(ORIGIN + '/api/')) pending.add(r); });
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, r => pending.delete(r));
     page.on('pageerror', e => api.problems.push(e.message));
     page.on('dialog', d => { api.problems.push('dialog'); d.dismiss(); });
     page.on('console', m => { if (PRIVATE.test(m.text())) api.problems.push('private text in console'); if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) api.problems.push(m.text()); });
@@ -36,18 +39,25 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
           const r = await fetch(mock + url.pathname, { method: request.method(), headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
           return { status: r.status, data: await r.json() };
         };
-        const a = await (api.edit ? api.edit(op, body, ask) : ask());
+        const hold = held => new Promise(go => { onPurpose.add(request); held.push(() => { onPurpose.delete(request); go(); }); });
+        const a = await (api.edit ? api.edit(op, body, ask, hold) : ask());
         await route.fulfill({ status: a.status, contentType: 'application/json', headers: a.retry ? { 'Retry-After': a.retry } : {}, body: JSON.stringify(a.data) }).catch(() => {});
       } catch (e) { api.problems.push(e.stack); }
     });
     await page.clock.install({ time: X.NOW });
     await page.goto(PAGE + hash);
-    const t = { page, api, text: (s = '#page') => page.innerText(s), count: op => api.calls.filter(c => c.op.startsWith(op)).length,
+    const idle = async () => { // real time, so that the page's clock never overtakes an answer
+      for (const end = Date.now() + 2000; ; await new Promise(r => setTimeout(r, 10))) {
+        const late = [...pending].filter(r => !onPurpose.has(r)).map(r => new URL(r.url()).pathname);
+        if (!late.length) return; if (Date.now() > end) throw Error('No answer to ' + late.join(', '));
+      }
+    };
+    const t = { page, api, idle, text: (s = '#page') => page.innerText(s), count: op => api.calls.filter(c => c.op.startsWith(op)).length,
       row: a => page.innerText(`tr:has([data-address="${a}"])`),
       settled: () => until(async () => await page.getAttribute('#page > .fw-stack', 'aria-busy') === 'false' && !await page.locator('.fw-loading').count() && !/Looking up the name/.test(await t.text()) && !await page.isDisabled('#toggle'), 'page to load'),
       look: async a => { await page.getByRole('button', { name: new RegExp('name of ' + a + '$') }).click(); await t.settled(); return t.row(a); },
       open: async a => { await page.click(`[data-address="${a}"]`); await t.settled(); },
-      pass: async m => { api.minutes += m; for (let left = m * MIN + 1000; left > 0; left -= 5000) { await page.clock.runFor(Math.min(left, 5000)); await new Promise(r => setTimeout(r, 15)); } }, // in steps shorter than the client's timeout
+      pass: async m => { api.minutes += m; for (let left = m * MIN + 1000; left > 0; left -= 5000) { await idle(); await page.clock.runFor(Math.min(left, 5000)); } }, // in steps shorter than the client's timeout
       clean: async () => assert.doesNotMatch(await page.evaluate(() => JSON.stringify([location.href, history.state, document.title, { ...localStorage }, { ...sessionStorage }])), PRIVATE) };
     if (ready) await t.settled();
     return t;
@@ -58,7 +68,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     try { await run(open); for (const t of pages) { assert.deepEqual(t.api.problems, []); await t.clean(); } } catch (e) { for (const t of pages) if (t.api.problems.length) console.error(t.api.problems); e.message = name + ': ' + e.message; throw e; } finally { for (const t of pages) await t.page.context().close(); }
     results.push(name);
   }
-  const gate = match => { const held = []; return { held, edit: async (op, body, ask) => { const a = await ask(); if (match(op, body)) await new Promise(r => held.push(r)); return a; } }; };
+  const gate = match => { const held = []; return { held, edit: async (op, body, ask, hold) => { const a = await ask(); if (match(op, body)) await hold(held); return a; } }; };
   const out = { status: 401, data: { error: 'sign_in_required' } }, no = { status: 403, data: { error: 'forbidden' } }, bad = { status: 503, data: { error: 'unavailable' } };
 
   const checks = mock ? [['the shared mock works end to end', async open => {
@@ -114,7 +124,7 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
       await more('192.0.2.32').click(); await until(() => gone.length === 2, 'closing'); await new Promise(r => setTimeout(r, 50)); assert.equal(await t.page.textContent('#page p.fw-sr'), '', 'a cancelled question is not a failed one'); await more('192.0.2.61').click(); await until(() => g.held.length === 3, 'third');
       await t.page.selectOption('#preset', '15'); await until(() => gone.length === 3, 'range'); assert.deepEqual(gone, ['192.0.2.14', '192.0.2.32', '192.0.2.61']);
       g.held.forEach(r => r()); await until(() => g.held.length === 4, 'the open row asks for the new range'); g.held[3](); await t.settled(); assert.match(await t.row('192.0.2.61'), /tablet-b/); assert.doesNotMatch(await t.text(), /studio|printer/);
-      t.api.minutes++; await t.page.clock.runFor(41000); await until(() => g.held.length === 5, 'next minute'); assert.match(await t.row('192.0.2.61'), /tablet-b/); g.held[4](); await t.settled();
+      t.api.minutes++; await t.idle(); await t.page.clock.runFor(41000); await until(() => g.held.length === 5, 'next minute'); assert.match(await t.row('192.0.2.61'), /tablet-b/); g.held[4](); await t.settled();
     }],
     ['ranking order, family and network go to the service', async open => {
       const t = await open(), last = () => t.api.calls.filter(c => c.op.startsWith('rankings')).at(-1).body;
@@ -168,8 +178,8 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     ['losing access clears everything, and a late answer restores nothing', async open => {
       for (const [reply, re] of [[out, /Sign in to see devices/], [no, /don’t have access/]]) for (const from of ['list', 'detail']) {
         const t = await open(); if (from === 'detail') await t.open('192.0.2.14'); else await t.look('192.0.2.14');
-        const held = []; t.api.edit = async (op, body, ask) => { const a = await ask(); if (op.startsWith('entities') && from === 'list' || body?.dimension === 'protocol') return reply; if (op !== 'status') await new Promise(r => held.push(r)); return a; };
-        t.api.minutes++; await t.page.clock.runFor(41000); // just past the minute, so nothing held has timed out
+        const held = []; t.api.edit = async (op, body, ask, hold) => { const a = await ask(); if (op.startsWith('entities') && from === 'list' || body?.dimension === 'protocol') return reply; if (op !== 'status') await hold(held); return a; };
+        t.api.minutes++; await t.idle(); await t.page.clock.runFor(41000); // just past the minute, so nothing held has timed out
         if (from === 'list') { await until(() => held.length, 'ranking'); held.shift()(); }
         await until(async () => re.test(await t.text()), 'cleared from ' + from); held.forEach(r => r()); await new Promise(r => setTimeout(r, 80));
         assert.doesNotMatch(await t.page.innerHTML('#page'), /198\.51|203\.0|2001:db8|\.invalid|192\.0\.2/); assert.match(await t.text(), re);
@@ -189,13 +199,13 @@ const until = async (check, what) => { for (let i = 0; i < 200; i++) { if (await
     }],
     ['a wait asked for by the service is kept', async open => {
       const t = await open(); t.api.edit = async () => ({ status: 429, data: { error: 'too_many_requests' }, retry: '90' }); await t.pass(1); await until(async () => /could not be confirmed/.test(await t.text()), 'wait');
-      const n = t.api.calls.length; t.api.edit = undefined; await t.page.selectOption('#preset', '15'); await t.page.clock.runFor(25000); assert.equal(t.api.calls.length, n); assert.match(await t.text(), /Too many requests/); await t.page.clock.runFor(70000); await t.settled(); assert.doesNotMatch(await t.text(), /Too many requests/);
+      const n = t.api.calls.length; t.api.edit = undefined; await t.page.selectOption('#preset', '15'); await t.idle(); await t.page.clock.runFor(25000); assert.equal(t.api.calls.length, n); assert.match(await t.text(), /Too many requests/); await t.idle(); await t.page.clock.runFor(70000); await t.settled(); assert.doesNotMatch(await t.text(), /Too many requests/);
     }],
     ['a busy service is asked again, and is not taken for a failed lookup', async open => {
       const busy = { status: 429, data: { error: 'too_many_requests' }, retry: '1' }, seen = new Set();
       const t = await open(); t.api.edit = async (op, body, ask) => { const k = op + JSON.stringify(body?.entity ?? ''); if (op === 'status' || seen.has(k)) return ask(); seen.add(k); return busy; };
       await t.page.getByRole('button', { name: /name of 192\.0\.2\.14$/ }).click();
-      for (let i = 0; i < 20; i++) { await t.page.clock.runFor(1100); await new Promise(r => setTimeout(r, 20)); } await t.settled();
+      for (let i = 0; i < 20; i++) { await t.idle(); await t.page.clock.runFor(1100); } await t.settled();
       assert.match(await t.row('192.0.2.14'), /studio-mac\.invalid/); assert.doesNotMatch(await t.text(), /Name unknown|Too many/); assert.ok(seen.size > 1);
     }],
     ['rows hold still while one has focus', async open => {
